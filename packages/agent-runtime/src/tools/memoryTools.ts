@@ -41,6 +41,12 @@ const categoryParam = (description: string) =>
 
 const searchSchema = Type.Object(
   {
+    scope: Type.Optional(
+      Type.Literal('global', {
+        description:
+          'Explicitly look up low-sensitivity user preferences shared across projects. Omit for project notes.',
+      })
+    ),
     query: Type.Optional(
       Type.String({ description: 'Keywords to search for. Omit (with ids) to list entries.' })
     ),
@@ -103,10 +109,16 @@ const writeSchema = Type.Object(
         description: `When the user explicitly asked you to remember / forget this: their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). Also needed to change or delete a pinned memory.`,
       })
     ),
-    force: Type.Optional(
-      Type.Boolean({
+    scope: Type.Optional(
+      Type.Literal('global', {
         description:
-          'add: write even though similar entries were returned (after you checked them).',
+          'Only for an explicit cross-project request about response language, units or format.',
+      })
+    ),
+    taskId: Type.Optional(
+      Type.String({
+        description:
+          'Automatic candidate only: the id of a settled successful task you coordinated and whose report states the fact verbatim.',
       })
     ),
   },
@@ -165,13 +177,11 @@ export function createMemoryWriteTool(host: MemoryHost): ToolDefinition {
     name: MEMORY_WRITE_TOOL_NAME,
     label: 'Project memory write',
     description:
-      'Add, update or delete a long-term project memory entry, shared by all future sessions of this project. ' +
-      'Write when the user says "remember" or "forget", or when you learned a durable fact future sessions will need: ' +
-      'a convention, a required environment or build step, a pitfall and its fix, where something lives, an external resource id. ' +
-      'Do not write task progress, guesses, general knowledge, secrets, or anything already in AGENTS.md or rule files. ' +
-      "When the user explicitly asked you to remember it, put the user's exact words in quote: once verified, the entry is kept permanently. " +
-      'If the result lists similar candidates instead of writing, update or delete those entries, ' +
-      'or retry with force: true once you have confirmed this one is really new.',
+      'Record a durable project fact or act on an explicit remember/forget request. ' +
+      'Automatic add: quote a single topic-prefixed line from the current user message or a settled task report, at most 180 characters. Supply taskId only for the latter. ' +
+      'Unconfirmed candidates are not searchable. Do not write logs, progress, guesses, inferred preferences, secrets or content already in rule files. ' +
+      'For explicit remember/forget, use the original user words in quote, with the fact verbatim or the id to forget. ' +
+      'Do not use scope: global for anything other than explicitly shared language, units or response-format preferences.',
     promptSnippet: 'Add, update or delete a long-term project memory entry',
     parameters: writeSchema,
     executionMode: 'sequential',
@@ -196,6 +206,8 @@ function hostResult(toolName: string, result: HostResult<{ result?: unknown }>):
 
 export function parseMemorySearch(raw: unknown): Parsed<MemorySearchInput> {
   const args = normalizeSearchArgs(raw);
+  if (args.scope !== undefined && args.scope !== 'global')
+    return { ok: false, error: 'invalid scope' };
   const query = optionalText(args.query, 'query');
   if (!query.ok) return query;
   const category = optionalCategory(args.category);
@@ -218,6 +230,7 @@ export function parseMemorySearch(raw: unknown): Parsed<MemorySearchInput> {
   return {
     ok: true,
     value: compact({
+      scope: args.scope,
       query: query.value,
       ids,
       category: category.value,
@@ -276,9 +289,17 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
       return { ok: false, error: `files must be repo-relative paths: ${bad}` };
     }
   }
-  if (args.force !== undefined && typeof args.force !== 'boolean') {
-    return { ok: false, error: 'force must be true or false' };
-  }
+  if (args.scope !== undefined && args.scope !== 'global')
+    return { ok: false, error: 'invalid scope' };
+  if (
+    args.taskId !== undefined &&
+    (action !== 'add' ||
+      args.quote !== undefined ||
+      args.scope !== undefined ||
+      typeof args.taskId !== 'string' ||
+      !/^task_[a-z0-9]{1,64}$/u.test(args.taskId))
+  )
+    return { ok: false, error: 'invalid taskId' };
   const id = args.id as number | undefined;
   switch (action) {
     case 'add':
@@ -303,7 +324,8 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
       content: content.value,
       files,
       quote: quote.value,
-      force: args.force === true ? true : undefined,
+      scope: args.scope,
+      taskId: args.taskId,
     }) as unknown as MemoryWriteInput,
   };
 }
@@ -345,6 +367,7 @@ function normalizeSearchArgs(raw: unknown) {
   const args = asRecord(raw);
   const query = trimmed(pick(args, 'query', 'q'));
   return compact({
+    scope: pick(args, 'scope'),
     query: query === '' ? undefined : query,
     ids: idList(pick(args, 'ids', 'id')),
     category: lower(pick(args, 'category')),
@@ -363,7 +386,6 @@ function normalizeFeedbackArgs(raw: unknown) {
 
 function normalizeWriteArgs(raw: unknown) {
   const args = asRecord(raw);
-  const force = pick(args, 'force');
   return compact({
     action: lower(pick(args, 'action')),
     id: integerish(pick(args, 'id')),
@@ -371,6 +393,7 @@ function normalizeWriteArgs(raw: unknown) {
     content: pick(args, 'content'),
     files: stringList(pick(args, 'files')),
     quote: pick(args, 'quote'),
-    force: force === 'true' ? true : force === 'false' ? false : force,
+    scope: pick(args, 'scope'),
+    taskId: pick(args, 'taskId'),
   });
 }

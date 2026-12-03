@@ -17,9 +17,11 @@ export interface WriteInput {
   content?: string;
   files?: string[];
   quote?: string;
-  force?: boolean;
+  scope?: 'global';
+  taskId?: string;
 }
 export interface SearchInput {
+  scope?: 'global';
   query?: string;
   ids?: number[];
   category?: MemoryCategory;
@@ -71,7 +73,8 @@ export function parseFilesInput(value: unknown): Parsed<string[] | undefined> {
   const bad = files.find(
     (file) =>
       file === '' ||
-      file.includes('\0') ||
+      file.length > 240 ||
+      /[\p{Cc}\p{Cf}]/u.test(file) ||
       /^(\/|[a-zA-Z]:)/.test(file) ||
       file.split('/').includes('..')
   );
@@ -81,16 +84,33 @@ export function parseFilesInput(value: unknown): Parsed<string[] | undefined> {
 }
 
 export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
-  const args = record(raw, ['action', 'id', 'category', 'content', 'files', 'quote', 'force']);
+  const args = record(raw, [
+    'action',
+    'id',
+    'category',
+    'content',
+    'files',
+    'quote',
+    'scope',
+    'taskId',
+  ]);
   if (typeof args === 'string') return fail(args);
   const { action } = args;
   if (action !== 'add' && action !== 'update' && action !== 'delete') {
     return fail('action must be one of add, update, delete');
   }
   if (args.id !== undefined && !isId(args.id)) return fail('id must be a positive integer');
-  if (args.force !== undefined && typeof args.force !== 'boolean') {
-    return fail('force must be true or false');
-  }
+  if (args.scope !== undefined && args.scope !== 'global') return fail('invalid scope');
+  const taskId = args.taskId;
+  if (
+    taskId !== undefined &&
+    (action !== 'add' ||
+      args.quote !== undefined ||
+      args.scope !== undefined ||
+      typeof taskId !== 'string' ||
+      !/^task_[a-z0-9]{1,64}$/u.test(taskId))
+  )
+    return fail('invalid taskId');
   const cat = category(args.category);
   if (!cat.ok) return cat;
   const content = text(args.content, 'content', TOOL_CONTENT_MAX);
@@ -116,14 +136,16 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
       content: content.value,
       files: files.value,
       quote: quote.value,
-      force: args.force === true,
+      scope: args.scope,
+      taskId,
     },
   };
 }
 
 export function parseSearchInput(raw: unknown): Parsed<SearchInput> {
-  const args = record(raw ?? {}, ['query', 'ids', 'category', 'limit']);
+  const args = record(raw ?? {}, ['query', 'ids', 'category', 'limit', 'scope']);
   if (typeof args === 'string') return fail(args);
+  if (args.scope !== undefined && args.scope !== 'global') return fail('invalid scope');
   const query = text(args.query, 'query', 1000);
   if (!query.ok) return query;
   const cat = category(args.category);
@@ -141,7 +163,10 @@ export function parseSearchInput(raw: unknown): Parsed<SearchInput> {
   if (!isId(limit) || limit > TOOL_LIMIT_MAX) {
     return fail(`limit must be an integer from 1 to ${TOOL_LIMIT_MAX}`);
   }
-  return { ok: true, value: { query: query.value, ids, category: cat.value, limit } };
+  return {
+    ok: true,
+    value: { query: query.value, ids, category: cat.value, limit, scope: args.scope },
+  };
 }
 
 export function parseFeedbackInput(raw: unknown): Parsed<FeedbackInput> {

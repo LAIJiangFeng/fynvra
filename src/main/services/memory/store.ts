@@ -327,6 +327,7 @@ export function createMemoryStore(db: MemoryDb, { now, redact }: MemoryStoreOpti
         const stale = db
           .prepare(
             `SELECT id, project_key FROM memories WHERE status = 'active' AND pinned = 0
+        AND source_kind = 'agent' AND use_count = 0
                AND MAX(COALESCE(last_used_at, 0), updated_at) < ?`
           )
           .all(expireBefore) as { id: number; project_key: string }[];
@@ -339,7 +340,7 @@ export function createMemoryStore(db: MemoryDb, { now, redact }: MemoryStoreOpti
         }
         const old = db
           .prepare(
-            "SELECT id, project_key FROM memories WHERE status = 'expired' AND COALESCE(status_changed_at, 0) < ?"
+            "SELECT id, project_key FROM memories WHERE status = 'expired' AND pinned = 0 AND source_kind = 'agent' AND COALESCE(status_changed_at, 0) < ?"
           )
           .all(deleteBefore) as { id: number; project_key: string }[];
         const remove = db.prepare('DELETE FROM memories WHERE id = ?');
@@ -353,7 +354,10 @@ export function createMemoryStore(db: MemoryDb, { now, redact }: MemoryStoreOpti
 
     /** 清空一个项目，然后 checkpoint 把 WAL 里的旧页也清掉 */
     clear(projectKey: string): number {
-      const { changes } = db.prepare('DELETE FROM memories WHERE project_key = ?').run(projectKey);
+      const changes = transaction(db, () => {
+        db.prepare('DELETE FROM memory_candidates WHERE project_key = ?').run(projectKey);
+        return db.prepare('DELETE FROM memories WHERE project_key = ?').run(projectKey).changes;
+      });
       db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       return Number(changes);
     },

@@ -10,7 +10,9 @@ import { translate } from '../../i18n';
 import { type GitRunner, runGit } from '../gitRepository';
 import { redactSecrets } from '../secrets';
 import { type MemoryDb, type MemoryDbOpenResult, openMemoryDb } from './db';
+import { type MemoryWitness, sweepCandidates } from './evidence';
 import { buildIndexText } from './indexText';
+import { compactProject, type MemoryCompletion, type MemoryModel } from './maintenance';
 import { resolveProjectKey, workspacesSharing } from './projectKey';
 import { createMemoryStore, type MemoryStore, MemoryStoreError, toView } from './store';
 import {
@@ -20,7 +22,7 @@ import {
   type MemoryToolResult,
 } from './toolHost';
 
-// 项目记忆服务入口（ARCHITECTURE §7.15）：给 agentHost（specFor / handle）、IPC（list…clear）与提炼（内部接口）用。
+// Main 的项目记忆服务入口：会话工具、管理 IPC 和定期维护。
 
 export type { MemoryDb } from './db';
 export { buildIndexText } from './indexText';
@@ -55,7 +57,10 @@ export interface MemoryServiceDeps {
     | undefined
     | Promise<{ path: string; vcs: 'git' | 'none' } | undefined>;
   /** 会话最近的用户消息（pi jsonl 投影），用于 quote 核对 */
-  recentUserMessages: (sessionId: string) => Promise<string[]>;
+  recentUserMessages: (sessionId: string) => Promise<MemoryWitness[]>;
+  taskWitness?: (caller: MemoryCaller, taskId: string) => Promise<MemoryWitness | undefined>;
+  sessionModel?: (sessionId: string, workspaceId: string) => MemoryModel | undefined;
+  completeText?: MemoryCompletion;
   /** 已知密钥值（生产用 collectAppSecrets）；读取失败时拒绝写入 */
   knownSecrets: () => Promise<string[]>;
   /** 任一写入之后通知受影响的工作区（T6 接到 memory:changed） */
@@ -89,6 +94,8 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   /** null = 最近一次读取失败，此时任何写入都拒绝 */
   let known: readonly string[] | null = [];
   let timer: ReturnType<typeof setInterval> | undefined;
+  let sweeping = false;
+  const activity = new Map<string, { sessionId: string; at: number }>();
 
   async function database(): Promise<MemoryDb | undefined> {
     opening ??= openMemoryDb(deps.dbPath, now);
@@ -169,20 +176,68 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     enabled: () => prefs().enabled,
     open: openProject,
     recentUserMessages: deps.recentUserMessages,
+    taskWitness: deps.taskWitness,
+    now,
     changed: notify,
   });
 
   async function sweep(): Promise<void> {
+    if (sweeping) return;
+    sweeping = true;
     try {
       const preferences = prefs();
       if (!preferences.enabled || !(await database()) || !store) return;
       for (const projectKey of store.sweep(preferences.expireDays)) notify(projectKey);
-    } catch (error) {
-      console.warn(`[memory] 过期清理失败：${errorText(error)}`);
+      sweepCandidates(store, now());
+      const { completeText, sessionModel } = deps;
+      if (!completeText || !sessionModel) return;
+      const seen = new Set<string>();
+      for (const [workspaceId, target] of [...activity].reverse()) {
+        if (now() - target.at > MEMORY_SWEEP_INTERVAL_MS) {
+          if (activity.get(workspaceId) === target) activity.delete(workspaceId);
+          continue;
+        }
+        const project = await openProject(workspaceId);
+        if (
+          activity.get(workspaceId) !== target ||
+          'error' in project ||
+          seen.has(project.projectKey)
+        )
+          continue;
+        seen.add(project.projectKey);
+        if (!prefs().enabled || known === null) return;
+        const outcome = await compactProject(
+          project.store,
+          project.projectKey,
+          now(),
+          () => sessionModel(target.sessionId, workspaceId),
+          async (input) => {
+            const result = await completeText(input);
+            known = await deps.knownSecrets().catch(() => null);
+            return result;
+          },
+          () => prefs().enabled && known !== null
+        );
+        if (outcome === 'changed') notify(project.projectKey);
+        if (outcome) break;
+      }
+    } catch {
+      console.warn('[memory] 项目记忆维护失败，未提交的归并已跳过');
+    } finally {
+      sweeping = false;
     }
   }
 
   return {
+    /** 只记录 Main 成功派送的普通用户输入所属会话，不保存正文。 */
+    noteUserActivity(sessionId: string, workspaceId: string): void {
+      activity.delete(workspaceId);
+      activity.set(workspaceId, { sessionId, at: now() });
+      if (activity.size > 64) {
+        const oldest = activity.keys().next().value;
+        if (oldest !== undefined) activity.delete(oldest);
+      }
+    },
     // ---- agentHost（T4）----
 
     /** 会话要注入的记忆；档位会话、总开关关闭、库不可用时 undefined；worker 没有 active 记忆时也 undefined */
@@ -240,9 +295,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
       ipc(input.workspaceId, ({ store, projectKey }) =>
         store.transaction(() => {
           const { id, content, category, pinned, status } = input;
-          if (content !== undefined || category !== undefined || pinned !== undefined) {
-            store.update(projectKey, id, { content, category, pinned });
-          }
+          store.update(projectKey, id, { content, category, pinned, sourceKind: 'user' });
           if (status !== undefined) store.setStatus(projectKey, id, status);
           store.markUsed(projectKey, [id]);
           const row = store.get(projectKey, id);
@@ -276,24 +329,9 @@ export function createMemoryService(deps: MemoryServiceDeps) {
       timer = undefined;
     },
 
-    // ---- 提炼（T5）用的内部接口 ----
-
-    /** 库句柄（extraction_jobs 等表）；不可用时 undefined */
     database,
-    /** 打开工作区对应的项目（刷新已知密钥），拿 store 与 projectKey 做候选检索等 */
     openProject,
-    /** 在一个事务里对项目应用一组操作，成功后通知 memory:changed；任何异常回滚并照常抛出 */
-    async applyInTransaction<T>(
-      workspaceId: string,
-      fn: (project: MemoryProjectHandle) => T
-    ): Promise<T> {
-      const project = await openProject(workspaceId);
-      if ('error' in project) throw new Error(project.error);
-      const result = project.store.transaction(() => fn(project));
-      notify(project.projectKey, workspaceId);
-      return result;
-    },
-    /** 立即跑一次过期扫描（测试与手动触发） */
+    /** 立即运行一轮定期维护，用于验证持久节流。 */
     sweep,
   };
 }

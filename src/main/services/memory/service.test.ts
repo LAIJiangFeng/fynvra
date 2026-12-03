@@ -1,416 +1,444 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MemoryPreferences } from '@shared/types/settings';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitRunner } from '../gitRepository';
 import { loadSqlite } from '../providers/import/fixtures';
-import { createMemoryService, type MemoryCaller, type MemoryService } from './index';
+import type { MemoryWitness } from './evidence';
+import {
+  createMemoryService,
+  type MemoryCaller,
+  type MemoryService,
+  type MemoryServiceDeps,
+} from './index';
+import { buildIndexText, INDEX_MAX_CHARS, INDEX_MAX_ENTRIES } from './indexText';
+import { MEMORY_MERGE_INTERVAL, type MemoryCompletion, type MemoryModel } from './maintenance';
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const SECRET = 'known-secret-value-1';
-
+const DAY = 86_400_000;
+const main: MemoryCaller = { sessionId: 's-main', workspaceId: 'w1' };
+const direct: MemoryCaller = { ...main, sessionId: 's-direct' };
+const worker: MemoryCaller = { ...main, sessionId: 's-worker', dispatchId: 'd1' };
+const other: MemoryCaller = { ...main, sessionId: 's-other', workspaceId: 'w3' };
 let dir: string;
 let service: MemoryService;
 let prefs: MemoryPreferences;
-let userMessages: string[];
-let changed: string[][];
+let now: number;
+let model: MemoryModel | undefined;
 let knownFails: boolean;
+let submitted: Map<string, MemoryWitness>;
+let task: MemoryWitness | undefined;
+let complete: ReturnType<typeof vi.fn<MemoryCompletion>>;
+let changed: string[][];
 
-// w1、w2 是同一仓库（同根提交），w3 是另一个项目
-const roots: Record<string, string> = {};
-const runGit: GitRunner = async (_args, cwd) => ({ ok: true, stdout: `${roots[cwd]}\n` });
-
-const main: MemoryCaller = { sessionId: 's-main', workspaceId: 'w1', title: '主会话' };
-const worker: MemoryCaller = { ...main, sessionId: 's-worker', dispatchId: 'd1' };
-const other: MemoryCaller = { ...main, workspaceId: 'w3' };
-
-beforeAll(loadSqlite);
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fynvra-memory-svc-'));
-  roots[join(dir, 'w1')] = SHA_A;
-  roots[join(dir, 'w2')] = SHA_A;
-  roots[join(dir, 'w3')] = SHA_B;
-  prefs = { enabled: true, autoExtract: true, expireDays: 28 };
-  userMessages = [];
-  changed = [];
-  knownFails = false;
-  service = createMemoryService({
-    dbPath: join(dir, 'memory', 'memory.db'),
+const runGit: GitRunner = async (_args, cwd) => ({
+  ok: true,
+  stdout: cwd === join(dir, 'w3') ? SHA_B : SHA_A,
+});
+const make = (overrides: Partial<MemoryServiceDeps> = {}) =>
+  createMemoryService({
+    dbPath: join(dir, 'memory.db'),
     runGit,
+    now: () => now,
     preferences: () => ({ memory: prefs }),
     workspace: (id) =>
       ['w1', 'w2', 'w3'].includes(id) ? { path: join(dir, id), vcs: 'git' } : undefined,
-    recentUserMessages: async () => userMessages,
+    recentUserMessages: async (id) => {
+      const witness = submitted.get(id);
+      return witness ? [witness] : [];
+    },
+    taskWitness: async (caller, taskId) =>
+      caller === main && task?.sourceTaskId === taskId ? task : undefined,
     knownSecrets: async () => {
       if (knownFails) throw new Error('nope');
       return [SECRET];
     },
+    sessionModel: () => model,
+    completeText: complete,
     onChanged: (ids) => changed.push(ids),
+    ...overrides,
   });
+
+beforeAll(loadSqlite);
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'fynvra-memory-svc-'));
+  prefs = { enabled: true, autoExtract: false, expireDays: 28 };
+  now = 1_000 * DAY;
+  model = undefined;
+  knownFails = false;
+  submitted = new Map();
+  task = undefined;
+  changed = [];
+  complete = vi.fn<MemoryCompletion>().mockResolvedValue({ ok: false });
+  service = make();
 });
+
+async function close(s: MemoryService) {
+  s.stop();
+  (await s.database())?.close();
+}
+
 afterEach(async () => {
-  service.stop();
-  (await service.database())?.close();
+  await close(service);
   rmSync(dir, { recursive: true, force: true });
 });
 
-const write = (caller: MemoryCaller, input: unknown) => service.handle(caller, 'write', input);
-const result = (r: { ok: boolean; result?: unknown; error?: string }) => {
-  if (!r.ok) throw new Error(r.error);
-  // biome-ignore lint/suspicious/noExplicitAny: 测试里直接读工具结果的字段
-  return r.result as Record<string, any>;
+const user = (id: string, text: string, caller = main) =>
+  submitted.set(caller.sessionId, { id, text, sourceSessionId: caller.sessionId });
+const write = (input: unknown, caller = main) => service.handle(caller, 'write', input);
+const automatic = (content: string, caller = main, extra = {}) =>
+  write({ action: 'add', category: 'rule', content, ...extra }, caller);
+const search = (input: unknown = {}, caller = main) => service.handle(caller, 'search', input);
+const remember = (content: string, extra = {}, caller = main, quote = `记住：${content}`) => {
+  user('remember', quote, caller);
+  return automatic(content, caller, { quote, ...extra });
 };
-const addFact = async (content: string, extra = {}) =>
-  result(await write(main, { action: 'add', category: 'rule', content, ...extra })).memory
-    .id as number;
+const list = async (id = 'w1') => {
+  const result = await service.list(id);
+  if (!result.ok) throw new Error(result.error);
+  return result.memories;
+};
 
-describe('memory tool host', () => {
-  it('权限：档位会话、总开关关闭全部拒绝；worker 不能写', async () => {
-    for (const profile of ['triage', 'restricted'] as const) {
-      expect((await service.handle({ ...main, profile }, 'search', {})).ok).toBe(false);
-    }
-    expect(await write(worker, { action: 'add', category: 'rule', content: 'x' })).toMatchObject({
-      ok: false,
-    });
-    expect((await service.handle(worker, 'search', {})).ok).toBe(true);
-    prefs = { ...prefs, enabled: false };
-    expect((await service.handle(main, 'search', {})).ok).toBe(false);
-    expect((await service.handle(main, 'bogus', {})).ok).toBe(false);
+async function seed(
+  content: string,
+  extra: {
+    pinned?: boolean;
+    sourceKind?: 'user' | 'agent';
+    files?: string[];
+    evidence?: string;
+  } = {}
+) {
+  const project = await service.openProject('w1');
+  if ('error' in project) throw new Error(project.error);
+  return project.store.insert(project.projectKey, {
+    category: 'rule',
+    content,
+    sourceKind: 'agent',
+    evidence: 'message:s:m1',
+    ...extra,
   });
+}
 
-  it('入参在 Main 再校验：拒绝多余键、绝对路径与 ..、超长内容', async () => {
-    for (const input of [
-      { action: 'add', category: 'rule', content: 'x', extra: 1 },
-      { action: 'add', category: 'rule', content: 'x', files: ['/etc/passwd'] },
-      { action: 'add', category: 'rule', content: 'x', files: ['C:\\a.txt'] },
-      { action: 'add', category: 'rule', content: 'x', files: ['src/../../x'] },
-      { action: 'add', category: 'rule', content: 'x'.repeat(501) },
-      { action: 'add', category: 'nope', content: 'x' },
-      { action: 'update', content: 'x' },
-      'not an object',
+describe('项目记忆写入与权限', () => {
+  it('拒绝多余字段、非法文件和受限会话；worker 只能搜项目记忆', async () => {
+    for (const extra of [
+      { force: true },
+      { files: ['/etc/passwd'] },
+      { files: ['C:/a.txt'] },
+      { files: ['src/../a'] },
+      { taskId: '../bad' },
     ]) {
-      expect((await write(main, input)).ok, JSON.stringify(input)).toBe(false);
+      expect((await automatic('测试：使用 pnpm', main, extra)).ok).toBe(false);
     }
-    const ok = result(
-      await write(main, { action: 'add', category: 'rule', content: 'x', files: ['.\\src\\a.ts'] })
-    );
-    expect(ok.memory.files).toEqual(['src/a.ts']);
-  });
-
-  it('add：去密钥；哈希命中返回已有条目并记使用；相似时返回候选，force 才写', async () => {
-    const id = await addFact(`api key is ${SECRET}`);
-    const again = result(
-      await write(main, { action: 'add', category: 'rule', content: 'API key is [已移除密钥].' })
-    );
-    expect(again).toMatchObject({ status: 'exists', memory: { id, useCount: 1 } });
-
-    const content = 'always run pnpm test before commit';
-    await addFact(content);
-    const similar = result(
-      await write(main, {
-        action: 'add',
-        category: 'rule',
-        content: 'always run pnpm test before every commit',
-      })
-    );
-    expect(similar.status).toBe('similar');
-    expect(similar.candidates.map((c: { content: string }) => c.content)).toEqual([content]);
-    const forced = result(
-      await write(main, {
-        action: 'add',
-        category: 'rule',
-        content: 'always run pnpm test before every commit',
-        force: true,
-      })
-    );
-    expect(forced.status).toBe('added');
-    expect(changed.at(-1)?.sort()).toEqual(['w1']);
-  });
-
-  it('已知密钥读不到时拒绝写入', async () => {
-    knownFails = true;
-    expect((await write(main, { action: 'add', category: 'rule', content: 'x' })).ok).toBe(false);
-  });
-
-  it('quote 核对：逐字通过 → user + pinned；不通过按 agent 保存', async () => {
-    userMessages = ['请记住：提交前一定要跑 lint'];
-    const pinned = result(
-      await write(main, {
-        action: 'add',
-        category: 'rule',
-        content: '提交前跑 lint',
-        quote: ' 提交前一定要跑 lint ',
-      })
-    ).memory;
-    expect(pinned).toMatchObject({
-      pinned: true,
-      source: { kind: 'user', evidence: '提交前一定要跑 lint' },
-    });
-    const agent = result(
-      await write(main, {
-        action: 'add',
-        category: 'workflow',
-        content: 'node 版本用 24',
-        quote: '用户没说过',
-      })
-    ).memory;
-    expect(agent).toMatchObject({ pinned: false, source: { kind: 'agent' } });
-  });
-
-  it('pinned 记忆的 update / delete 必须带核对通过的 quote', async () => {
-    userMessages = ['记住 X 规则', '把 X 规则删了'];
-    const id = result(
-      await write(main, {
-        action: 'add',
-        category: 'rule',
-        content: 'X 规则',
-        quote: '记住 X 规则',
-      })
-    ).memory.id;
-    expect((await write(main, { action: 'update', id, content: 'Y' })).ok).toBe(false);
-    expect((await write(main, { action: 'delete', id, quote: '瞎编的' })).ok).toBe(false);
-    expect(result(await write(main, { action: 'delete', id, quote: '把 X 规则删了' }))).toEqual({
-      status: 'deleted',
-      id,
-    });
-  });
-
-  it('跨项目 id 视为不存在；同仓库的工作区共用', async () => {
-    const id = await addFact('仅属于 A 仓库');
-    expect((await service.handle(other, 'search', { ids: [id] })).ok).toBe(true);
-    expect(result(await service.handle(other, 'search', { ids: [id] }))).toEqual({
-      memories: [],
-      notFound: [id],
-    });
-    expect((await service.handle(other, 'feedback', { id, verdict: 'useful' })).ok).toBe(false);
-    expect((await write(other, { action: 'delete', id })).ok).toBe(false);
-    const shared = result(
-      await service.handle({ ...main, workspaceId: 'w2' }, 'search', { ids: [id] })
-    );
-    expect(shared.memories[0]).toMatchObject({ id, useCount: 1 });
-  });
-
-  it('search：按关键词 / 类别检索 active，limit 生效', async () => {
-    await addFact('数据库迁移脚本放在 migrations 目录');
-    await write(main, {
-      action: 'add',
-      category: 'pitfall',
-      content: 'Windows 上 git 换行要设 autocrlf=false',
-    });
-    expect(
-      result(await service.handle(main, 'search', { query: '迁移脚本' })).memories
-    ).toHaveLength(1);
-    expect(
-      result(await service.handle(main, 'search', { category: 'pitfall' })).memories[0].category
-    ).toBe('pitfall');
-    expect(result(await service.handle(main, 'search', { limit: 1 }))).toMatchObject({ total: 2 });
-    expect((await service.handle(main, 'search', { limit: 21 })).ok).toBe(false);
-  });
-
-  it('feedback：useful 记使用；outdated 可写会话停用、worker 只标记', async () => {
-    const a = await addFact('fact a');
-    const b = await addFact('totally different b');
-    await service.handle(main, 'feedback', { id: a, verdict: 'useful' });
-    expect(result(await service.handle(main, 'search', { ids: [a] })).memories[0].useCount).toBe(2);
-    await service.handle(worker, 'feedback', { id: b, verdict: 'outdated', note: '文件已删' });
-    const flagged = result(await service.handle(main, 'search', { ids: [b] })).memories[0];
-    expect(flagged).toMatchObject({ status: 'active', reportedOutdated: '文件已删' });
-    await service.handle(main, 'feedback', { id: b, verdict: 'outdated', note: '确实过时' });
-    expect(result(await service.handle(main, 'search', { ids: [b] })).memories[0]).toMatchObject({
-      status: 'disabled',
-      disabledReason: '确实过时',
-    });
-  });
-});
-
-describe('specFor', () => {
-  it('档位会话、总开关关闭、库不可用 → undefined', async () => {
-    expect(await service.specFor({ ...main, profile: 'triage' })).toBeUndefined();
+    for (const profile of ['triage', 'restricted'] as const)
+      expect((await search({}, { ...main, profile })).ok).toBe(false);
+    expect((await automatic('测试：使用 pnpm', worker)).ok).toBe(false);
+    expect((await search({}, worker)).ok).toBe(true);
+    expect((await search({ scope: 'global' }, worker)).ok).toBe(false);
     prefs = { ...prefs, enabled: false };
+    expect((await search()).ok).toBe(false);
     expect(await service.specFor(main)).toBeUndefined();
-    const broken = createMemoryService({
-      dbPath: join(dir, 'blocker', 'memory.db'),
-      runGit,
-      preferences: () => ({ memory: { ...prefs, enabled: true } }),
-      workspace: () => ({ path: dir, vcs: 'none' }),
-      recentUserMessages: async () => [],
-      knownSecrets: async () => [],
-    });
-    // 让库路径变成目录：打不开 → 不可用
-    const { mkdirSync } = await import('node:fs');
-    mkdirSync(join(dir, 'blocker', 'memory.db'), { recursive: true });
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-      expect(await broken.specFor(main)).toBeUndefined();
-      expect(await broken.list('w1')).toMatchObject({ ok: false });
-    } finally {
-      console.warn = warn;
-    }
   });
 
-  it('可写会话无记忆也返回空索引；worker 无 active 记忆时 undefined，有则只读', async () => {
-    expect(await service.specFor(main)).toEqual({ index: '', write: true });
-    expect(await service.specFor(worker)).toBeUndefined();
-    const id = await addFact('提交前跑测试');
-    expect(await service.specFor(worker)).toEqual({
-      index: `- #${id} [rule] 提交前跑测试`,
-      write: false,
+  it('同一消息、跨角色原样转述和同一任务重试都不能凑出第二次，真实独立对话可以', async () => {
+    const fact = '类库入口：使用 src/client.ts。';
+    const text = `第一次接入时独立核对了入口。\n${fact}`;
+    expect((await automatic(fact)).ok).toBe(false);
+    user('u1', text);
+    expect(await automatic(fact)).toMatchObject({ ok: true, result: { status: 'candidate' } });
+    expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
+    user('u2', text, direct);
+    expect(await automatic(fact, direct)).toMatchObject({ result: { status: 'candidate' } });
+    user('u3', `转述另一个角色：\n${fact}`, direct);
+    expect((await automatic(fact, direct)).ok).toBe(false);
+    expect(await search()).toMatchObject({ result: { total: 0 } });
+    user('u4', `这次从另一个应用验证了同一个入口。\n${fact}`, direct);
+    expect(await automatic(fact, direct)).toMatchObject({
+      result: {
+        status: 'added',
+        memory: { source: { evidence: 'message:s-main:u1; message:s-direct:u4' } },
+      },
+    });
+    expect(await automatic(fact, direct)).toMatchObject({ result: { status: 'exists' } });
+    expect(await search({}, other)).toMatchObject({ result: { total: 0 } });
+    expect(await search({}, { ...direct, workspaceId: 'w2' })).toMatchObject({
+      result: { total: 1 },
+    });
+
+    const build = '构建：使用 pnpm run compile。';
+    task = {
+      id: 'd1',
+      sourceTaskId: 'task_a',
+      sourceSessionId: 'worker1',
+      text: `第一轮独立验证。\n${build}`,
+    };
+    expect((await automatic(build, direct, { taskId: 'task_a' })).ok).toBe(false);
+    expect(await automatic(build, main, { taskId: 'task_a' })).toMatchObject({
+      result: { status: 'candidate' },
+    });
+    task = { ...task, id: 'd2', text: `同一任务重试。\n${build}` };
+    expect(await automatic(build, main, { taskId: 'task_a' })).toMatchObject({
+      result: { status: 'candidate' },
+    });
+    task = { ...task, id: 'd3', sourceTaskId: 'task_b', text: `另一任务独立检查。\n${build}` };
+    expect(await automatic(build, main, { taskId: 'task_b' })).toMatchObject({
+      result: { status: 'added' },
     });
   });
-});
 
-describe('IPC 接口', () => {
-  it('create 记为 user + pinned；update 改内容冲突报错；list 带共用工作区；clear 清空项目', async () => {
-    await service.list('w2');
-    const created = await service.create({
-      workspaceId: 'w1',
-      category: 'rule',
-      content: `用 ${SECRET}`,
-    });
-    if (!created.ok) throw new Error(created.error);
-    expect(created.memory).toMatchObject({
-      sourceKind: 'user',
-      pinned: true,
-      content: '用 [已移除密钥]',
-    });
+  it('同一普通会话中的不同真实用户事件也可组成两份证据', async () => {
+    const fact = '构建：统一使用 pnpm。';
+    user('eventA', `本地验证。\n${fact}`);
+    expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
+    user('eventB', `检查 CI 配置。\n${fact}`);
+    expect(await automatic(fact)).toMatchObject({ result: { status: 'added' } });
+  });
+
+  it('确认的关键项目入口可一次入库；无证据、密钥、日志、偏好或长内容不可自动写入', async () => {
+    const fact = '发布配置文件：使用 config/release.toml。';
+    user('confirm', `我确认：${fact}`);
     expect(
-      (await service.create({ workspaceId: 'w1', category: 'rule', content: '用 [已移除密钥]' })).ok
-    ).toBe(false);
-    const second = await service.create({ workspaceId: 'w1', category: 'rule', content: '另一条' });
-    if (!second.ok) throw new Error(second.error);
+      await automatic(fact, main, { category: 'reference', files: ['config/release.toml'] })
+    ).toMatchObject({ result: { status: 'added', memory: { files: ['config/release.toml'] } } });
+    for (const content of [
+      `配置文件：token=${SECRET}`,
+      '环境：日志输出如下。',
+      '环境：我喜欢快捷执行。',
+      `环境：${'x'.repeat(181)}`,
+      '环境：连接 https://user:pass@host.test',
+    ]) {
+      user('bad', `确认：${content}`);
+      expect((await automatic(content, main, { category: 'reference' })).ok).toBe(false);
+    }
+    const fixed = '发布配置文件：始终使用 config/stable.toml。';
+    expect((await remember(fixed)).ok).toBe(true);
+    user('confirm2', `我确认：发布配置文件：使用 config/unstable.toml。`);
     expect(
       (
-        await service.update({
-          workspaceId: 'w1',
-          id: second.memory.id,
-          content: '用 [已移除密钥]',
+        await automatic('发布配置文件：使用 config/unstable.toml。', main, {
+          category: 'reference',
         })
       ).ok
     ).toBe(false);
-    const disabled = await service.update({
-      workspaceId: 'w1',
-      id: second.memory.id,
-      status: 'disabled',
-    });
-    expect(disabled).toMatchObject({ ok: true, memory: { status: 'disabled', useCount: 1 } });
-    expect(
-      (await service.update({ workspaceId: 'w3', id: second.memory.id, pinned: false })).ok
-    ).toBe(false);
-
-    const list = await service.list('w1');
-    if (!list.ok) throw new Error(list.error);
-    expect(list.memories).toHaveLength(2);
-    expect(list.sharedWithWorkspaceIds).toEqual(['w2']);
-
-    changed = [];
-    expect(await service.clear('w2')).toEqual({ ok: true, removed: 2 });
-    expect(changed[0].sort()).toEqual(['w1', 'w2']);
-    expect(await service.remove({ workspaceId: 'w1', id: second.memory.id })).toMatchObject({
-      ok: false,
-    });
-  });
-
-  it('applyInTransaction：异常时整体回滚', async () => {
-    await expect(
-      service.applyInTransaction('w1', ({ store, projectKey }) => {
-        store.insert(projectKey, {
-          category: 'rule',
-          content: 'will roll back',
-          sourceKind: 'extraction',
-        });
-        throw new Error('boom');
-      })
-    ).rejects.toThrow('boom');
-    expect(result(await service.handle(main, 'search', {})).total).toBe(0);
-  });
-});
-
-describe('T3 审查修复', () => {
-  it('(a) 同一工作区连续 openProject 只跑一次 git；vcs 变化后重新解析；git 失败不缓存', async () => {
-    let calls = 0;
-    let fail = false;
-    let vcs: 'git' | 'none' = 'git';
-    const counting = createMemoryService({
-      dbPath: join(dir, 'count', 'memory.db'),
-      runGit: async (args, cwd) => {
-        calls++;
-        return fail ? { ok: false, error: 'x' } : runGit(args, cwd);
-      },
-      preferences: () => ({ memory: prefs }),
-      workspace: () => ({ path: join(dir, 'w1'), vcs }),
-      recentUserMessages: async () => [],
-      knownSecrets: async () => [],
-    });
-    try {
-      vcs = 'none';
-      const dirKey = await counting.openProject('w1');
-      expect(dirKey).toMatchObject({ projectKey: expect.stringMatching(/^dir:/) });
-      expect(calls).toBe(0);
-      vcs = 'git';
-      fail = true;
-      await counting.openProject('w1');
-      await counting.openProject('w1');
-      expect(calls).toBe(2);
-      fail = false;
-      expect(await counting.openProject('w1')).toMatchObject({ projectKey: `git:${SHA_A}` });
-      expect(await counting.openProject('w1')).toMatchObject({ projectKey: `git:${SHA_A}` });
-      expect(calls).toBe(3);
-    } finally {
-      (await counting.database())?.close();
-    }
-  });
-
-  it('(b) 去掉空白不足 4 个字符的 quote 不能钉住记忆，4 个字符以上可以', async () => {
-    userMessages = ['好的 就这样 记住吧'];
-    const short = result(
-      await write(main, { action: 'add', category: 'rule', content: '短引用', quote: '记 住吧' })
-    ).memory;
-    expect(short).toMatchObject({ pinned: false, source: { kind: 'agent' } });
-    const long = result(
-      await write(main, {
-        action: 'add',
-        category: 'rule',
-        content: '长引用',
-        quote: '就这样 记住',
-      })
-    ).memory;
-    expect(long).toMatchObject({ pinned: true, source: { kind: 'user' } });
-  });
-
-  it('(c) 读不到已知密钥时，工具报错有可读的说明', async () => {
     knownFails = true;
-    const response = await write(main, { action: 'add', category: 'rule', content: 'x' });
-    expect(response).toMatchObject({
+    expect(await remember('禁止写入')).toMatchObject({
       ok: false,
       error: expect.stringContaining('cannot read known secrets'),
     });
   });
 
-  it('(d) 库第一次打开失败后，下次调用重试并成功', async () => {
-    const dbPath = join(dir, 'retry', 'memory.db');
-    const { mkdirSync } = await import('node:fs');
-    mkdirSync(dbPath, { recursive: true });
-    const retry = createMemoryService({
-      dbPath,
-      runGit,
-      preferences: () => ({ memory: prefs }),
-      workspace: () => ({ path: join(dir, 'w1'), vcs: 'git' }),
-      recentUserMessages: async () => [],
-      knownSecrets: async () => [],
+  it('固定和忘记均验证当前用户原话，且不会拿合法 quote 写入无关内容', async () => {
+    const content = `提交前不要暴露 ${SECRET}`;
+    expect(await remember(content)).toMatchObject({
+      result: { status: 'added', memory: { pinned: true, content: '提交前不要暴露 [已移除密钥]' } },
     });
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-      expect(await retry.database()).toBeUndefined();
-      rmSync(dbPath, { recursive: true, force: true });
-      const db = await retry.database();
-      expect(db).toBeDefined();
-      db?.close();
-    } finally {
-      console.warn = warn;
+    const [{ id }] = await list();
+    expect((await automatic('无关内容', main, { quote: `记住：${content}` })).ok).toBe(false);
+    user('remember2', '记住：另一条约定');
+    expect(
+      (await write({ action: 'update', id, content: '另一条约定', quote: '记住：另一条约定' })).ok
+    ).toBe(false);
+    expect((await write({ action: 'delete', id })).ok).toBe(false);
+    const wrong = '忘掉：#999';
+    user('forget1', wrong);
+    expect((await write({ action: 'delete', id, quote: wrong })).ok).toBe(false);
+    const quote = `忘掉：#${id}`;
+    user('forget2', quote);
+    expect(await write({ action: 'delete', id, quote })).toMatchObject({
+      result: { status: 'deleted', id },
+    });
+  });
+
+  it('全局限于明确授权的低敏偏好，默认搜索、固定索引及 worker 不暴露', async () => {
+    expect((await remember('回复语言：中文', { scope: 'global' })).ok).toBe(false);
+    expect(
+      (
+        await remember(
+          '服务器：example.test',
+          { scope: 'global' },
+          main,
+          '跨项目记住：服务器：example.test'
+        )
+      ).ok
+    ).toBe(false);
+    expect(
+      (await remember('回复语言：中文', { scope: 'global' }, main, '跨项目记住：回复语言：中文')).ok
+    ).toBe(true);
+    expect(
+      (
+        await remember(
+          'Response language: English',
+          { scope: 'global' },
+          main,
+          'Remember: globally: Response language: English'
+        )
+      ).ok
+    ).toBe(true);
+    expect(await search({}, other)).toMatchObject({ result: { total: 0 } });
+    expect(await search({ scope: 'global' }, other)).toMatchObject({
+      result: { total: 1, memories: [{ content: 'Response language: English' }] },
+    });
+    expect(await service.specFor(main)).toEqual({ index: '', write: true });
+    expect((await search({ scope: 'global' }, worker)).ok).toBe(false);
+  });
+
+  it('只注入固定规则，上限 8 条和 1000 字；只有未固定记忆的 worker 仍可检索', async () => {
+    expect(await service.specFor(worker)).toBeUndefined();
+    await seed('未固定：不注入。');
+    expect(await service.specFor(worker)).toEqual({ index: '', write: false });
+    await remember('非规则固定内容', { category: 'reference' });
+    for (let i = 0; i < 10; i++) await remember(`固定规则 ${i}`);
+    const spec = await service.specFor(worker);
+    expect(spec?.index.split('\n')).toHaveLength(INDEX_MAX_ENTRIES);
+    expect(spec?.index).not.toMatch(/未固定|非规则/);
+    const project = await service.openProject('w1');
+    if ('error' in project) throw new Error(project.error);
+    for (let i = 0; i < 10; i++) await seed(`${i}-${'长'.repeat(150)}`, { pinned: true });
+    expect(buildIndexText(project.store.all(project.projectKey)).length).toBeLessThanOrEqual(
+      INDEX_MAX_CHARS
+    );
+  });
+
+  it('候选只保留指纹和定位，项目硬上限 100，30 日淘汰', async () => {
+    for (let i = 0; i < 102; i++) {
+      const fact = `测试${i}：使用 pnpm。`;
+      user(`u${i}`, fact);
+      expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
     }
+    const db = await service.database();
+    expect(db?.prepare('SELECT witness FROM memory_candidates').all()).toHaveLength(100);
+    expect(JSON.stringify(db?.prepare('SELECT * FROM memory_candidates').all())).not.toContain(
+      'pnpm'
+    );
+    now += 30 * DAY;
+    await service.sweep();
+    expect(db?.prepare('SELECT * FROM memory_candidates').all()).toEqual([]);
+  });
+
+  it('IPC 管理、隔离和加密失败能正常反馈；打开失败后重试', async () => {
+    expect(
+      await service.create({ workspaceId: 'w1', category: 'rule', content: `用 ${SECRET}` })
+    ).toMatchObject({ memory: { pinned: true, sourceKind: 'user', content: '用 [已移除密钥]' } });
+    const [{ id }] = await list('w2');
+    expect(await service.update({ workspaceId: 'w3', id, pinned: false })).toMatchObject({
+      ok: false,
+    });
+    expect(await service.update({ workspaceId: 'w1', id, pinned: false })).toMatchObject({
+      ok: true,
+    });
+    expect(await service.clear('w2')).toMatchObject({ ok: true, removed: 1 });
+    expect(changed.at(-1)?.sort()).toEqual(['w1', 'w2']);
+    const dbPath = join(dir, 'blocker');
+    mkdirSync(dbPath);
+    const blocked = make({ dbPath });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await blocked.specFor(main)).toBeUndefined();
+      rmSync(dbPath, { recursive: true });
+      expect(await blocked.specFor(main)).not.toBeUndefined();
+    } finally {
+      await close(blocked);
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('周期归并', () => {
+  it('不在写入时请求；无活动或模型跳过；切 A → B 实际使用 B，并压缩重复且保留出处和手工项', async () => {
+    const shorter = await seed('缓存：使用本地目录。', { evidence: 'message:s:short' });
+    const duplicate = await seed('缓存: 使用本地目录。使用本地目录。', {
+      evidence: 'task:other',
+      files: ['config/cache.toml'],
+    });
+    const unique = await seed('索引：开启增量构建。');
+    const manual = await seed('缓存：用户手工记录。', { sourceKind: 'user' });
+    expect(complete).not.toHaveBeenCalled();
+    await service.sweep();
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    await service.sweep();
+    expect(complete).not.toHaveBeenCalled();
+    model = { providerId: 'provider', modelId: 'A' };
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    model = { providerId: 'selected', modelId: 'B' };
+    complete.mockResolvedValue({
+      ok: true,
+      text: JSON.stringify([{ keep: shorter.id, remove: [duplicate.id] }]),
+    });
+    await Promise.all([service.sweep(), service.sweep(), service.sweep()]);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(
+      expect.objectContaining({ model, maxTokens: 700, timeoutMs: 60_000 })
+    );
+    expect(complete.mock.calls[0][0]).not.toHaveProperty('sessionId');
+    expect(complete.mock.calls[0][0].prompt).not.toMatch(/索引|手工记录|message:s|config\/cache/);
+    expect(await list()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: shorter.id,
+          evidence: 'message:s:short; task:other',
+          files: ['config/cache.toml'],
+        }),
+        expect.objectContaining({ id: unique.id }),
+        expect.objectContaining({ id: manual.id }),
+      ])
+    );
+    expect(await list()).toHaveLength(3);
+    now += 100 * DAY;
+    await service.sweep();
+    expect((await list()).find(({ id }) => id === manual.id)?.status).toBe('active');
+  });
+
+  it('请求失败保留原条目；重启的周预算和未变化指纹都不会重复请求', async () => {
+    await seed('缓存：使用本地目录。');
+    await seed('缓存: 使用本地目录。使用本地目录。');
+    model = { providerId: 'selected', modelId: 'missing' };
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    await service.sweep();
+    expect(await list()).toHaveLength(2);
+    await close(service);
+    service = make();
+    now += DAY;
+    model = { providerId: 'selected', modelId: 'available' };
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    await service.sweep();
+    now += MEMORY_MERGE_INTERVAL;
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    await service.sweep();
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(await list()).toHaveLength(2);
+  });
+
+  it('二次校验拒绝合并会丢失的新事实，用户并发修改也不会被覆盖', async () => {
+    const short = await seed('缓存：使用本地目录。');
+    const long = await seed('缓存: 使用本地目录。清理前先备份。');
+    model = { providerId: 'selected', modelId: 'B' };
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    complete.mockResolvedValue({
+      ok: true,
+      text: JSON.stringify([{ keep: short.id, remove: [long.id] }]),
+    });
+    await service.sweep();
+    expect(await list()).toHaveLength(2);
+    now += MEMORY_MERGE_INTERVAL;
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    const extra = await seed('缓存: 使用本地目录。使用本地目录。');
+    complete.mockImplementationOnce(async () => {
+      await service.update({
+        workspaceId: 'w1',
+        id: extra.id,
+        content: '缓存：用户修订。',
+        pinned: false,
+      });
+      return { ok: true, text: JSON.stringify([{ keep: short.id, remove: [extra.id] }]) };
+    });
+    await service.sweep();
+    expect(await list()).toHaveLength(3);
+    expect((await list()).find(({ id }) => id === extra.id)).toMatchObject({
+      content: '缓存：用户修订。',
+      sourceKind: 'user',
+    });
   });
 });

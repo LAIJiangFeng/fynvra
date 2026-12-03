@@ -7,9 +7,7 @@ export type MemoryDb = InstanceType<typeof import('node:sqlite').DatabaseSync>;
 
 export type MemoryDbOpenResult = { ok: true; db: MemoryDb } | { ok: false; error: string };
 
-/** 迁移数组：下标 i 把库从 user_version i 升到 i+1；每步在事务里执行并写版本号 */
-const MIGRATIONS: readonly string[] = [
-  `
+export const MEMORY_DB_V1 = `
   CREATE TABLE memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_key TEXT NOT NULL,
@@ -59,6 +57,28 @@ const MIGRATIONS: readonly string[] = [
     last_message_at INTEGER,
     updated_at INTEGER NOT NULL
   );
+`;
+
+/** 迁移数组：下标 i 把库从 user_version i 升到 i+1；每步在事务里执行并写版本号。 */
+const MIGRATIONS: readonly string[] = [
+  MEMORY_DB_V1,
+  `
+  DELETE FROM memories;
+  DROP TABLE extraction_jobs;
+  DROP TABLE session_cursors;
+  CREATE TABLE memory_candidates (
+    project_key TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    witness TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_key, fact_key)
+  );
+  CREATE INDEX memory_candidates_age ON memory_candidates (updated_at);
+  CREATE TABLE memory_maintenance (
+    project_key TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    attempted_at INTEGER NOT NULL
+  );
   `,
 ];
 
@@ -85,18 +105,21 @@ function isCorrupt(error: unknown): boolean {
 }
 
 function migrate(db: MemoryDb): void {
-  const { user_version: version } = db.prepare('PRAGMA user_version').get() as {
-    user_version: number;
-  };
+  const currentVersion = () =>
+    (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  const version = currentVersion();
   if (version > MIGRATIONS.length) {
     throw new Error(`memory.db 版本 ${version} 高于已知的 ${MIGRATIONS.length}`);
   }
   for (let step = version; step < MIGRATIONS.length; step++) {
     transaction(db, () => {
+      // 另一个连接可能已完成迁移，不得再次清除其写入的新记忆。
+      if (currentVersion() !== step) return;
       db.exec(MIGRATIONS[step]);
       db.exec(`PRAGMA user_version = ${step + 1}`);
     });
   }
+  if (version === 1) db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
 }
 
 async function openOnce(path: string): Promise<MemoryDb> {

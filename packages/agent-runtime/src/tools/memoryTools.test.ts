@@ -113,8 +113,7 @@ describe('project_memory_write', () => {
       category: 'workflow',
       content: ' Run pnpm install first. ',
       files: '.\\package.json, docs/a.md',
-      quote: '记住这个',
-      force: 'true',
+      taskId: 'task_abc',
     });
     expect(result.isError).toBe(false);
     expect(host.write).toHaveBeenCalledWith(
@@ -123,8 +122,7 @@ describe('project_memory_write', () => {
         category: 'workflow',
         content: 'Run pnpm install first.',
         files: ['package.json', 'docs/a.md'],
-        quote: '记住这个',
-        force: true,
+        taskId: 'task_abc',
       },
       undefined
     );
@@ -161,6 +159,12 @@ describe('project_memory_write', () => {
     [{ action: 'update', content: 'x' }, 'update needs id'],
     [{ action: 'update', id: 1, quote: 'q' }, 'at least one of'],
     [{ action: 'delete' }, 'delete needs id'],
+    [{ action: 'add', category: 'rule', content: 'x', taskId: 'fake' }, 'invalid taskId'],
+    [
+      { action: 'add', category: 'rule', content: 'x', taskId: 'task_abc', scope: 'global' },
+      'invalid taskId',
+    ],
+    [{ action: 'add', category: 'rule', content: 'x', scope: 'invalid' }, 'invalid scope'],
     [{ action: 'move', id: 1 }, 'action must be'],
   ])('rejects %j', async (args, message) => {
     const host = memoryHost();

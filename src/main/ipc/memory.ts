@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import type { ChatMessage } from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 import {
   parseMemoryClearInput,
@@ -7,39 +9,87 @@ import {
   parseMemoryRemoveInput,
   parseMemoryUpdateInput,
 } from '@shared/types/memory';
+import type { OrchestrationSnapshotView } from '@shared/types/orchestration';
 import { app, ipcMain } from 'electron';
 import { translate } from '../i18n';
 import { ORCHESTRATION_NOTICE_PREFIX } from '../services/agentHost/coordinatorWake';
-import { createMemoryService, type MemoryService } from '../services/memory';
+import { createMemoryService, type MemoryCaller, type MemoryService } from '../services/memory';
 import { collectAppSecrets } from '../services/secrets';
 import { readHistory, sessionFilePath } from '../services/sessions/history';
 import { sendToAllWindows } from '../windows/createAppWindow';
+import { getOrchestrationRegistry } from './orchestration';
+import { getAgentHost, getSessionStore } from './sessions';
 import { getSettingsFile } from './settings';
 import { getWorkspaceService } from './workspaces';
 
-/** quote 核对与提炼看的最近用户消息条数 */
-const RECENT_USER_MESSAGES = 20;
-
 let memoryService: MemoryService | null = null;
+const submissions = new Map<string, string>();
+const fingerprint = (text: string) => createHash('sha256').update(text.trim()).digest('hex');
 
-/** 最近的用户原话：编排通知虽是 user 消息但不是用户说的，不能拿来通过 quote 核对 */
-export function recentUserTexts(messages: readonly { role: string; text: string }[]): string[] {
-  return messages
-    .filter(
-      (message) => message.role === 'user' && !message.text.startsWith(ORCHESTRATION_NOTICE_PREFIX)
+/** 仅普通用户从 Renderer 直接发送且 Main 成功投递的消息才是可信用户证据。 */
+export function noteMemoryUserPrompt(sessionId: string, text: string): void {
+  const session = ordinarySession(sessionId);
+  if (!session) return;
+  submissions.delete(sessionId);
+  submissions.set(sessionId, fingerprint(text));
+  if (submissions.size > 64) {
+    const oldest = submissions.keys().next().value;
+    if (oldest !== undefined) submissions.delete(oldest);
+  }
+  getMemoryService().noteUserActivity(sessionId, session.workspaceId);
+}
+
+function ordinarySession(sessionId: string) {
+  const session = getSessionStore().get(sessionId);
+  return session && !session.dispatchId && !session.profile && session.archivedAt === undefined
+    ? session
+    : undefined;
+}
+
+export function verifiedLatestUser(
+  messages: readonly Pick<ChatMessage, 'id' | 'role' | 'text'>[],
+  submitted: string
+) {
+  const message = messages.findLast(({ role }) => role === 'user');
+  return message &&
+    !message.text.startsWith(ORCHESTRATION_NOTICE_PREFIX) &&
+    fingerprint(message.text) === submitted
+    ? message
+    : undefined;
+}
+
+export function settledTaskWitness(
+  snapshot: OrchestrationSnapshotView | undefined,
+  caller: MemoryCaller,
+  taskId: string
+) {
+  const task = snapshot?.tasks.find((entry) => entry.id === taskId);
+  if (
+    !task ||
+    task.status === 'abandoned' ||
+    !snapshot?.runs.some(
+      (run) =>
+        run.id === task.runId &&
+        run.workspaceId === caller.workspaceId &&
+        run.coordinatorSessionId === caller.sessionId
     )
-    .slice(-RECENT_USER_MESSAGES)
-    .map((message) => message.text);
+  )
+    return;
+  const dispatch = snapshot.dispatches
+    .filter((item) => item.taskId === taskId)
+    .sort((a, b) => b.startedAt - a.startedAt)[0];
+  if (dispatch?.outcome !== 'succeeded' || dispatch.settledAt === undefined || !dispatch.summary)
+    return;
+  return {
+    id: dispatch.id,
+    text: dispatch.summary,
+    sourceTaskId: taskId,
+    sourceSessionId: dispatch.workerSessionId,
+  };
 }
 
-/** pi 会话 jsonl 的投影；记忆服务的 quote 核对与提炼共用 */
-export function readSessionMessages(sessionId: string) {
-  const agentDir = join(app.getPath('userData'), 'agent');
-  return readHistory(sessionFilePath(agentDir, sessionId), sessionId);
-}
-
-/** 工作区 id → 路径与 vcs；没有时 undefined（记忆服务与提炼共用） */
-export function memoryWorkspace(workspaceId: string) {
+/** 工作区 id → 路径与 vcs；没有时 undefined。 */
+function memoryWorkspace(workspaceId: string) {
   const workspace = getWorkspaceService().get(workspaceId);
   return workspace ? { path: workspace.repoPath, vcs: workspace.vcs } : undefined;
 }
@@ -51,12 +101,30 @@ export function getMemoryService(): MemoryService {
     preferences: () => getSettingsFile().read().preferences,
     workspace: memoryWorkspace,
     recentUserMessages: async (sessionId) => {
-      try {
-        return recentUserTexts(await readSessionMessages(sessionId));
-      } catch {
-        return [];
-      }
+      const submitted = submissions.get(sessionId);
+      if (!submitted || !ordinarySession(sessionId)) return [];
+      const agentDir = join(app.getPath('userData'), 'agent');
+      const messages = await readHistory(sessionFilePath(agentDir, sessionId), sessionId);
+      if (submissions.get(sessionId) !== submitted) return [];
+      const message = verifiedLatestUser(messages, submitted);
+      return message ? [{ id: message.id, text: message.text, sourceSessionId: sessionId }] : [];
     },
+    taskWitness: async (caller, taskId) => {
+      const session = ordinarySession(caller.sessionId);
+      if (session?.workspaceId !== caller.workspaceId) return;
+      return settledTaskWitness(
+        await getOrchestrationRegistry().readSnapshot(caller.workspaceId),
+        caller,
+        taskId
+      );
+    },
+    sessionModel: (sessionId, workspaceId) => {
+      const session = ordinarySession(sessionId);
+      if (session?.workspaceId !== workspaceId || !session.model) return;
+      const { providerId, modelId } = session.model;
+      return { providerId, modelId };
+    },
+    completeText: (input) => getAgentHost().completeText(input),
     knownSecrets: collectAppSecrets,
     onChanged: (workspaceIds) => sendToAllWindows(IPC_CHANNELS.MEMORY_CHANGED, { workspaceIds }),
   });
