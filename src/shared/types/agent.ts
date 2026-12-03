@@ -81,7 +81,7 @@ export type ModelsDescribedResult =
   | { ok: true; models: ModelThinkingCapability[] }
   | { ok: false; error: string };
 
-/** 项目记忆的注入（§7.15）：index 是 `<project_memory>` 里的正文，write 表示可注册 project_memory_write */
+/** 项目记忆的注入（§7.15）：index 是注入的目录，write 表示可注册直聊专用的写入和工作历史工具。 */
 export interface SpawnMemorySpec {
   index: string;
   write: boolean;

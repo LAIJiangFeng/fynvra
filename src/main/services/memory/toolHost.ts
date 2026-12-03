@@ -49,6 +49,7 @@ export type MemoryToolResult = { ok: true; result?: unknown } | { ok: false; err
 export type MemoryProjectHandle = { store: MemoryStore; projectKey: string };
 
 export interface MemoryToolContext {
+  history?(caller: MemoryCaller, input: unknown, signal?: AbortSignal): Promise<MemoryToolResult>;
   /** 总开关 */
   enabled(): boolean;
   /** 打开会话工作区对应的项目（写入前刷新已知密钥）；库不可用或工作区不存在时返回错误文本 */
@@ -336,6 +337,14 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       if (caller.profile)
         return { ok: false, error: 'project memory is not available in this session' };
       if (!ctx.enabled()) return { ok: false, error: 'project memory is turned off in settings' };
+      if (method === 'history') {
+        if (caller.dispatchId !== undefined || !ctx.history)
+          return { ok: false, error: 'Project history is not available in this session.' };
+        const result = await ctx.history(caller, input, signal);
+        return ctx.enabled() && !signal?.aborted
+          ? result
+          : { ok: false, error: 'Project history query cancelled.' };
+      }
       if (method !== 'write' && method !== 'search' && method !== 'feedback') {
         return { ok: false, error: `unknown project memory method: ${method}` };
       }

@@ -11,6 +11,7 @@ import {
 function memoryHost(overrides: Partial<MemoryHost> = {}) {
   const ok = async () => ({ ok: true as const, result: { id: 7 } });
   return {
+    history: vi.fn<MemoryHost['history']>(ok),
     write: vi.fn<MemoryHost['write']>(ok),
     search: vi.fn<MemoryHost['search']>(ok),
     feedback: vi.fn<MemoryHost['feedback']>(ok),

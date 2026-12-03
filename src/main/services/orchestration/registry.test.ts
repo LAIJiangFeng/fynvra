@@ -53,6 +53,19 @@ afterEach(async () => {
 });
 
 describe('createOrchestrationRegistry', () => {
+  it('历史模式只读限定大小的落盘快照；读不到不恢复服务、不修改文件', async () => {
+    const first = make({ launcher: createFakeLauncher() });
+    await first.hostFor('session_coord', 'ws_1')?.dispatchTask(TASK);
+    await first.flushAll();
+    const registry = make();
+    expect(await registry.readSnapshot('ws_1', 16)).toBeUndefined();
+    expect((await registry.readSnapshot('ws_1', 1024 * 1024))?.tasks[0]?.status).toBe(
+      'in-progress'
+    );
+    expect((await registry.readSnapshot('ws_2', 1024))?.tasks).toEqual([]);
+    expect(await registry.readSnapshot('../ws_1', 1024)).toBeUndefined();
+    expect(registry.hasActiveWork('session_coord')).toBe(false);
+  });
   it('does not reconcile while unwired, then checks persisted sessions when the launcher connects', async () => {
     const first = make({ launcher: createFakeLauncher() });
     await first.hostFor('session_coord', 'ws_1')?.dispatchTask(TASK);

@@ -5,6 +5,7 @@ describe('memoryPrompt', () => {
   it('保留空固定索引的搜索引导，但不给只读会话写入引导', () => {
     expect(memoryPrompt({ index: ' \n', write: false })).toContain('project_memory_search');
     expect(memoryPrompt({ index: '', write: false })).not.toContain('project_memory_write');
+    expect(memoryPrompt({ index: '', write: false })).not.toContain('project_memory_history');
   });
 
   it('wraps the index as is, with read rules only for a read-only session', () => {
@@ -24,5 +25,6 @@ describe('memoryPrompt', () => {
     const prompt = memoryPrompt({ index: '', write: true }) as string;
     expect(prompt).toContain('project_memory_write');
     expect(prompt).toContain('No pinned conventions');
+    expect(prompt).toContain('project_memory_history');
   });
 });

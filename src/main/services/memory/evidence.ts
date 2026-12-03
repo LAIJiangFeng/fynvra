@@ -14,7 +14,7 @@ export interface MemoryWitness extends MemorySource {
 }
 
 const sentenceEnd = /(?:[。！？]+|[.!?]+(?=\s|$))\s*/u;
-const secretLike =
+export const secretLike =
   /(?:password|passwd|client[_ -]?secret|secret|api[_ -]?key|(?:access[_ -]?)?token|authorization|bearer|口令|密码|私钥|密钥|令牌)\s*(?:[=:：]|is\b)|\b(?:bearer|basic)\s+[\w./+=-]+|:\/\/[^/\s]*[@?]|[?&][\w-]+=/iu;
 const forwarded =
   /(?:^|[。！？\n])\s*(?:>\s|转述|转发|引用|据.+(?:所说|转述|报告)|(?:forwarded|quoted|via\s|according to|(?:the )?(?:worker|agent) (?:said|reported))\b)|(?:别人|另一个(?:角色|会话|助手))说/iu;

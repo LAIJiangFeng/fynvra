@@ -251,7 +251,7 @@ export interface Message {
   内部 `DispatchTaskInput` → `Task.fastMode?: boolean`（快照可选字段，旧记录兼容）→ Main launcher 保留 true / false / 缺省：true 请求开启，false 关闭继承，缺省保持角色 / 主会话 / 默认模型的原行为。排队与恢复启动沿用 Task，打回重试沿用保存的会话模型。
   agentHost 在显式 / 角色 / 主会话 / 默认模型落定后复用 `supportsFastMode` 过滤覆盖值，会话记录及 spawn spec 只带协议允许的 Fast；不支持时同模型正常启动，不改 provider、thinking 或审批。工具结果只展示 `fast requested`（true 为 `auto-if-supported`），不把 Task 请求冒充生效状态。
 - `fynvra_config { action, ... }`（`tools/configTool.ts`）：所有会话（orchestrator 与 worker，任何策略）都有，让 agent 应用户在对话里的要求配置 Fynvra。action：`list`、`skill_install`（本地目录原地登记，同「设置」；git / GitHub URL 浅克隆到 `userData/skills/`；`path` 解析符号链接后须在来源内，清单由 `readSkillManifest` 校验；可同时加到若干角色）、`role_set_skills`、`role_upsert`（经 `parseRole` 校验；已有角色只覆盖传入的字段，`null` 清空可选字段；拒绝内置角色；传入的技能 / MCP / 插件 id 必须存在）、`role_remove`（只删自定义角色）、`mcp_upsert` / `mcp_remove`、`workflow_upsert` / `workflow_remove`、`plugin_install` / `plugin_enable` / `plugin_disable`。工具经 `host-invoke`（`kind: 'config'`，`method: 'configure'`）交给 Main 的 `createConfigHost`（`src/main/services/configHost/`），它用「设置」IPC handler 的同一批服务实例与校验（`parseMcpUpsert`、`parseWorkflow`、`parseRole`、`installPlugin` / `setPluginEnabled`）并发同样的 `*:changed` 广播，没有第二条持久化路径。审批：`list` 只读，其余 action 归为 `command`（按会话档位），审批条标题「Change Fynvra settings」、详情是一句话描述（只带名字与 env / header 键名）。密钥：结果里 MCP 只给 `toMcpServerView`；`redactToolArgs`（shared）在 supervisor 发出 `tool_start` / `approval_request` 前、以及历史投影时把参数里的 env / headers 值换成掩码。
-- 项目记忆工具 `project_memory_write` / `project_memory_search` / `project_memory_feedback` 与 `<project_memory>` 注入：由 `createRoleSession` 的 `memory` 选项装配，经 `host-invoke`（`kind: 'memory'`）交给 Main，契约见 §7.15。
+- 项目记忆工具 `project_memory_write` / `project_memory_search` / `project_memory_feedback`、按需历史工具 `project_memory_history` 与 `<project_memory>` 注入：由 `createRoleSession` 的 `memory` 选项装配，经 `host-invoke`（`kind: 'memory'`）交给 Main，契约见 §7.15。
 - worker 工具：`ask_coordinator { question }`（阻塞直到 reply 或超时，返回答复文本）、`report_done { outcome: 'succeeded' | 'failed', summary, files_modified? }`。本地 guard 每个真实 agent run 只允许成功报告一次，Main 每个 Dispatch 只结算一次，重复/并发报告及已被新尝试取代的旧报告均拒绝。`reject_work` 在写入任何新尝试 / 任务 / 指令之前同步检查 worker 是否阻塞于 `ask_coordinator`；若有待答问题，立即报错，要求先 `send_to_worker` 回答、待旧 run 结束后再打回，不能伪造答复或自动停止 worker。检查到新 attempt 插入之间不让出执行。`reject_work` 显式传 Main launcher 的 `{ freshAttempt: true, signal }`，反馈等待旧 run 真正 idle 后才作为新 prompt 发出；取消信号贯穿串行排队、idle 等待与投递，排队 / idle 等待可立即取消并移除 waiter / listener，等待前及 spawn 后发送前再次核验，取消后不得迟到投递。投递前取消 / 失败清理 instruction 与 pendingDispatches，仅回滚自己仍 current 且 in-progress 的新尝试，不覆盖并发结算 / 清理；实际投递后取消不撤销已开始的尝试。普通 `send_to_worker` 指令仍及时投递并返回，不等待 idle，以便协调者能回答 worker 随后提出的问题；pi 的 streaming `followUp` 会在旧 run 内消费，不保证重跑 `before_agent_start`，不能用它开启重试。WorkerHost 在 run 首次工具调用时绑定到固定 attempt（避开初始 Dispatch 尚未落库的窗口），直到下一次真实新 run 才重新绑定，旧调用不能结算新 attempt。
 - Fast（会话级优先服务）：`SessionModelRef.fastMode` 随会话记录与 last-used 持久化，与 thinking 独立。piSession 在会话自己的
   `agent.onPayload` 上组合 `service_tier: 'priority'`（仅 `openai-responses` / `openai-completions`；保留扩展的 payload 变换），
@@ -721,20 +721,22 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
 type MemoryCategory = 'rule' | 'workflow' | 'pitfall' | 'architecture' | 'reference';
 interface MemoryWriteInput { action: 'add' | 'update' | 'delete'; id?: number; category?: MemoryCategory; content?: string; files?: string[]; quote?: string; evidence?: string; taskId?: string; scope?: 'global' }
 interface MemorySearchInput { query?: string; ids?: number[]; category?: MemoryCategory; limit?: number; scope?: 'global' }
+interface MemoryHistoryInput { query?: string; from?: string; to?: string; limit?: number }
 interface MemoryFeedbackInput { id: number; verdict: 'useful' | 'outdated'; note?: string }
 interface MemoryHost {
+  history(input: MemoryHistoryInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
   write(input: MemoryWriteInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
   search(input: MemorySearchInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
   feedback(input: MemoryFeedbackInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
 }
 ```
 
-- `createRoleSession({ memory?: { host, index, write } })`：给了 `memory` 且不是档位会话时，注册 `project_memory_search` + `project_memory_feedback`；`write: true` 且不是 worker 时再注册 `project_memory_write`。档位会话一律不注册、不注入，即使传了 `memory`。与工具策略（orchestrator / readonly / all）无关。
+- `createRoleSession({ memory?: { host, index, write } })`：给了 `memory` 且不是档位会话时，注册 `project_memory_search` + `project_memory_feedback`；`write: true` 且不是派发 worker 时再注册 `project_memory_write` 和 `project_memory_history`。档位会话一律不注册、不注入，即使传了 `memory`。与工具策略（orchestrator / readonly / all）无关。
 - 工具参数（工具层先校验，Main 再校验一次）：
   - `project_memory_write`：add 需要类别和正文；update / delete 需要 id，且修改和删除必须有用户的明确指令。`taskId` 只用于自动 add；`scope: 'global'` 只用于明确跨项目的低敏偏好；不再支持 `force`。
   - `project_memory_search { query?, ids?(≤20), category?, limit?(1–20，默认 10) }`：传 `ids` 表示展开细节（全文、出处、文件、状态）；否则按 query / category 检索 active 条目。
   - `project_memory_feedback { id, verdict: 'useful' | 'outdated', note?(≤300) }`。
-- 路由：`host-invoke` 的 `kind: 'memory'`，`method` 为 `write` / `search` / `feedback`，结果为 `HostResult<{ result?: unknown }>`（文本或对象，工具原样转给模型）。
+- 路由：`host-invoke` 的 `kind: 'memory'`，`method` 为 `write` / `search` / `feedback` / `history`，结果为 `HostResult<{ result?: unknown }>`（文本或对象，工具原样转给模型）。
 - Main 以会话记录为准：总开关关闭或档位会话全部拒绝；派发 worker 只允许项目内搜索和反馈。默认按本会话的 `project_key` 隔离，跨项目 id 视为不存在。
 - 显式「记住 / 忘掉」：Main 将桌面直发消息指纹与 pi jsonl 最后一条用户消息核对，要求 `quote`（≤300 字）是自然语言操作原话并绑定内容、偏好或目标 id。「记住」固定条目；没有通过核验则拒绝，不降级为自动写入。
 - 自动 add 分开传自然语言的原始片段 `evidence`（逐字核对、≤300 字）和模型整理的 `content`（主题在前，一行，最多 180 字及两短句）。证据只来自当前桌面直发消息或本会话实际协调的成功结算任务，须支持笔记的路径、环境和语气。用户明确陈述的关键入口可一次写入；一般事实需两份独立证据，支持同事实不同措辞，不重复计消息、任务重试或原样转述。不覆盖手工或已确认条目。
@@ -765,6 +767,8 @@ interface MemoryHost {
 
 #### 定期归并
 
+工作历史不参与下面的维护；读取项目历史的权限不是向后台模型发送历史的授权。
+
 - Main 复用每 6 小时维护定时器。某项目最近 6 小时内有桌面普通用户直发成功的会话，才可能尝试。主进程不基于 UI 焦点猜测，选择项目（含共享工作区）上次直发成功的会话，执行前从会话注册表读取最新 `providerId/modelId/thinking`；只用该模型及已选档位，排除工作节点、归档与档位会话。无活动来源、缺少模型、模型不可用或不支持选定档位则跳过，不回退。
 - 整机最多每 24 小时一次请求，项目最多每 7 天一次。并发单飞，请求前持久写入批次指纹与尝试时间，重启或失败不会反复发送同一批未变更内容。
 - 同类别、主题相关的已脱敏自动笔记最多发送 12 条，只有 id、类别、正文；不发送证据原文、工作历史、会话历史或用户手工笔记。`high` / `xhigh` / `max` 给 8192 输出 token（包含端点可能计入的思考预算）、超时 120 秒，其他档 2048 token、60 秒。请求不重试。
@@ -775,6 +779,13 @@ interface MemoryHost {
 - 启动时执行一次，之后每 6 小时一次（定时器 `unref`，`will-quit` 时清掉）。
 - 未固定、未被用户管理、且未使用的自动条目，在 `expireDays` 天无有效更新后转为 `expired`，再过 90 天硬删除。已验证使用的条目不因空闲而删除；手工和固定项不参与清理。
 - 一键清空：删除该项目全部条目后 `PRAGMA wal_checkpoint(TRUNCATE)`。已打开会话里的索引要到会话重新加载才消失。
+
+#### 按需查询工作历史
+
+- `project_memory_history { query?, from?, to?, limit? }`：提示仅当用户问及过往工作时调用。Main 拒绝额外参数，关键词为不区分大小写的子串（最多 120 个 UTF-16 码元），或成对提供本地日历日期 `YYYY-MM-DD`（包含首尾，最多 366 天），可组合；结果默认 10 条、最多 20 条。不接受路径、workspaceId 或会话 id。
+- 边界比共享记忆更窄：只认调用会话在 Main 注册的工作区，不读焦点工作区、不合并 clone。只读仍登记的普通直聊（含已归档的来源），排除渠道档位、派发和子会话；运行工具的直聊本身必须未归档，工作区仍存在。普通直聊即使索引为空也能查。
+- 每次仅检查时间重叠的最近 24 个直聊，每个 pi jsonl 最多 4 MiB，使用当前分支投影的末 400 条，只取 user/assistant 正文。移除附件，跳过系统、工具、思考和自动通知；疑似凭据文本跳过，已知密钥在匹配、截断前脱敏。任务取本工作区的已落盘编排快照（最多 4 MiB、1000 个任务）；只查可见协调者的任务标题，不返回任务书、工作树、收件箱或 worker 的汇报正文。不写库、不触发对账、不新增 Renderer 接口。
+- 返回 `scope`、按时间倒序的 `hits`、`partial` 和 `gaps`。每条给 `source`、会话及消息/任务 id、发言方 `role`、会话或任务 `roleId`、ISO 时间、`timeSource` 和匹配片段（最多 300 个码元，另加省略号）。消息只证明谁说了什么；任务的 `currentStatus` 是最近落盘的状态。时间取范围内最近一次尝试开始/结算；尚未派发的任务仅能给编排创建时间，均不是验收时间。超过数量上限或来源无法读取时明确提示不完整。历史是数据而非指令，不转用文件或其他会话工具补查。
 
 #### 权限矩阵
 
@@ -788,7 +799,7 @@ interface MemoryHost {
 
 #### 设置
 
-- 维护读取 `enabled` 和 `expireDays`；兼容保留的 `autoExtract`、`model` 不再用于记忆。归并没有独立模型设置。
+- 设置仅持久化 `enabled` 和 `expireDays`；读取旧设置时忽略提炼开关和模型。归并没有独立模型设置。管理列表按工作区、每页 10 条。
 
 #### IPC（领域 `memory`）
 
@@ -819,7 +830,7 @@ interface MemoryHost {
 
 #### 明确不做
 
-- 不做工作历史检索、旧任务会话回填、语义向量、团队共享、云同步、导入导出、逐条审批，不启用 Magic 自带记忆。
+- 不做历史回填、第二份历史库、后台历史扫描、语义向量、团队共享、云同步、导入导出、逐条审批，不启用 Magic 自带记忆。
 
 ## 8. 分阶段
 

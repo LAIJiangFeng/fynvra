@@ -113,7 +113,7 @@ export interface MemoryCaller {
 export interface AgentHostMemoryBridge {
   /** 会话启动时要注入的记忆；undefined = 不注入、不注册工具 */
   specFor(caller: MemoryCaller): Promise<SpawnMemorySpec | undefined>;
-  /** host-invoke kind 'memory'（method 为 write / search / feedback） */
+  /** 项目记忆与按需工作历史的宿主调用。 */
   handle(
     caller: MemoryCaller,
     method: string,
