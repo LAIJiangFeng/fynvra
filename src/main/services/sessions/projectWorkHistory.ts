@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { asRecord } from '@shared/guards';
 import { type ChatMessage, type SessionSummary, splitChatFiles } from '@shared/types/chat';
 import type { OrchestrationSnapshotView } from '@shared/types/orchestration';
-import { redactSecrets, scanSecrets } from '../secrets/scan';
+import { redactSecrets, scanSecrets, secretLike } from '../secrets/scan';
 import { projectHistory, sessionFilePath } from './history';
 import { parseSessionId } from './sessionStore';
 
@@ -215,7 +215,7 @@ export async function queryProjectWorkHistory(
     };
     const inRange = (at: number) => epoch(at) && at >= start && at < end;
     const snippet = (text: string) => {
-      if (AUTOMATED.test(text) || ATTACHMENT.test(text)) return '';
+      if (AUTOMATED.test(text) || ATTACHMENT.test(text) || secretLike.test(text)) return '';
       const clean = redactSecrets(text, secrets).replace(/\s+/g, ' ').trim();
       const pos = clean.toLowerCase().indexOf(keyword);
       if (pos < 0) return '';

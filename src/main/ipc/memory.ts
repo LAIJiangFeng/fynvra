@@ -104,7 +104,7 @@ export function getMemoryService(): MemoryService {
     history: (caller, input, signal) =>
       searchWorkHistory(
         {
-          agentDir: join(app.getPath('userData'), 'agent'),
+          userDataDir: app.getPath('userData'),
           sessions: getSessionStore(),
           workspaceExists: (id) => !!getWorkspaceService().get(id),
           readSnapshot: (id, maxBytes) => getOrchestrationRegistry().readSnapshot(id, maxBytes),

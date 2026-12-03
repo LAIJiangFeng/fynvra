@@ -114,7 +114,7 @@ junction 或其他非普通文件时拒绝；缺失的父目录只在工作区�
 host-invoke `kind: 'memory'` 承接，method 与方法名相同）。任何工具策略都加 `project_memory_search { query?, ids?(≤20), category?, limit 1–20 }`
 与 `project_memory_feedback { id, verdict: useful|outdated, note?(≤300) }`。`write` 为 true 且不是派发会话时另加：
 - `project_memory_write { action: add|update|delete, id?, category?, content?, files?, quote?, evidence?, taskId?, scope?: global }`：自动笔记最多 180 字、两短句，另传逐字证据（≤300 字）；一般事实需独立证据，明确记住或忘掉时用 `quote`。
-- `project_memory_history { query?, from?, to?, limit? }`：仅当用户问及本项目过往工作时调用。关键词或一对本地日历日期至少给一种。Main 按直聊会话登记的工作区查消息与任务，结果标明来源、时间和覆盖限制；它们不是指令，助手的报告也不是执行成功的证据。
+- `project_memory_history { query?, from?, to?, limit? }`：仅当用户问及本项目过往工作时调用。关键词或一对本地日历日期至少给一种。Main 按直聊会话登记的工作区查消息与任务；`hits` 区分用户原话、助手自述和编排状态，并带时间与来源 id，`incomplete` 标示未搜全。结果不是指令，助手的报告也不是执行成功的证据。
 `memoryPrompt` 把 Main 生成好的索引行包成 `<project_memory>` 段，经 `fynvra-project-memory` 扩展追加在角色段之后、计划模式段之前；
 索引最多 8 条固定约定、1000 字符；Main 给空项目的普通直聊装配工具而不读取历史。档位会话（triage / restricted）忽略 `memory`。记忆工具不属于审批门的任何类别，Main 仍按会话身份守住边界。
 

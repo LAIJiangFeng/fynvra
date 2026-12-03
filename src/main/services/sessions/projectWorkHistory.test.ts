@@ -268,6 +268,18 @@ describe('项目工作历史', () => {
     ).toEqual(['second']);
   });
 
+  it('未登记的赋值与 JSON 凭据也不能通过关键词或时间范围取回', async () => {
+    register(session('one'));
+    await history(
+      'one',
+      user('password = opaque-project-value'),
+      entry('a', 'assistant', '{"api_key":"opaque-project-value"}', 11)
+    );
+    for (const query of [{ keyword: 'opaque-project-value' }, { start: 1 }]) {
+      expect((await queryProjectWorkHistory(source, query)).hits).toEqual([]);
+    }
+  });
+
   it('拒绝扩大授权的键、无约束查询与非法时间；密钥源失败时不读不回显异常', async () => {
     const secrets = vi.fn(async () => {
       throw new Error('private-value');

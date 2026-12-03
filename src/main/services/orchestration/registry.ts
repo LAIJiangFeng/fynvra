@@ -290,19 +290,16 @@ export function createOrchestrationRegistry(
       if (!options.listWorkspaces().some((workspace) => workspace.id === workspaceId))
         return undefined;
       try {
-        const path = join(options.userDataPath, 'orchestration', `${workspaceId}.json`);
+        const path = join('orchestration', `${workspaceId}.json`);
         const text =
           persistedMaxBytes === undefined
-            ? await fs.readFile(path, 'utf8')
-            : await readBoundedText(path, persistedMaxBytes);
+            ? await fs.readFile(join(options.userDataPath, path), 'utf8')
+            : await readBoundedText(options.userDataPath, path, persistedMaxBytes);
         const parsed = parseOrchestrationSnapshot(JSON.parse(text));
         if (!parsed.ok) return undefined;
         const { version: _version, ...snapshot } = parsed.snapshot;
         return snapshot;
-      } catch (error) {
-        if (persistedMaxBytes !== undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-          return { runs: [], tasks: [], dispatches: [], worktrees: [], messages: [] };
-        }
+      } catch {
         return undefined;
       }
     },

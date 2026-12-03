@@ -62,7 +62,7 @@ describe('createOrchestrationRegistry', () => {
     expect((await registry.readSnapshot('ws_1', 1024 * 1024))?.tasks[0]?.status).toBe(
       'in-progress'
     );
-    expect((await registry.readSnapshot('ws_2', 1024))?.tasks).toEqual([]);
+    expect(await registry.readSnapshot('ws_2', 1024)).toBeUndefined();
     expect(await registry.readSnapshot('../ws_1', 1024)).toBeUndefined();
     expect(registry.hasActiveWork('session_coord')).toBe(false);
   });
