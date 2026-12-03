@@ -14,6 +14,7 @@ import { app, ipcMain } from 'electron';
 import { translate } from '../i18n';
 import { ORCHESTRATION_NOTICE_PREFIX } from '../services/agentHost/coordinatorWake';
 import { createMemoryService, type MemoryCaller, type MemoryService } from '../services/memory';
+import { searchWorkHistory } from '../services/memory/history';
 import { collectAppSecrets } from '../services/secrets';
 import { readHistory, sessionFilePath } from '../services/sessions/history';
 import { sendToAllWindows } from '../windows/createAppWindow';
@@ -100,6 +101,19 @@ export function getMemoryService(): MemoryService {
     dbPath: join(app.getPath('userData'), 'memory', 'memory.db'),
     preferences: () => getSettingsFile().read().preferences,
     workspace: memoryWorkspace,
+    history: (caller, input, signal) =>
+      searchWorkHistory(
+        {
+          userDataDir: app.getPath('userData'),
+          sessions: getSessionStore(),
+          workspaceExists: (id) => !!getWorkspaceService().get(id),
+          readSnapshot: (id, maxBytes) => getOrchestrationRegistry().readSnapshot(id, maxBytes),
+          knownSecrets: collectAppSecrets,
+        },
+        caller,
+        input,
+        signal
+      ),
     recentUserMessages: async (sessionId) => {
       const submitted = submissions.get(sessionId);
       if (!submitted || !ordinarySession(sessionId)) return [];

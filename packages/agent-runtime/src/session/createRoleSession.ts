@@ -104,7 +104,7 @@ export interface CreateRoleSessionOptions {
   configHost?: ConfigHost | null;
   /**
    * 项目记忆：提供时任何工具策略都加 project_memory_search / project_memory_feedback，
-   * `write` 为 true 且不是 worker 会话时再加 project_memory_write；`index` 是 Main 生成好的索引行，
+   * `write` 为 true 且不是派发会话时再加写入和工作历史工具；`index` 是 Main 生成好的索引行，
    * 包成 `<project_memory>` 段追加在角色段之后。档位会话忽略它
    */
   memory?: { host: MemoryHost; index: string; write: boolean } | null;

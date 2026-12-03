@@ -65,7 +65,7 @@ const make = (overrides: Partial<MemoryServiceDeps> = {}) =>
 beforeAll(loadSqlite);
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'fynvra-memory-svc-'));
-  prefs = { enabled: true, autoExtract: false, expireDays: 28 };
+  prefs = { enabled: true, expireDays: 28 };
   now = 1_000 * DAY;
   model = undefined;
   knownFails = false;
@@ -101,6 +101,26 @@ const list = async (id = 'w1') => {
   if (!result.ok) throw new Error(result.error);
   return result.memories;
 };
+
+it('空项目普通直聊按需查询，不触发归并；总开关、派发和档位在宿主层拒绝', async () => {
+  const history = vi.fn().mockResolvedValue({ ok: true, result: { hits: [] } });
+  service = make({ history });
+  expect(await service.specFor(direct)).toEqual({ index: '', write: true });
+  expect(history).not.toHaveBeenCalled();
+  const input = { from: '2026-06-01', to: '2026-06-07' };
+  expect((await service.handle(direct, 'history', input)).ok).toBe(true);
+  for (const caller of [
+    worker,
+    { ...main, profile: 'restricted' as const },
+    { ...main, profile: 'triage' as const },
+  ]) {
+    expect((await service.handle(caller, 'history', input)).ok).toBe(false);
+  }
+  prefs.enabled = false;
+  expect((await service.handle(main, 'history', input)).ok).toBe(false);
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(complete).not.toHaveBeenCalled();
+});
 
 async function seed(
   content: string,

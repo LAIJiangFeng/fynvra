@@ -19,6 +19,7 @@ import {
   createMemoryToolHost,
   type MemoryCaller,
   type MemoryProjectHandle,
+  type MemoryToolContext,
   type MemoryToolResult,
 } from './toolHost';
 
@@ -43,6 +44,7 @@ export type { MemoryCaller, MemoryProjectHandle, MemoryToolResult } from './tool
 export const MEMORY_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface MemoryServiceDeps {
+  history?: MemoryToolContext['history'];
   /** `<userData>/memory/memory.db` */
   dbPath: string;
   now?: () => number;
@@ -173,6 +175,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   }
 
   const toolHost = createMemoryToolHost({
+    history: deps.history,
     enabled: () => prefs().enabled,
     open: openProject,
     recentUserMessages: deps.recentUserMessages,

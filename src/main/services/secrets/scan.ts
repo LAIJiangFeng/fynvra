@@ -27,6 +27,10 @@ export function scanSecrets(text: string, known: readonly string[]): SecretScanR
 
 export const REDACTED_SECRET = '[已移除密钥]';
 
+/** 不知道值也能识别的凭据赋值；这类原文整段不用于记忆或历史检索。 */
+export const secretLike =
+  /(?:password|passwd|client[_ -]?secret|secret|api[_ -]?key|(?:access[_ -]?)?token|authorization|bearer|口令|密码|私钥|密钥|令牌)["']?\s*(?:[=:：]|is\b|是)|\b(?:bearer|basic)\s+[\w./+=-]+|:\/\/[^/\s]*[@?]|[?&][\w-]+=/iu;
+
 /** 替换用的格式：私钥要吃掉整块（到 END 行或文本末尾），其余与 SECRET_PATTERNS 同形 */
 const REDACT_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,

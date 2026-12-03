@@ -1243,7 +1243,7 @@ describe('createRoleSession project memory', () => {
 
   function memoryHost() {
     const ok = async () => ({ ok: true as const, result: { done: true } });
-    return { write: vi.fn(ok), search: vi.fn(ok), feedback: vi.fn(ok) };
+    return { write: vi.fn(ok), search: vi.fn(ok), feedback: vi.fn(ok), history: vi.fn(ok) };
   }
 
   const memoryTools = (names: string[]) =>
@@ -1266,11 +1266,11 @@ describe('createRoleSession project memory', () => {
     });
     const none = await open({ role: role({ tools: 'all' }) });
     expect(memoryTools(orchestrator.session.getActiveToolNames()).sort()).toEqual(
-      [...MEMORY_READ, 'project_memory_write'].sort()
+      [...MEMORY_READ, 'project_memory_write', 'project_memory_history'].sort()
     );
     expect(memoryTools(readonly.session.getActiveToolNames()).sort()).toEqual(MEMORY_READ.sort());
     expect(memoryTools(all.session.getActiveToolNames()).sort()).toEqual(
-      [...MEMORY_READ, 'project_memory_write'].sort()
+      [...MEMORY_READ, 'project_memory_write', 'project_memory_history'].sort()
     );
     expect(memoryTools(none.session.getActiveToolNames())).toEqual([]);
   });
