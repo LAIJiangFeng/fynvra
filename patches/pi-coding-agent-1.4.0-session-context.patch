@@ -1,0 +1,13 @@
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -224,7 +224,8 @@ export function buildContextEntries(entries, leafId, byId) {
+             contextEntries.push(entry);
+         }
+     }
+-    contextEntries.push(...path.slice(compactionIdx + 1));
++    for (let i = compactionIdx + 1; i < path.length; i++)
++        contextEntries.push(path[i]);
+     return contextEntries;
+ }
+ /**
