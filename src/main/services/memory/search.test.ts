@@ -74,44 +74,44 @@ function row(id: number, extra: Partial<MemoryRow> = {}): MemoryRow {
     disabled_reason: null,
     status_changed_at: null,
     promoted_at: null,
+    consolidated_into: null,
     ...extra,
   };
 }
 
 describe('buildIndexText', () => {
-  it('只列 active；pinned → 类别 → 最近时间倒序；换行变空格，过时加后缀', () => {
+  it('仅列 active 的固定规则，按最近时间排序，换行转为空格', () => {
     const text = buildIndexText([
-      row(1, { category: 'pitfall', updated_at: 10 }),
-      row(2, { category: 'rule', updated_at: 5 }),
-      row(3, { category: 'rule', updated_at: 1, last_used_at: 50 }),
-      row(4, { category: 'reference', pinned: 1, content: 'line1\nline2' }),
-      row(5, { status: 'disabled' }),
-      row(6, { category: 'pitfall', flagged_at: 7, updated_at: 1 }),
+      row(1, { category: 'pitfall', pinned: 1 }),
+      row(2, { category: 'rule', pinned: 1, updated_at: 5 }),
+      row(3, {
+        category: 'rule',
+        pinned: 1,
+        updated_at: 1,
+        last_used_at: 50,
+        content: 'line1\nline2',
+        flagged_at: 7,
+      }),
+      row(4, { category: 'reference', pinned: 1 }),
+      row(5, { status: 'disabled', pinned: 1 }),
+      row(6, { category: 'rule' }),
     ]);
     expect(text.split('\n')).toEqual([
-      '- #4 [reference] line1 line2',
-      '- #3 [rule] entry 3',
+      '- #3 [rule] line1 line2 (reported outdated)',
       '- #2 [rule] entry 2',
-      '- #1 [pitfall] entry 1',
-      '- #6 [pitfall] entry 6 (reported outdated)',
     ]);
   });
 
-  it('内容截到 150 字；超过 60 条或 6000 字时截断并提示剩余条数', () => {
-    const long = buildIndexText([row(1, { content: '长'.repeat(300) })]);
+  it('每行最多 150 字正文，总索引不超过 8 行、1000 字', () => {
+    const long = buildIndexText([row(1, { pinned: 1, content: '长'.repeat(300) })]);
     expect(long).toBe(`- #1 [rule] ${'长'.repeat(150)}`);
 
-    const many = buildIndexText(Array.from({ length: 70 }, (_, i) => row(i + 1)));
-    const lines = many.split('\n');
-    expect(lines).toHaveLength(61);
-    expect(lines.at(-1)).toBe('另有 10 条，用 project_memory_search');
+    const many = buildIndexText(Array.from({ length: 70 }, (_, i) => row(i + 1, { pinned: 1 })));
+    expect(many.split('\n')).toHaveLength(8);
 
     const big = buildIndexText(
-      Array.from({ length: 50 }, (_, i) => row(i + 1, { content: 'x'.repeat(150) }))
+      Array.from({ length: 50 }, (_, i) => row(i + 1, { pinned: 1, content: 'x'.repeat(150) }))
     );
-    const bigLines = big.split('\n');
-    const kept = bigLines.slice(0, -1);
-    expect(kept.join('').length).toBeLessThanOrEqual(6000);
-    expect(bigLines.at(-1)).toBe(`另有 ${50 - kept.length} 条，用 project_memory_search`);
+    expect(big.length).toBeLessThanOrEqual(1000);
   });
 });

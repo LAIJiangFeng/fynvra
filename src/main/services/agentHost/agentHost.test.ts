@@ -4129,6 +4129,7 @@ describe('项目记忆桥与 completeText', () => {
     const second = env.host.completeText({
       ...request,
       model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      thinking: 'xhigh',
     });
     await vi.waitFor(() => expect(completeCommands(env)).toHaveLength(2));
     const [one, two] = completeCommands(env);
@@ -4136,6 +4137,8 @@ describe('项目记忆桥与 completeText', () => {
       ...request,
       model: { modelId: 'claude-haiku-5-5', apiKey: 'sk-test-secret' },
     });
+    expect(one).not.toHaveProperty('thinking');
+    expect(two).toMatchObject({ model: { modelId: 'claude-sonnet-5-5' }, thinking: 'xhigh' });
     expect(one?.requestId).not.toBe(two?.requestId);
     env.worker().emit({
       type: 'text-completed',

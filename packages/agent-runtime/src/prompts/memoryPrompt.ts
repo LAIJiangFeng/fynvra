@@ -18,20 +18,20 @@ const READ_GUIDE = `Long-term notes about this project, shared by every session 
 - This is separate from Magic Context's ctx_* tools (history and notes inside this session).`;
 
 const WRITE_GUIDE = `Recording (${MEMORY_WRITE_TOOL_NAME}):
-- Write when the user says "remember" or "forget", or when you learn a durable fact future sessions will need: a convention, a required environment or build step, a pitfall and its fix, where something lives, an external resource id.
-- Do not write task progress, guesses, general knowledge, secrets, or anything already in AGENTS.md or rule files.
-- One self-contained fact per entry; prefer updating an existing entry over adding a near-duplicate; delete entries you found to be wrong.
-- When the user explicitly asked you to remember it, put their exact words in quote.`;
+- Only record concise, durable facts. Write one fact with a topic first and put the verbatim supporting words in evidence. There is no required format for the user's message or the task report. Pass taskId only when you coordinated the task. Recalled or forwarded statements are not fresh evidence.
+- Do not record progress, logs, guesses, general knowledge, secrets, or facts already in AGENTS.md or rule files. Do not infer user preferences.
+- For explicit remember/forget requests, pass the user's verbatim quote. Use scope: global only for explicitly cross-project language, units, or response-format preferences; never for servers or configuration.`;
 
-/** `<project_memory>` 系统提示词段；没有索引且不可写时返回 undefined（不注入） */
-export function memoryPrompt({ index, write }: MemoryPromptInput): string | undefined {
+/** 即使没有固定约定，也保留按需搜索引导。 */
+export function memoryPrompt({ index, write }: MemoryPromptInput): string {
   const entries = index.trim();
-  if (!entries && !write) return undefined;
   return [
     '<project_memory>',
     READ_GUIDE,
     ...(write ? [WRITE_GUIDE] : []),
-    entries ? `Entries:\n${entries}` : 'No entries yet.',
+    entries
+      ? `Pinned conventions:\n${entries}`
+      : 'No pinned conventions in this prompt; search for other project notes when needed.',
     '</project_memory>',
   ].join('\n\n');
 }

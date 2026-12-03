@@ -82,6 +82,7 @@ const sweeper = {
   stop: vi.fn(),
 };
 
+const memoryUserPrompt = vi.fn();
 const invoke = (channel: string, ...args: unknown[]) =>
   mocks.handlers.get(channel)?.({ sender: {} }, ...args);
 
@@ -93,12 +94,14 @@ beforeAll(async () => {
     () => host as unknown as AgentHostService,
     () => archive as unknown as SessionArchive,
     () => sweeper as unknown as ArchiveSweeper,
-    () => attachments as unknown as SessionAttachments
+    () => attachments as unknown as SessionAttachments,
+    memoryUserPrompt
   );
 });
 
 beforeEach(() => {
   attachments.save.mockClear();
+  memoryUserPrompt.mockClear();
   for (const fn of [...Object.values(host), ...Object.values(archive), sweeper.sweep]) {
     fn.mockClear();
   }
@@ -372,6 +375,7 @@ describe('sessions IPC', () => {
 
     await invoke(IPC_CHANNELS.SESSIONS_PROMPT, { sessionId: 's-1', text: '  keep spacing  ' });
     expect(host.prompt).toHaveBeenLastCalledWith('s-1', '  keep spacing  ', undefined);
+    expect(memoryUserPrompt).toHaveBeenCalledWith('s-1', '  keep spacing  ');
     await invoke(IPC_CHANNELS.SESSIONS_PROMPT, {
       sessionId: 's-1',
       text: 'What is wrong here?',
@@ -392,6 +396,7 @@ describe('sessions IPC', () => {
       await invoke(IPC_CHANNELS.SESSIONS_STEER, { sessionId: 's-1', text: '  ', cwd: '/' })
     ).toMatchObject({ ok: false });
     expect(host.steer).toHaveBeenCalledTimes(2);
+    expect(memoryUserPrompt).toHaveBeenCalledWith('s-1', 'also check docs');
     await invoke(IPC_CHANNELS.SESSIONS_RETRY_COMPACTION, 's-1');
     expect(host.retryCompaction).toHaveBeenCalledWith('s-1');
     await invoke(IPC_CHANNELS.SESSIONS_COMPACT, 's-1');
@@ -445,6 +450,7 @@ describe('sessions IPC', () => {
       }
       expect(host.prompt).not.toHaveBeenCalled();
       expect(host.steer).not.toHaveBeenCalled();
+      expect(memoryUserPrompt).not.toHaveBeenCalled();
       await invoke(IPC_CHANNELS.SESSIONS_PROMPT, { sessionId: 's-1', text: 'hi' });
       await invoke(IPC_CHANNELS.SESSIONS_STEER, { sessionId: 's-1', text: 'hi' });
       expect(host.prompt).toHaveBeenCalledWith('s-1', 'hi', undefined);

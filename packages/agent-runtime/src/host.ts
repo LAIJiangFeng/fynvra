@@ -259,11 +259,14 @@ export interface MemoryWriteInput {
   content?: string;
   files?: string[];
   quote?: string;
-  force?: boolean;
+  evidence?: string;
+  scope?: 'global';
+  taskId?: string;
 }
 
 /** project_memory_search 的入参：ids 表示展开细节；query 与 ids 都不给时按类别或全部列出 */
 export interface MemorySearchInput {
+  scope?: 'global';
   query?: string;
   ids?: number[];
   category?: MemoryCategory;

@@ -21,6 +21,7 @@ import {
   findSameNamedModel,
   normalizeModelId,
 } from './models';
+import { completeText } from './piSession';
 
 // 真实的 pi ModelRuntime（目录内置，不联网）；只注册 provider，不发请求
 let agentDir = '';
@@ -383,6 +384,41 @@ describe('createModelRegistry', () => {
       expect(official.model.compat).toMatchObject({ supportsMidConvoEffort: true });
       const direct = await capture<ResponsesPayload>(run, official.model, 'max');
       expect(direct.input.some((i) => i.type === 'configuration_update')).toBe(true);
+    });
+    it('记忆补全沿用 gpt-6.2-astra 的 xhigh 与选定端点，适配器请求前截获', async () => {
+      const resolved = await resolve(
+        'openai-responses',
+        'https://relay.example.com/v1',
+        'gpt-6.2-astra'
+      );
+      let payload: unknown;
+      const completeSimple: ModelRuntime['completeSimple'] = (model, context, input) =>
+        streamResponses(model as Model<'openai-responses'>, normalizeContext(context), {
+          ...input,
+          apiKey: 'fake-key',
+          onPayload: (params) => {
+            payload = params;
+            throw new Error('请求已截获');
+          },
+        }).result();
+      await expect(
+        completeText(
+          { ...resolved, runtime: { completeSimple } as ModelRuntime },
+          {
+            systemPrompt: 'Consolidate project notes.',
+            prompt: '[]',
+            maxTokens: 8192,
+            thinking: 'xhigh',
+          },
+          new AbortController().signal
+        )
+      ).rejects.toThrow('请求已截获');
+      expect(resolved.model.baseUrl).toBe('https://relay.example.com/v1');
+      expect(payload).toMatchObject({
+        model: 'gpt-6.2-astra',
+        max_output_tokens: 8192,
+        reasoning: { effort: 'xhigh' },
+      });
     });
   });
 

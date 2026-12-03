@@ -1,5 +1,5 @@
 import { dirname } from 'node:path';
-import { isContextOverflow, type Message } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels, isContextOverflow, type Message } from '@earendil-works/pi-ai';
 import { type AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
 import {
   type ApprovalGate,
@@ -26,7 +26,7 @@ import { installMaxTokensRetry } from './maxTokensRetry';
 import type { WorkerResolvedModel } from './models';
 import { createSessionSettings, roleWithShellPrompt } from './shell';
 import { createSnapcompactExtension } from './snapcompact/snapcompact';
-import type { OpenSession } from './supervisor';
+import type { CompleteTextInput, OpenSession } from './supervisor';
 
 /** dispose 前先中止进行中的回合（pi 的 bash 是独立进程组，只在中止时整树结束），最多等这么久 */
 const ABORT_BEFORE_DISPOSE_MS = 5_000;
@@ -414,21 +414,31 @@ async function suggestReply(
 }
 
 /**
- * complete-text：与任何会话无关的独立请求。无工具、不传 reasoning、不重试；
+ * complete-text：无工具、不重试；明确指定的档位不支持时拒绝请求，不降档。
  * 模型报错或被中止时抛错，否则返回拼接的文本（触到 maxTokens 也返回已生成的部分）
  */
 export async function completeText(
   model: ResolvedModel,
-  input: { systemPrompt: string; prompt: string; maxTokens: number },
+  input: Omit<CompleteTextInput, 'model'>,
   signal: AbortSignal
 ): Promise<string> {
+  const { thinking } = input;
+  if (thinking !== undefined && !getSupportedThinkingLevels(model.model).includes(thinking)) {
+    throw new Error(`text completion model does not support thinking ${thinking}`);
+  }
   const answer = await model.runtime.completeSimple(
     model.model,
     {
       systemPrompt: input.systemPrompt,
       messages: [{ role: 'user', content: input.prompt, timestamp: Date.now() }],
     },
-    { maxTokens: input.maxTokens, maxRetries: 0, signal }
+    {
+      maxTokens: input.maxTokens,
+      maxRetries: 0,
+      signal,
+      // SDK 以省略 reasoning 表示关闭思考。
+      ...(thinking && thinking !== 'off' ? { reasoning: thinking } : {}),
+    }
   );
   if (answer.stopReason === 'error' || answer.stopReason === 'aborted') {
     throw new Error(answer.errorMessage || `the model request ended with ${answer.stopReason}`);

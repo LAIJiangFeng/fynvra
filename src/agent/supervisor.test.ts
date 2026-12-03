@@ -1177,10 +1177,16 @@ describe('SessionSupervisor complete-text', () => {
   it('把补全结果按 requestId 回 text-completed，入参不带 requestId / timeoutMs', async () => {
     const completeText = vi.fn(async () => 'answer');
     const { posted, supervisor } = create(completeText);
-    supervisor.handle(command);
+    supervisor.handle({ ...command, thinking: 'xhigh' });
     await settle();
     expect(completeText).toHaveBeenCalledWith(
-      { model: command.model, systemPrompt: 'sys', prompt: 'hello', maxTokens: 100 },
+      {
+        model: command.model,
+        systemPrompt: 'sys',
+        prompt: 'hello',
+        maxTokens: 100,
+        thinking: 'xhigh',
+      },
       expect.any(AbortSignal)
     );
     expect(posted).toEqual([
