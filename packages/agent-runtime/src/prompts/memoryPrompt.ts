@@ -18,7 +18,7 @@ const READ_GUIDE = `Long-term notes about this project, shared by every session 
 - This is separate from Magic Context's ctx_* tools (history and notes inside this session).`;
 
 const WRITE_GUIDE = `Recording (${MEMORY_WRITE_TOOL_NAME}):
-- Only record concise, durable facts. For an automatic candidate use a single line from the current user message or an actual settled task report, including its topic followed by a colon. Pass taskId only when you coordinated that task. Do not pass a recalled or forwarded statement as fresh evidence.
+- Only record concise, durable facts. Write one fact with a topic first and put the verbatim supporting words in evidence. There is no required format for the user's message or the task report. Pass taskId only when you coordinated the task. Recalled or forwarded statements are not fresh evidence.
 - Do not record progress, logs, guesses, general knowledge, secrets, or facts already in AGENTS.md or rule files. Do not infer user preferences.
 - For explicit remember/forget requests, pass the user's verbatim quote. Use scope: global only for explicitly cross-project language, units, or response-format preferences; never for servers or configuration.`;
 

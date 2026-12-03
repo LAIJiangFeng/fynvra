@@ -278,7 +278,8 @@ export function registerSessionHandlers(
   host: () => AgentHostService = getAgentHost,
   archive: () => SessionArchive = getSessionArchive,
   sweeper: () => ArchiveSweeper = getArchiveSweeper,
-  attachments: () => SessionAttachments = getSessionAttachments
+  attachments: () => SessionAttachments = getSessionAttachments,
+  memoryUserPrompt: (sessionId: string, text: string) => void = noteMemoryUserPrompt
 ): void {
   ipcMain.handle(
     IPC_CHANNELS.SESSIONS_LIST,
@@ -346,9 +347,8 @@ export function registerSessionHandlers(
   };
 
   const recordMemoryActivity = (sessionId: string, text: string) => {
-    if (host !== getAgentHost) return;
     try {
-      noteMemoryUserPrompt(sessionId, text);
+      memoryUserPrompt(sessionId, text);
     } catch {
       // 记忆不可用不能改变已成功派送的结果。
     }

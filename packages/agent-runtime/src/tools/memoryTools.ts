@@ -104,6 +104,12 @@ const writeSchema = Type.Object(
         description: `Repo-relative paths the fact is about (at most ${MEMORY_FILES_MAX}).`,
       })
     ),
+    evidence: Type.Optional(
+      Type.String({
+        description:
+          'Verbatim supporting excerpt from the current user message or settled task report, at most 300 characters. The note itself may be phrased differently.',
+      })
+    ),
     quote: Type.Optional(
       Type.String({
         description: `When the user explicitly asked you to remember / forget this: their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). Also needed to change or delete a pinned memory.`,
@@ -178,9 +184,9 @@ export function createMemoryWriteTool(host: MemoryHost): ToolDefinition {
     label: 'Project memory write',
     description:
       'Record a durable project fact or act on an explicit remember/forget request. ' +
-      'Automatic add: quote a single topic-prefixed line from the current user message or a settled task report, at most 180 characters. Supply taskId only for the latter. ' +
+      'Automatic add: summarize one durable fact (topic first, 180 characters max). Put the verbatim supporting words in evidence; use taskId only for a settled task you coordinated. ' +
       'Unconfirmed candidates are not searchable. Do not write logs, progress, guesses, inferred preferences, secrets or content already in rule files. ' +
-      'For explicit remember/forget, use the original user words in quote, with the fact verbatim or the id to forget. ' +
+      'For explicit remember/forget, put the user’s exact request in quote. Forget by entry content, named preference or id. ' +
       'Do not use scope: global for anything other than explicitly shared language, units or response-format preferences.',
     promptSnippet: 'Add, update or delete a long-term project memory entry',
     parameters: writeSchema,
@@ -272,6 +278,14 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
   if (!content.ok) return content;
   const quote = optionalText(args.quote, 'quote', MEMORY_QUOTE_MAX_CHARS);
   if (!quote.ok) return quote;
+  const evidence = optionalText(args.evidence, 'evidence', MEMORY_QUOTE_MAX_CHARS);
+  if (!evidence.ok) return evidence;
+  if (
+    args.evidence !== undefined &&
+    (action !== 'add' || args.quote !== undefined || args.scope !== undefined || !evidence.value)
+  ) {
+    return { ok: false, error: 'evidence is only for automatic project candidates' };
+  }
   let files: string[] | undefined;
   if (args.files !== undefined) {
     if (!Array.isArray(args.files) || !args.files.every((file) => typeof file === 'string')) {
@@ -324,6 +338,7 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
       content: content.value,
       files,
       quote: quote.value,
+      evidence: evidence.value,
       scope: args.scope,
       taskId: args.taskId,
     }) as unknown as MemoryWriteInput,
@@ -393,6 +408,7 @@ function normalizeWriteArgs(raw: unknown) {
     content: pick(args, 'content'),
     files: stringList(pick(args, 'files')),
     quote: pick(args, 'quote'),
+    evidence: pick(args, 'evidence'),
     scope: pick(args, 'scope'),
     taskId: pick(args, 'taskId'),
   });

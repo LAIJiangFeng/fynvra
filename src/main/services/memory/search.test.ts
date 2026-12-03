@@ -74,6 +74,7 @@ function row(id: number, extra: Partial<MemoryRow> = {}): MemoryRow {
     disabled_reason: null,
     status_changed_at: null,
     promoted_at: null,
+    consolidated_into: null,
     ...extra,
   };
 }

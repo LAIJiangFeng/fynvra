@@ -259,6 +259,7 @@ export interface MemoryWriteInput {
   content?: string;
   files?: string[];
   quote?: string;
+  evidence?: string;
   scope?: 'global';
   taskId?: string;
 }

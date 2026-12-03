@@ -17,6 +17,7 @@ export interface WriteInput {
   content?: string;
   files?: string[];
   quote?: string;
+  evidence?: string;
   scope?: 'global';
   taskId?: string;
 }
@@ -91,6 +92,7 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
     'content',
     'files',
     'quote',
+    'evidence',
     'scope',
     'taskId',
   ]);
@@ -117,6 +119,14 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
   if (!content.ok) return content;
   const quote = text(args.quote, 'quote', TOOL_QUOTE_MAX);
   if (!quote.ok) return quote;
+  const evidence = text(args.evidence, 'evidence', TOOL_QUOTE_MAX);
+  if (!evidence.ok) return evidence;
+  if (
+    args.evidence !== undefined &&
+    (action !== 'add' || args.quote !== undefined || args.scope !== undefined || !evidence.value)
+  ) {
+    return fail('evidence is only for automatic project candidates');
+  }
   const files = parseFilesInput(args.files);
   if (!files.ok) return files;
   const id = args.id as number | undefined;
@@ -136,6 +146,7 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
       content: content.value,
       files: files.value,
       quote: quote.value,
+      evidence: evidence.value,
       scope: args.scope,
       taskId,
     },

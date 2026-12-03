@@ -41,6 +41,7 @@ export interface MemoryRow {
   disabled_reason: string | null;
   status_changed_at: number | null;
   promoted_at: number | null;
+  consolidated_into: number | null;
 }
 
 export type MemoryStoreErrorCode = 'not-found' | 'duplicate' | 'limit';
@@ -272,8 +273,11 @@ export function createMemoryStore(db: MemoryDb, { now, redact }: MemoryStoreOpti
     /** 硬删除；不存在返回 false */
     remove: (projectKey: string, id: number): boolean =>
       Number(
-        db.prepare('DELETE FROM memories WHERE project_key = ? AND id = ?').run(projectKey, id)
-          .changes
+        db
+          .prepare(
+            "DELETE FROM memories WHERE project_key = ? AND (id = ? OR (consolidated_into = ? AND source_kind = 'agent' AND pinned = 0 AND status = 'disabled'))"
+          )
+          .run(projectKey, id, id).changes
       ) > 0,
 
     /** 记一次使用：last_used_at = now、use_count + 1 */
@@ -327,7 +331,7 @@ export function createMemoryStore(db: MemoryDb, { now, redact }: MemoryStoreOpti
         const stale = db
           .prepare(
             `SELECT id, project_key FROM memories WHERE status = 'active' AND pinned = 0
-        AND source_kind = 'agent' AND use_count = 0
+        AND source_kind = 'agent' AND use_count = 0 AND COALESCE(evidence, '') NOT LIKE 'memory:#%'
                AND MAX(COALESCE(last_used_at, 0), updated_at) < ?`
           )
           .all(expireBefore) as { id: number; project_key: string }[];

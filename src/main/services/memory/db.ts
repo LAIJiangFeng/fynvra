@@ -80,6 +80,10 @@ const MIGRATIONS: readonly string[] = [
     attempted_at INTEGER NOT NULL
   );
   `,
+  `
+  ALTER TABLE memories ADD COLUMN consolidated_into INTEGER;
+  CREATE INDEX memories_consolidated_into ON memories (project_key, consolidated_into);
+  `,
 ];
 
 export const MEMORY_DB_VERSION = MIGRATIONS.length;

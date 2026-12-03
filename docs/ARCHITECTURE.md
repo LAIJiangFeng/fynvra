@@ -702,7 +702,7 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
   - 时间与使用（毫秒）：`created_at`、`updated_at`、`last_used_at`、`use_count`；`flagged_at` / `flag_note` / `flagged_by_session`（worker 报告可能过时）；`disabled_reason`、`status_changed_at`、`promoted_at`（第二期用）。
   - `UNIQUE(project_key, content_hash)`，索引 `(project_key, status)`。
 - 表 `workspace_projects(workspace_id PRIMARY KEY, project_key, resolved_at)`：工作区 → 项目标识缓存。
-- `memory_candidates` 只保留候选的项目、事实哈希与第一份证据的定位和指纹，没有正文，也不可搜索；每项目最多 100 份、整机 2000 份、30 天后淘汰。
+- `memory_candidates` 保留经过校验的候选短笔记、第一份证据的定位和指纹，不复制对话或汇报且不可搜索；每项目最多 100 份、整机 2000 份、30 天淘汰。v3 增加 `consolidated_into` 以关联可恢复原文，不再清空正式记忆。
 - `memory_maintenance` 持久化归并批次指纹以及项目和整机请求预算。
 - 每项目最多 500 条正式记忆（含所有状态）。
 - 大段文本不进 `settings.json`；不上云。Magic 的 `memories` 表不读、不迁移。
@@ -719,7 +719,7 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
 
 ```ts
 type MemoryCategory = 'rule' | 'workflow' | 'pitfall' | 'architecture' | 'reference';
-interface MemoryWriteInput { action: 'add' | 'update' | 'delete'; id?: number; category?: MemoryCategory; content?: string; files?: string[]; quote?: string; taskId?: string; scope?: 'global' }
+interface MemoryWriteInput { action: 'add' | 'update' | 'delete'; id?: number; category?: MemoryCategory; content?: string; files?: string[]; quote?: string; evidence?: string; taskId?: string; scope?: 'global' }
 interface MemorySearchInput { query?: string; ids?: number[]; category?: MemoryCategory; limit?: number; scope?: 'global' }
 interface MemoryFeedbackInput { id: number; verdict: 'useful' | 'outdated'; note?: string }
 interface MemoryHost {
@@ -736,8 +736,8 @@ interface MemoryHost {
   - `project_memory_feedback { id, verdict: 'useful' | 'outdated', note?(≤300) }`。
 - 路由：`host-invoke` 的 `kind: 'memory'`，`method` 为 `write` / `search` / `feedback`，结果为 `HostResult<{ result?: unknown }>`（文本或对象，工具原样转给模型）。
 - Main 以会话记录为准：总开关关闭或档位会话全部拒绝；派发 worker 只允许项目内搜索和反馈。默认按本会话的 `project_key` 隔离，跨项目 id 视为不存在。
-- 显式「记住 / 忘掉」：Main 将桌面直发消息指纹与 pi jsonl 最后一条用户消息核对，要求 `quote`（≤300 字）为操作的原话并绑定事实或目标 id。「记住」固定条目；没有通过核验则拒绝，不降级为自动写入。
-- 自动 add 只接受当前桌面直发用户消息或该会话实际协调的成功结算任务记录中逐字存在的事实。正文用 `主题：事实`，一行、最多 180 字、1–2 短句。明确确认的关键服务器角色、环境、配置文件或资源入口可一次入库；其余需两份独立证据，消息 id、任务 id 和正文指纹去除重试与原样转述。只有正式条目可搜索；相同事实优先复用，不覆盖手工或已确认条目。
+- 显式「记住 / 忘掉」：Main 将桌面直发消息指纹与 pi jsonl 最后一条用户消息核对，要求 `quote`（≤300 字）是自然语言操作原话并绑定内容、偏好或目标 id。「记住」固定条目；没有通过核验则拒绝，不降级为自动写入。
+- 自动 add 分开传自然语言的原始片段 `evidence`（逐字核对、≤300 字）和模型整理的 `content`（主题在前，一行，最多 180 字及两短句）。证据只来自当前桌面直发消息或本会话实际协调的成功结算任务，须支持笔记的路径、环境和语气。用户明确陈述的关键入口可一次写入；一般事实需两份独立证据，支持同事实不同措辞，不重复计消息、任务重试或原样转述。不覆盖手工或已确认条目。
 - `scope: 'global'` 仅接受用户明确跨项目要求的回复语言、单位或回复格式，正文严格白名单，不记录原引用或会话，不自动注入。仅普通直聊可显式检索，服务器与配置按项目隔离。
 - `useful` 记使用；`outdated` 对 worker 或用户管理的条目只标记，普通会话可停用未固定的自动条目。
 - 工具名统一 `project_memory_*` 前缀以避免与插件重名。
@@ -767,8 +767,8 @@ interface MemoryHost {
 
 - Main 复用每 6 小时维护定时器。某项目最近 6 小时内有桌面普通用户直发成功的会话，才可能尝试。主进程不基于 UI 焦点猜测，选择项目（含共享工作区）上次直发成功的会话，执行前从会话注册表读取最新 `providerId/modelId/thinking`；只用该模型及已选档位，排除工作节点、归档与档位会话。无活动来源、缺少模型、模型不可用或不支持选定档位则跳过，不回退。
 - 整机最多每 24 小时一次请求，项目最多每 7 天一次。并发单飞，请求前持久写入批次指纹与尝试时间，重启或失败不会反复发送同一批未变更内容。
-- 模型请求只发送同类别、同主题、确有重复可能的自动记忆（最多 24 条；仅 id、类别、已脱敏正文；输出 700 token，超时 60 秒）。不发送用户原话、历史、工作记录或出处元数据。
-- 模型只返回保留和移除的 id，不生成正文。Main 校验同主题、类别、保留条目包含每个移除条目的全部原句，出处与路径可无损保留，且数据库快照未变化。所有合并在一个事务中提交；无合格计划、超时、错误和并发用户编辑均保留原事实，不处理手工或固定条目。
+- 同类别、主题相关的已脱敏自动笔记最多发送 12 条，只有 id、类别、正文；不发送证据原文、工作历史、会话历史或用户手工笔记。`high` / `xhigh` / `max` 给 8192 输出 token（包含端点可能计入的思考预算）、超时 120 秒，其他档 2048 token、60 秒。请求不重试。
+- 模型返回同义条目的 id 和新短文。Main 校验条目快照、内容及环境、路径、数字与语气，拒绝冲突或疑似引入新义的归并；成功时事务新增摘要并停用原条目。摘要的证据引用原条目 id，原文和出处可查、可恢复，但不出现在默认搜索。每项目最多保留 100 条归并原文，达到上限便停止新增归档。手工、固定及恢复项不参与归并。
 
 #### 过期与清理
 

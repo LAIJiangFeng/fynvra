@@ -1,17 +1,20 @@
 import type { SessionProfile } from '@fynvra/core';
 import {
+  admissibleExcerpt,
   admissibleFact,
   candidateEvidence,
+  compatibleFacts,
   criticalFact,
   directiveBody,
   factParts,
   GLOBAL_KEY,
   globalPreference,
-  hasFact,
+  groundedFact,
   type MemoryWitness,
+  verifiedExcerpt,
   verifyDirective,
 } from './evidence';
-import { rankDocs } from './search';
+import { jaccard, rankDocs } from './search';
 import {
   contentHash,
   lastTouched,
@@ -129,8 +132,15 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       }
       const existing = input.id === undefined ? undefined : store.get(projectKey, input.id);
       const body = directiveBody(quote, action, global);
+      const targetText = body.replace(/^#\d+\s*/u, '');
+      const requestedPreference = globalPreference(targetText);
       const named =
-        existing && (body === existing.content || body.split(/\s+/u).includes(`#${existing.id}`));
+        existing &&
+        (new RegExp(`(?:^|[\\s，,])#${existing.id}(?!\\d)`, 'u').test(body) ||
+          (action === 'delete' &&
+            (targetText === existing.content ||
+              (!!requestedPreference &&
+                requestedPreference === globalPreference(existing.content)))));
       if (action === 'delete') {
         if (!existing) return reject(notFound(input.id as number));
         if (!named) {
@@ -139,17 +149,21 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
         store.remove(projectKey, existing.id);
         return { ok: true, result: { status: 'deleted', id: existing.id } };
       }
+      const preference = content ? globalPreference(content) : undefined;
       if (
         !content ||
-        (body !== content && (action !== 'update' || body !== `#${input.id} ${content}`))
+        !(requestedPreference
+          ? requestedPreference === preference
+          : groundedFact(content, targetText))
       ) {
-        return reject('quote must include the entire fact verbatim');
+        return reject('the note must be grounded in the user’s remember request');
       }
       if (
         global &&
         (input.category !== 'rule' ||
           files.length ||
-          !globalPreference(content) ||
+          !preference ||
+          preference !== requestedPreference ||
           store.redact(content) !== content)
       ) {
         return reject(
@@ -164,11 +178,18 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       const samePreference = global
         ? store
             .all(projectKey)
-            .find((row) => globalPreference(row.content) === globalPreference(content))
+            .find(
+              (row) => globalPreference(row.content)?.split(':')[0] === preference?.split(':')[0]
+            )
         : undefined;
       const target = samePreference ?? (action === 'update' ? existing : duplicate);
-      if (action === 'update' && (!existing || !named))
-        return reject('the update request must name the existing entry or its id');
+      if (
+        action === 'update' &&
+        (!existing || !named || (global && samePreference?.id !== existing.id))
+      )
+        return reject(
+          'the update request must name the existing entry and preserve its preference kind'
+        );
       const row = store.transaction(() => {
         const next = target
           ? store.update(projectKey, target.id, {
@@ -193,13 +214,16 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
 
     const category = input.category;
     if (input.action !== 'add' || global) return reject('an explicit user quote is required');
+    const excerpt =
+      witness && content ? verifiedExcerpt(witness, content, input.evidence) : undefined;
     if (
       !witness ||
+      !excerpt ||
       !content ||
       !category ||
       !admissibleFact(content, files, store) ||
-      !hasFact(witness.text, content) ||
-      files.some((file) => !witness.text.includes(file))
+      !admissibleExcerpt(excerpt, store) ||
+      files.some((file) => !excerpt.replace(/\\/gu, '/').includes(file))
     ) {
       return reject(
         'no verifiable, concise project fact in the current user message or settled task report'
@@ -223,15 +247,24 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
         return reject(
           'an existing user-confirmed or inactive entry must not be replaced automatically'
         );
-      const evidence = criticalFact(category, content, witness)
-        ? `message:${caller.sessionId}:${witness.id}`
-        : candidateEvidence(store, projectKey, hash, witness, ctx.now());
-      if (!evidence) return { ok: true, result: { status: 'candidate' } };
+      const equivalent = store
+        .byStatus(projectKey, 'active')
+        .find(
+          (row) =>
+            row.category === category &&
+            compatibleFacts(row.content, content) &&
+            jaccard(row.content, content) >= 0.75
+        );
+      if (equivalent) return { ok: true, result: { status: 'exists', memory: brief(equivalent) } };
+      const promotion = criticalFact(category, content, witness, excerpt)
+        ? { evidence: `message:${caller.sessionId}:${witness.id}`, key: hash }
+        : candidateEvidence(store, projectKey, category, content, witness, excerpt, ctx.now());
+      if (!promotion) return { ok: true, result: { status: 'candidate' } };
       const row = store.insert(projectKey, {
         category,
         content,
         files,
-        evidence,
+        evidence: promotion.evidence,
         sourceKind: 'agent',
         sourceSessionId: witness.sourceSessionId,
         sourceTaskId: witness.sourceTaskId,
@@ -239,7 +272,7 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       });
       store.db
         .prepare('DELETE FROM memory_candidates WHERE project_key = ? AND fact_key = ?')
-        .run(projectKey, hash);
+        .run(projectKey, promotion.key);
       return { ok: true, result: { status: 'added', memory: detail(row) } };
     });
   }

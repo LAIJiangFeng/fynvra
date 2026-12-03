@@ -252,6 +252,73 @@ describe('项目记忆写入与权限', () => {
     });
   });
 
+  it('自然中文英文可以固定和忘掉同一偏好，无需照抄记忆格式', async () => {
+    for (const [quote, note, forget] of [
+      ['记住以后默认用中文回复', '回复语言：中文', '请忘掉以后默认用中文回复'],
+      [
+        'Please remember to always reply in English',
+        'Response language: English',
+        'Please forget to always reply in English',
+      ],
+    ]) {
+      expect(await remember(note, {}, main, quote)).toMatchObject({
+        result: { status: 'added', memory: { content: note, pinned: true } },
+      });
+      const [{ id }] = await list();
+      user('forget', forget);
+      expect(await write({ action: 'delete', id, quote: forget })).toMatchObject({
+        result: { status: 'deleted' },
+      });
+    }
+  });
+
+  it('自然语言证据和拟写笔记独立保存，核对路径和独立事件', async () => {
+    const evidence = '我们的预发布配置放在 deploy/staging.yaml，以后从那里改';
+    user('u1', evidence);
+    expect(
+      await automatic('预发布配置：修改 deploy/staging.yaml。', main, {
+        category: 'reference',
+        files: ['deploy/staging.yaml'],
+        evidence,
+      })
+    ).toMatchObject({
+      result: {
+        status: 'added',
+        memory: {
+          content: '预发布配置：修改 deploy/staging.yaml。',
+          files: ['deploy/staging.yaml'],
+          source: { evidence: 'message:s-main:u1' },
+        },
+      },
+    });
+    expect(
+      (
+        await automatic('预发布配置：修改 deploy/prod.yaml。', main, {
+          category: 'reference',
+          evidence,
+        })
+      ).ok
+    ).toBe(false);
+
+    const one = '我们安装前端依赖都是用 pnpm，CI 也一样。';
+    const two = '我刚核对了流水线，安装依赖跑的是 pnpm，不需要 npm。';
+    user('a', one);
+    expect(await automatic('安装依赖：用 pnpm。', main, { evidence: one })).toMatchObject({
+      result: { status: 'candidate' },
+    });
+    user('copy', `另一个角色说：${one}`, direct);
+    expect((await automatic('安装依赖：执行 pnpm。', direct, { evidence: one })).ok).toBe(false);
+    user('b', two, direct);
+    expect(
+      await automatic('安装依赖：执行 pnpm。', direct, { evidence: '安装依赖跑的是 pnpm' })
+    ).toMatchObject({
+      result: {
+        status: 'added',
+        memory: { source: { evidence: 'message:s-main:a; message:s-direct:b' } },
+      },
+    });
+  });
+
   it('全局限于明确授权的低敏偏好，默认搜索、固定索引及 worker 不暴露', async () => {
     expect((await remember('回复语言：中文', { scope: 'global' })).ok).toBe(false);
     expect(
@@ -302,16 +369,16 @@ describe('项目记忆写入与权限', () => {
     );
   });
 
-  it('候选只保留指纹和定位，项目硬上限 100，30 日淘汰', async () => {
+  it('候选有独立限额、仅保存短笔记和证据定位，不保存原话，30 日淘汰', async () => {
     for (let i = 0; i < 102; i++) {
       const fact = `测试${i}：使用 pnpm。`;
-      user(`u${i}`, fact);
+      user(`u${i}`, `屏幕上出现可识别的临时标识。\n${fact}`);
       expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
     }
     const db = await service.database();
     expect(db?.prepare('SELECT witness FROM memory_candidates').all()).toHaveLength(100);
     expect(JSON.stringify(db?.prepare('SELECT * FROM memory_candidates').all())).not.toContain(
-      'pnpm'
+      '屏幕上出现可识别的临时标识'
     );
     now += 30 * DAY;
     await service.sweep();
@@ -347,9 +414,11 @@ describe('项目记忆写入与权限', () => {
 });
 
 describe('周期归并', () => {
-  it('不在写入时请求；无活动或模型跳过；切 A → B 实际使用 B，并压缩重复且保留出处和手工项', async () => {
-    const shorter = await seed('缓存：使用本地目录。', { evidence: 'message:s:short' });
-    const duplicate = await seed('缓存: 使用本地目录。使用本地目录。', {
+  it('切到 gpt-6.2-astra xhigh 后按该模型请求并生成短摘要，原文停用可恢复', async () => {
+    const shorter = await seed('缓存配置：默认把缓存保存到本地目录。', {
+      evidence: 'message:s:short',
+    });
+    const duplicate = await seed('缓存配置：缓存文件统一放在机器自己的本地目录。', {
       evidence: 'task:other',
       files: ['config/cache.toml'],
     });
@@ -362,19 +431,20 @@ describe('周期归并', () => {
     expect(complete).not.toHaveBeenCalled();
     model = { providerId: 'provider', modelId: 'A', thinking: 'medium' };
     service.noteUserActivity(main.sessionId, main.workspaceId);
-    model = { providerId: 'selected', modelId: 'B', thinking: 'xhigh' };
+    model = { providerId: 'selected', modelId: 'gpt-6.2-astra', thinking: 'xhigh' };
+    const content = '缓存配置：缓存存本地。';
     complete.mockResolvedValue({
       ok: true,
-      text: JSON.stringify([{ keep: shorter.id, remove: [duplicate.id] }]),
+      text: JSON.stringify([{ ids: [shorter.id, duplicate.id], content }]),
     });
     await Promise.all([service.sweep(), service.sweep(), service.sweep()]);
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete).toHaveBeenCalledWith(
       expect.objectContaining({
-        model: { providerId: 'selected', modelId: 'B' },
+        model: { providerId: 'selected', modelId: 'gpt-6.2-astra' },
         thinking: 'xhigh',
-        maxTokens: 700,
-        timeoutMs: 60_000,
+        maxTokens: 8192,
+        timeoutMs: 120_000,
       })
     );
     expect(complete.mock.calls[0][0]).not.toHaveProperty('sessionId');
@@ -382,15 +452,31 @@ describe('周期归并', () => {
     expect(await list()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: shorter.id,
-          evidence: 'message:s:short; task:other',
+          content,
+          status: 'active',
+          evidence: `memory:#${shorter.id}; memory:#${duplicate.id}`,
           files: ['config/cache.toml'],
         }),
-        expect.objectContaining({ id: unique.id }),
-        expect.objectContaining({ id: manual.id }),
+        expect.objectContaining({
+          id: shorter.id,
+          status: 'disabled',
+          content: shorter.content,
+          evidence: 'message:s:short',
+        }),
+        expect.objectContaining({
+          id: duplicate.id,
+          status: 'disabled',
+          content: duplicate.content,
+          evidence: 'task:other',
+        }),
+        expect.objectContaining({ id: unique.id, status: 'active' }),
+        expect.objectContaining({ id: manual.id, status: 'active' }),
       ])
     );
-    expect(await list()).toHaveLength(3);
+    expect(await search()).toMatchObject({ result: { total: 3 } });
+    expect(
+      await service.update({ workspaceId: 'w1', id: shorter.id, status: 'active' })
+    ).toMatchObject({ memory: { status: 'active', content: shorter.content } });
     now += 100 * DAY;
     await service.sweep();
     expect((await list()).find(({ id }) => id === manual.id)?.status).toBe('active');
@@ -416,33 +502,55 @@ describe('周期归并', () => {
     expect(await list()).toHaveLength(2);
   });
 
-  it('二次校验拒绝合并会丢失的新事实，用户并发修改也不会被覆盖', async () => {
-    const short = await seed('缓存：使用本地目录。');
-    const long = await seed('缓存: 使用本地目录。清理前先备份。');
+  it('归档达到上限时不请求模型，也不淘汰原文', async () => {
+    const project = await service.openProject('w1');
+    if ('error' in project) throw new Error(project.error);
+    for (let i = 0; i < 100; i++) {
+      const archive = await seed(`旧来源：历史摘要原文 ${i}。`);
+      project.store.db
+        .prepare("UPDATE memories SET status = 'disabled', consolidated_into = 999 WHERE id = ?")
+        .run(archive.id);
+    }
+    await seed('缓存：用本地目录。');
+    await seed('缓存：默认使用本地目录。');
+    model = { providerId: 'selected', modelId: 'gpt-6.2-astra', thinking: 'xhigh' };
+    service.noteUserActivity(main.sessionId, main.workspaceId);
+    await service.sweep();
+    expect(complete).not.toHaveBeenCalled();
+    expect(await search()).toMatchObject({ result: { total: 2 } });
+    expect(await list()).toHaveLength(102);
+  });
+
+  it('拒绝混写不同条件，并发用户编辑不被归并覆盖', async () => {
+    const short = await seed('连接配置：预发布使用 deploy/staging.yaml，重试 3 次。');
+    const long = await seed('连接配置：生产不使用 deploy/prod.yaml，重试 5 次。');
+    const similar = await seed('连接配置：预发布读 deploy/staging.yaml，重试上限是 3 次。');
     model = { providerId: 'selected', modelId: 'B' };
     service.noteUserActivity(main.sessionId, main.workspaceId);
+    const content = '连接配置：预发布用 deploy/staging.yaml，最多重试 3 次。';
     complete.mockResolvedValue({
       ok: true,
-      text: JSON.stringify([{ keep: short.id, remove: [long.id] }]),
+      text: JSON.stringify([{ ids: [short.id, long.id], content }]),
     });
     await service.sweep();
-    expect(await list()).toHaveLength(2);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(await search()).toMatchObject({ result: { total: 3 } });
     now += MEMORY_MERGE_INTERVAL;
     service.noteUserActivity(main.sessionId, main.workspaceId);
-    const extra = await seed('缓存: 使用本地目录。使用本地目录。');
+    await seed('连接配置：预发布读取 deploy/staging.yaml，设为重试 3 次。');
     complete.mockImplementationOnce(async () => {
       await service.update({
         workspaceId: 'w1',
-        id: extra.id,
-        content: '缓存：用户修订。',
+        id: similar.id,
+        content: '连接配置：用户修订。',
         pinned: false,
       });
-      return { ok: true, text: JSON.stringify([{ keep: short.id, remove: [extra.id] }]) };
+      return { ok: true, text: JSON.stringify([{ ids: [short.id, similar.id], content }]) };
     });
     await service.sweep();
-    expect(await list()).toHaveLength(3);
-    expect((await list()).find(({ id }) => id === extra.id)).toMatchObject({
-      content: '缓存：用户修订。',
+    expect(await list()).toHaveLength(4);
+    expect((await list()).find(({ id }) => id === similar.id)).toMatchObject({
+      content: '连接配置：用户修订。',
       sourceKind: 'user',
     });
   });
