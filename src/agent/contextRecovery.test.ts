@@ -419,6 +419,42 @@ describe('compaction failures end the turn without locking the session', () => {
     expect(restored.latest().pendingPromptCount).toBe(0);
   });
 
+  it('停止到达 SDK 输入钩子时，等预处理退出且不启动请求、不重试', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const env = await setup(false, 2, 'off', {
+      extensions: [
+        {
+          name: 'delayed-input',
+          factory: (pi) => {
+            pi.on('input', async (event) => {
+              if (event.text === '旧输入') {
+                entered.resolve();
+                await release.promise;
+              }
+            });
+          },
+        },
+      ],
+    });
+    const old = env.recovery.prompt('旧输入');
+    await entered.promise;
+    let ended = false;
+    const stop = env.recovery.abort().then(() => {
+      ended = true;
+    });
+    await flush();
+    expect(ended).toBe(false);
+    release.resolve();
+    await Promise.all([old, stop]);
+    expect(env.events.filter((e) => e.type === 'agent_settled')).toMatchObject([{ aborted: true }]);
+    expect(env.faux.state.callCount).toBe(0);
+    expect(env.events.some((e) => e.type === 'retry')).toBe(false);
+    env.faux.setResponses([fauxAssistantMessage('新回复')]);
+    await env.recovery.prompt('新输入');
+    expect(env.faux.state.callCount).toBe(1);
+  });
+
   it('takes back steered inputs and re-hands queued follow-ups to pi', async () => {
     const env = await setup(false);
     const late = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();

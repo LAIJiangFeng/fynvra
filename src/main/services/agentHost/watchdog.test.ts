@@ -53,10 +53,13 @@ function fakes(overrides: Partial<WatchdogPreferences> = {}) {
     ),
   };
   const log = vi.fn();
+  const scope = vi.fn<(session: SessionSummary) => boolean | Promise<boolean>>(
+    (session) => session.roleId === 'orchestrator'
+  );
   const stop = installSessionWatchdog({
     agentHost,
     preferences: () => prefs,
-    isOrchestrator: (session) => session.roleId === 'orchestrator',
+    isOrchestrator: scope,
     log,
   });
   /** 模型错误的完整序列：error → agent_settled{aborted:false} → 状态 error */
@@ -70,7 +73,19 @@ function fakes(overrides: Partial<WatchdogPreferences> = {}) {
     const session = sessions.get(id);
     if (session) session.status = status;
   };
-  return { prefs, sessions, add, emit, activity, agentHost, log, stop, modelError, setStatus };
+  return {
+    prefs,
+    sessions,
+    add,
+    emit,
+    activity,
+    agentHost,
+    log,
+    stop,
+    scope,
+    modelError,
+    setStatus,
+  };
 }
 
 beforeEach(() => {
@@ -136,6 +151,25 @@ describe('installSessionWatchdog：错误恢复', () => {
     f.setStatus(MAIN, 'idle');
     await vi.advanceTimersByTimeAsync(INTERVAL * 5);
     expect(resumed(f)).toHaveLength(0);
+  });
+
+  it('查角色期间手动停止，迟到错误不能复活旧轮，新输入仍可受守护', async () => {
+    const f = fakes();
+    const gate = Promise.withResolvers<boolean>();
+    f.scope.mockReturnValueOnce(gate.promise);
+    f.add(MAIN);
+    f.modelError(MAIN);
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(f.scope).toHaveBeenCalledTimes(1);
+    f.activity(MAIN, 'abort');
+    gate.resolve(true);
+    f.modelError(MAIN, '迟到错误');
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    expect(resumed(f)).toHaveLength(0);
+    f.activity(MAIN, 'prompt');
+    f.modelError(MAIN, '新错误');
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(resumed(f)).toHaveLength(1);
   });
 
   it('已归档、派发出的 worker 不恢复', async () => {

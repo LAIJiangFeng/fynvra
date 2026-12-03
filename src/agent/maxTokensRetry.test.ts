@@ -137,8 +137,8 @@ describe('installMaxTokensRetry', () => {
     const aborted = setup([{ error: ZHIPU_MAX_TOKENS }]);
     const controller = new AbortController();
     controller.abort();
-    expect((await aborted.request(controller.signal)).result.errorMessage).toBe(ZHIPU_MAX_TOKENS);
-    expect(aborted.calls).toHaveLength(1);
+    expect((await aborted.request(controller.signal)).result.stopReason).toBe('aborted');
+    expect(aborted.calls).toHaveLength(0);
     expect(aborted.learned).not.toHaveBeenCalled();
   });
 

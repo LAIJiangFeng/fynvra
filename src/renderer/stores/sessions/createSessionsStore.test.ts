@@ -1825,12 +1825,68 @@ describe('createSessionsStore · queue while running', () => {
     expect(texts(store)).toEqual([]);
   });
 
-  it('continues the queue after a stop or an error', async () => {
+  it('一次停止冻结已排批和迟到的思考、正文，其他会话不受影响', async () => {
+    const env = fakeApi([summary('s1'), summary('s2')]);
+    let flush = () => {};
+    const store = createSessionsStore(env.api, {
+      schedule: (next) => {
+        flush = next;
+      },
+    });
+    connectSessionsStore(store, env.api);
+    store.getState().setWorkspace(WS);
+    await settle();
+    await store.getState().selectSession('s1');
+    await store.getState().send('第一轮');
+    env.emitEvent(1, { type: 'message_end', role: 'user', text: '第一轮' });
+    env.emitEvent(2, { type: 'thinking_delta', delta: '已显示' });
+    env.emitEvent(3, { type: 'text_delta', delta: '半句' });
+    flush();
+    env.emitEvent(4, { type: 'text_delta', delta: '已排批' });
+    env.setSessions([summary('s1', { status: 'running' }), summary('s2')]);
+    const ack = deferred<IpcResult>();
+    env.api.abort.mockReturnValueOnce(ack.promise);
+    const stopped = store.getState().abort();
+    expect(store.getState().stopping.s1).toBe(true);
+    env.emitEvent(5, { type: 'thinking_delta', delta: '迟到' });
+    env.emitEvent(6, {
+      type: 'message_end',
+      role: 'assistant',
+      text: '完整回复',
+      stopReason: 'stop',
+    });
+    env.emitEvent(1, { type: 'text_delta', delta: '正常' }, 's2');
+    flush();
+    expect(selectMessagesOf('s1')(store.getState()).at(-1)).toMatchObject({
+      text: '半句',
+      thinking: '已显示',
+    });
+    expect(selectMessagesOf('s2')(store.getState()).at(-1)?.text).toBe('正常');
+    ack.resolve({ ok: true });
+    await stopped;
+    await store.getState().abort();
+    expect(env.api.abort).toHaveBeenCalledTimes(1);
+    expect(store.getState().stopping.s1).toBe(true);
+    env.emitEvent(7, { type: 'agent_settled', aborted: true });
+    flush();
+    expect(store.getState().stopping.s1).toBeUndefined();
+    await store.getState().send('第二轮');
+    env.emitEvent(6, { type: 'text_delta', delta: '重复旧包' });
+    env.emitEvent(8, { type: 'message_end', role: 'user', text: '第二轮' });
+    env.emitEvent(9, { type: 'text_delta', delta: '新回复' });
+    flush();
+    expect(selectMessagesOf('s1')(store.getState()).at(-1)?.text).toBe('新回复');
+  });
+
+  it('显式停止保留队列，手动继续后仍能自动派送', async () => {
     const { store, api, emitEvent } = await running();
     await store.getState().send('second');
     await store.getState().abort();
     emitEvent(2, { type: 'agent_settled', aborted: true });
     await settle();
+    expect(api.prompt).toHaveBeenCalledTimes(1);
+    expect(texts(store)).toEqual(['second']);
+    await store.getState().steer('s1');
     expect(api.prompt).toHaveBeenCalledTimes(2);
     expect(api.prompt).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'second' });
     expect(texts(store)).toEqual([]);
@@ -1843,6 +1899,20 @@ describe('createSessionsStore · queue while running', () => {
     expect(api.prompt).toHaveBeenCalledTimes(3);
     expect(api.prompt).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'third' });
     expect(texts(store)).toEqual([]);
+  });
+
+  it('停止未送达时继续显示本轮输出，提示失败并允许重试', async () => {
+    const { store, api, emitEvent } = await running([summary('s1', { status: 'running' })]);
+    api.abort.mockResolvedValueOnce({ ok: false, error: 'worker unavailable' });
+    await store.getState().abort();
+    expect(store.getState().notice).toContain('worker unavailable');
+    expect(store.getState().stopping.s1).toBeUndefined();
+    emitEvent(2, { type: 'text_delta', delta: '仍在回复' });
+    expect(selectMessagesOf('s1')(store.getState()).at(-1)?.text).toBe('仍在回复');
+    await store.getState().abort();
+    expect(api.abort).toHaveBeenCalledTimes(2);
+    emitEvent(3, { type: 'agent_settled', aborted: true });
+    expect(selectStatusOf('s1')(store.getState())).toBe('idle');
   });
 
   it('drains exactly once when settled arrives before the prompt acknowledgement', async () => {
@@ -1865,7 +1935,7 @@ describe('createSessionsStore · queue while running', () => {
     expect(api.prompt).toHaveBeenCalledTimes(2);
   });
 
-  it('a late successful ACK after Stop sends the next queued message once', async () => {
+  it('停止后迟到的 prompt 回执不自动派送，明确发送时保留原顺序', async () => {
     const { store, api, emitEvent } = await setup();
     await store.getState().selectSession('s1');
     const ack = deferred<IpcResult>();
@@ -1877,9 +1947,12 @@ describe('createSessionsStore · queue while running', () => {
     emitEvent(1, { type: 'agent_settled', aborted: true });
     ack.resolve({ ok: true });
     await first;
+    expect(api.prompt).toHaveBeenCalledTimes(1);
+    expect(texts(store)).toEqual(['second', 'third']);
+    await store.getState().send('fourth');
     expect(api.prompt).toHaveBeenCalledTimes(2);
     expect(api.prompt).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'second' });
-    expect(texts(store)).toEqual(['third']);
+    expect(texts(store)).toEqual(['third', 'fourth']);
   });
 
   it('stale aborted events do not disturb a newer active queue', async () => {

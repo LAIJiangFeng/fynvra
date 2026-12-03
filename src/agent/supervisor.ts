@@ -128,6 +128,10 @@ interface ManagedSession {
   identity: SessionIdentity;
   /** 创建完成（失败为 null）；同一会话的命令都排在它之后，换模型也接在它上面 */
   opening: Promise<SupervisedSession | null>;
+  session?: SupervisedSession;
+  stopEpoch: number;
+  stopping: boolean;
+  runs: Set<Promise<void>>;
   events: SessionEvents | null;
   status: SessionStatus;
   /** 本轮出过错：settle 后报 error 而不是 idle */
@@ -188,11 +192,17 @@ export class SessionSupervisor {
         this.#spawn(command.identity, command.spec);
         return;
       case 'prompt':
-        void this.#run(command.identity, command.text, 'prompt', command.images);
+      case 'steer': {
+        const managed = this.#current(command.identity);
+        if (!managed) {
+          this.#reportMissing(command.identity, command.type);
+          return;
+        }
+        const run = this.#run(managed, command.text, command.type, command.images);
+        managed.runs.add(run);
+        void run.finally(() => managed.runs.delete(run));
         return;
-      case 'steer':
-        void this.#run(command.identity, command.text, 'steer', command.images);
-        return;
+      }
       case 'retry-compaction':
         void this.#retryCompaction(command.identity, command.requestId);
         return;
@@ -203,7 +213,7 @@ export class SessionSupervisor {
         void this.#takeBackQueued(command.identity, command.requestId);
         return;
       case 'abort':
-        void this.#abort(command.identity);
+        this.#abort(command.identity);
         return;
       case 'dispose-session':
         void this.#dispose(command.identity);
@@ -278,7 +288,7 @@ export class SessionSupervisor {
     signal?: AbortSignal
   ): Promise<ApprovalDecision> {
     const managed = this.#current(identity);
-    if (!managed?.events || managed.closed || signal?.aborted) return 'deny';
+    if (!managed?.events || managed.closed || managed.stopping || signal?.aborted) return 'deny';
     const epoch = managed.approvalEpoch;
     const requestId = randomUUID();
     const decision = this.#approvals.request(
@@ -348,6 +358,9 @@ export class SessionSupervisor {
     const managed: ManagedSession = {
       identity,
       opening: Promise.resolve(null),
+      stopEpoch: 0,
+      stopping: false,
+      runs: new Set(),
       events: null,
       status: 'idle',
       failed: false,
@@ -412,6 +425,7 @@ export class SessionSupervisor {
       await session.dispose().catch((error) => this.#log('warn', errorMessage(error)));
       return null;
     }
+    managed.session = session;
     managed.events = session.subscribe((event) => this.#onEvent(managed, event));
     for (const warning of session.warnings) {
       this.#log('warn', `session ${identity.sessionId}: ${warning}`);
@@ -421,6 +435,17 @@ export class SessionSupervisor {
 
   #onEvent(managed: ManagedSession, event: FynvraSessionEvent): void {
     if (managed.closed) return;
+    // SDK 的结算可能早于排队输入和工具等待的清理；取消完成时统一发一次结算。
+    if (
+      managed.stopping &&
+      (event.type === 'agent_settled' ||
+        event.type === 'command_end' ||
+        event.type === 'error' ||
+        event.type === 'text_delta' ||
+        event.type === 'thinking_delta' ||
+        (event.type === 'message_end' && event.role === 'assistant'))
+    )
+      return;
     // Held inputs may start another SDK turn after recovery without another IPC prompt.
     if (
       (event.type === 'message_end' && event.role === 'user') ||
@@ -454,20 +479,16 @@ export class SessionSupervisor {
   }
 
   async #run(
-    identity: SessionIdentity,
+    managed: ManagedSession,
     text: string,
     mode: 'prompt' | 'steer',
     images?: ChatImage[]
   ): Promise<void> {
-    const managed = this.#current(identity);
-    if (!managed) {
-      this.#reportMissing(identity, mode);
-      return;
-    }
     // 新轮 / 插话开始：旧轮的建议请求立即中止，回包即使迟到也不会被采用
-    this.#cancelSuggestions(identity.sessionId);
+    this.#cancelSuggestions(managed.identity.sessionId);
+    const epoch = managed.stopEpoch;
     const session = await managed.opening;
-    if (!session || managed.closed) return;
+    if (!session || managed.closed || epoch !== managed.stopEpoch) return;
     const busy = managed.status === 'running' || managed.status === 'waiting-approval';
     const steering = mode === 'steer' && busy;
     if (!busy) {
@@ -477,7 +498,7 @@ export class SessionSupervisor {
     try {
       await (steering ? session.steer(text, images) : session.prompt(text, images));
     } catch (error) {
-      if (managed.closed) return;
+      if (managed.closed || epoch !== managed.stopEpoch) return;
       managed.failed = true;
       managed.events?.emit({ type: 'error', source: 'host', message: errorMessage(error) });
     }
@@ -828,20 +849,38 @@ export class SessionSupervisor {
     }
   }
 
-  async #abort(identity: SessionIdentity): Promise<void> {
+  #abort(identity: SessionIdentity): void {
     const managed = this.#current(identity);
-    if (!managed) return;
+    if (!managed || managed.stopping) return;
+    managed.stopEpoch++;
+    managed.stopping = true;
+    const runs = [...managed.runs];
+    if (runs.length && managed.status === 'idle') this.#setStatus(managed, 'running');
     this.#cancelSuggestions(identity.sessionId);
     managed.approvalEpoch += 1;
     this.#approvals.cancelSession(identity.sessionId);
-    const session = await managed.opening;
-    if (!session || managed.closed) return;
-    try {
-      await session.abort();
-    } catch (error) {
-      this.#log('warn', `abort ${identity.sessionId}: ${errorMessage(error)}`);
-    }
-    this.#settleIfIdle(managed, session);
+    const stop = async (session: SupervisedSession | null) => {
+      if (!session || managed.closed) return;
+      try {
+        await Promise.all([session.abort(), ...runs]);
+      } finally {
+        managed.stopping = false;
+      }
+      if (
+        !managed.closed &&
+        session.isIdle() &&
+        (runs.length || managed.status === 'running' || managed.status === 'waiting-approval')
+      ) {
+        managed.events?.emit({ type: 'agent_settled', aborted: true });
+      }
+    };
+    // 已打开的会话立即中止，不等换模型等在途操作；下一条 prompt 则必须等清理完成。
+    const stopped = (managed.session ? stop(managed.session) : managed.opening.then(stop)).catch(
+      (error) => {
+        managed.events?.emit({ type: 'error', source: 'host', message: errorMessage(error) });
+      }
+    );
+    managed.opening = Promise.all([managed.opening, stopped]).then(([session]) => session);
   }
 
   async #dispose(identity: SessionIdentity): Promise<void> {
@@ -879,7 +918,7 @@ export class SessionSupervisor {
   }
 
   #settleIfIdle(managed: ManagedSession, session: SupervisedSession): void {
-    if (managed.closed || !session.isIdle()) return;
+    if (managed.closed || managed.stopping || !session.isIdle()) return;
     if (managed.status === 'running' || managed.status === 'waiting-approval') {
       managed.approvalEpoch += 1;
       this.#approvals.cancelSession(managed.identity.sessionId);

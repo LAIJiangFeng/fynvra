@@ -213,9 +213,11 @@ export function createContextRecovery({
     // Cancel the downstream request/backoff first. SDK checks this same signal before appendCompaction.
     session.abortCompaction();
     session.clearQueue();
-    void session.abort().catch(() => undefined);
+    const aborted = session.abort();
+    void aborted.catch(() => undefined);
     events?.cancelCompaction(source);
     cancelWrapup(source);
+    return aborted;
   }
   function requestBlocked() {
     return (
@@ -388,6 +390,8 @@ export function createContextRecovery({
       streamingBehavior: 'followUp',
       ...(images ? { images } : {}),
       preflightResult: (result) => {
+        // SDK 在输入钩子返回后才创建本轮的控制器，此前发送的 abort 不能取消它。
+        if (stopped && result === 'started') void session.abort().catch(() => undefined);
         if (result === 'handled') {
           const index = pending.indexOf(input);
           if (index >= 0) pending.splice(index, 1);
@@ -448,10 +452,8 @@ export function createContextRecovery({
   }
   /** Stop running commands; their handlers finish in the background with output dropped. */
   function stopCommands() {
-    const any = commands.size > 0;
     for (const command of commands) command.stop();
     commands.clear();
-    return any;
   }
   return {
     bind(subscription: Pick<NormalizedSubscription, 'emit' | 'cancelCompaction'>) {
@@ -685,17 +687,17 @@ export function createContextRecovery({
       return manualCompacting;
     },
     async abort() {
-      const stoppedCommand = stopCommands();
-      cancel('user');
+      stopCommands();
+      const aborted = cancel('user');
       // 无恢复锁时，Stop 连同尚未写入 pi 历史的输入一起取消（与 clearQueue 一致），否则渲染端会一直排队。
       if (!blocked && !recovering && pending.length) {
         pending.length = 0;
         checkpoint();
         publish();
       }
-      await session.abort();
-      // The drain loop leaves on the next ticks; wait so the caller sees the session idle.
-      if (stoppedCommand) await drained;
+      await Promise.all([aborted, drained, ...handing]);
+      // 输入钩子可能在第一次 clearQueue 之后才把旧 steer 交给 SDK。
+      session.clearQueue();
     },
     dispose() {
       if (disposed) return;

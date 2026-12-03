@@ -18,6 +18,8 @@ interface Candidate {
 
 interface Track {
   candidate?: Candidate;
+  paused?: boolean;
+  activity: number;
   /** 本轮连续自动恢复次数；正常结束一轮时清零 */
   attempts: number;
   /** 当前这一轮里出现过 error 事件：模型错误后紧跟的 agent_settled{aborted:false} 不能清掉候选 */
@@ -73,7 +75,7 @@ export function installSessionWatchdog(
   const trackOf = (sessionId: string): Track => {
     let track = tracks.get(sessionId);
     if (!track) {
-      track = { attempts: 0, roundError: false, gaveUp: false, tools: new Set() };
+      track = { attempts: 0, activity: 0, roundError: false, gaveUp: false, tools: new Set() };
       tracks.set(sessionId, track);
     }
     return track;
@@ -93,7 +95,7 @@ export function installSessionWatchdog(
         case 'error':
           track.roundError = true;
           // 只记录开启期间的失败：开启前、启动前的失败都不自动恢复
-          if (hosts.preferences().enabled)
+          if (!track.paused && hosts.preferences().enabled)
             track.candidate = { at: now(), source: event.source, message: event.message };
           return;
         case 'agent_settled':
@@ -110,10 +112,14 @@ export function installSessionWatchdog(
     activity: (sessionId, action) => {
       const track = trackOf(sessionId);
       if (action === 'prompt') {
+        track.activity++;
+        track.paused = false;
         track.candidate = undefined;
         track.roundError = false;
       } else if (action === 'abort' && !selfAborting.has(sessionId)) {
         // 用户点停止（或会话被关闭）：不恢复
+        track.activity++;
+        track.paused = true;
         track.candidate = undefined;
       } else if (action === 'resume') {
         track.roundError = false;
@@ -147,7 +153,12 @@ export function installSessionWatchdog(
     track: Track,
     prefs: WatchdogPreferences
   ): Promise<void> => {
-    if (!prefs.onStall || session.status !== 'running' || session.archivedAt !== undefined) {
+    if (
+      track.paused ||
+      !prefs.onStall ||
+      session.status !== 'running' ||
+      session.archivedAt !== undefined
+    ) {
       track.seenRunningAt = undefined;
       return;
     }
@@ -159,10 +170,12 @@ export function installSessionWatchdog(
     if (track.tools.size > 0) return;
     const quietSince = Math.max(track.lastEventAt ?? 0, track.seenRunningAt);
     if (at - quietSince < prefs.stallMinutes * 60_000) return;
+    const activity = track.activity;
     const scoped = await inScope(session, prefs);
     if (!scoped && !isDispatched(session)) return;
     // await 之后重查：期间可能已经有了新事件或状态变化
     if (
+      activity !== track.activity ||
       hosts.agentHost.get(sessionId)?.status !== 'running' ||
       track.tools.size > 0 ||
       Math.max(track.lastEventAt ?? 0, track.seenRunningAt ?? at) !== quietSince
@@ -188,7 +201,7 @@ export function installSessionWatchdog(
       return;
     }
     // 派发的 worker 由编排报告给主 agent；范围内的会话记为候选，之后自动恢复
-    if (scoped) {
+    if (scoped && activity === track.activity) {
       track.candidate = {
         at: now(),
         source: 'stalled',
@@ -220,7 +233,7 @@ export function installSessionWatchdog(
       track.candidate = undefined;
       return;
     }
-    if (!(await inScope(session, prefs))) return;
+    if (!(await inScope(session, prefs)) || track.candidate !== candidate) return;
     if (track.attempts >= prefs.maxAttempts) {
       if (!track.gaveUp) {
         track.gaveUp = true;
