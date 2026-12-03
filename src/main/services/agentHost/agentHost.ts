@@ -564,7 +564,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     fork: deps.fork,
     onEvent: (event) => handleEvent(event),
     onStarted: () => respawnSessions(),
-    onCrash: ({ code, willRestart }) => handleCrash(code, willRestart),
+    onCrash: ({ code, reason, willRestart }) =>
+      handleCrash(reason ? `${code}, ${reason}` : String(code), willRestart),
     log,
     ...deps.workerOptions,
   });
@@ -1634,7 +1635,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     tellObservers((observer) => observer.approval?.(pushed));
   }
 
-  function handleCrash(code: number, willRestart: boolean): void {
+  function handleCrash(code: string, willRestart: boolean): void {
     failDescribes(translate('agent.describeCrashed', { code }));
     failCompletions(`the agent worker exited unexpectedly (code ${code})`);
     // 持有句柄的进程已经没了，不会再有回执
