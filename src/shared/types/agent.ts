@@ -3,6 +3,7 @@ import {
   type FynvraSessionEvent,
   type FynvraSessionEventBody,
   isApprovalMode,
+  isThinkingLevel,
   normalizeThinkingLevel,
   parseRole,
   type Role,
@@ -350,13 +351,14 @@ export type AgentCommand =
   /** 查模型的思考档位（进程级，不带 identity）；worker 回同一 requestId 的 models-described */
   | { type: 'describe-models'; requestId: string; models: ModelQuery[] }
   /**
-   * 独立的文本补全（进程级，不带 identity）：无工具、不传 reasoning、不重试，按 timeoutMs 中止；
+   * 独立的文本补全（进程级，不带 identity）：无工具、不重试，按 timeoutMs 中止；档位明确指定才传给模型。
    * worker 回同一 requestId 的 text-completed。key 只在这一跳随 model 下发
    */
   | {
       type: 'complete-text';
       requestId: string;
       model: ResolvedModelSpec;
+      thinking?: ThinkingLevel;
       systemPrompt: string;
       prompt: string;
       maxTokens: number;
@@ -797,14 +799,24 @@ function isIntegerIn(value: unknown, min: number, max: number): value is number 
 function parseCompleteText(
   record: Record<string, unknown>
 ): Extract<AgentCommand, { type: 'complete-text' }> | null {
-  const { requestId, systemPrompt, prompt, maxTokens, timeoutMs } = record;
+  const { requestId, systemPrompt, prompt, maxTokens, timeoutMs, thinking } = record;
   const model = parseModelSpec(record.model);
   if (!isNonEmptyString(requestId) || !model) return null;
+  if (thinking !== undefined && !isThinkingLevel(thinking)) return null;
   if (!isString(systemPrompt) || systemPrompt.length > COMPLETE_TEXT_SYSTEM_PROMPT_MAX) return null;
   if (!isString(prompt) || prompt.length > COMPLETE_TEXT_PROMPT_MAX) return null;
   if (!isIntegerIn(maxTokens, 1, COMPLETE_TEXT_MAX_TOKENS)) return null;
   if (!isIntegerIn(timeoutMs, 1, COMPLETE_TEXT_TIMEOUT_MAX_MS)) return null;
-  return { type: 'complete-text', requestId, model, systemPrompt, prompt, maxTokens, timeoutMs };
+  return {
+    type: 'complete-text',
+    requestId,
+    model,
+    ...(thinking !== undefined ? { thinking } : {}),
+    systemPrompt,
+    prompt,
+    maxTokens,
+    timeoutMs,
+  };
 }
 
 function parseTextCompletedResult(raw: unknown): TextCompletedResult | null {

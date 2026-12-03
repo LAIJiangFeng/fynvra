@@ -44,7 +44,8 @@ function parseRepairs(text: string): Repair[] | undefined {
   }
 }
 
-export type MemoryModel = NonNullable<CompleteTextInput['model']>;
+export type MemoryModel = NonNullable<CompleteTextInput['model']> &
+  Pick<CompleteTextInput, 'thinking'>;
 export type MemoryCompletion = (
   input: CompleteTextInput
 ) => Promise<{ ok: true; text: string } | { ok: false }>;
@@ -97,8 +98,9 @@ export async function compactProject(
   if (store.redact(prompt) !== prompt) return;
   const fingerprint = createHash('sha256').update(prompt).digest('hex');
   if (prior?.fingerprint === fingerprint) return;
-  const model = getModel();
-  if (!model) return;
+  const selected = getModel();
+  if (!selected) return;
+  const { thinking, ...model } = selected;
   store.transaction(() => {
     const write = db.prepare('INSERT OR REPLACE INTO memory_maintenance VALUES (?, ?, ?)');
     write.run(projectKey, fingerprint, at);
@@ -107,6 +109,7 @@ export async function compactProject(
   // 不传 sessionId，模型解析失败也没有回退来源。
   const result = await complete({
     model,
+    ...(thinking !== undefined ? { thinking } : {}),
     prompt,
     systemPrompt: SYSTEM_PROMPT,
     maxTokens: 700,

@@ -746,7 +746,7 @@ interface MemoryHost {
 
 - `SpawnSessionSpec.memory?: { index: string; write: boolean }`：`index` ≤ 16000 字符（`MEMORY_INDEX_MAX_CHARS`）。Main 只给需要注入的会话带；缺省 = 不注入、不注册工具。worker 进程用 `hostProxy` 造 `MemoryHost` 传给 `createRoleSession`。
 - `HostKind` 增加 `'memory'`。
-- 进程级命令 `complete-text { requestId, model, systemPrompt, prompt, maxTokens, timeoutMs }`：`model` 与 spawn spec 的 `ResolvedModelSpec` 同形（Main 用 `ModelResolver` 解析好，key 只走 Main → worker 一跳）；`systemPrompt` ≤ 20000、`prompt` ≤ 200000 字符；`maxTokens` 整数 1–8192；`timeoutMs` 整数 1–300000。写法同 `describe-models`：与任何会话无关，用 pi `completeSimple` 独立请求，无工具、不传 reasoning、`maxRetries: 0`。
+- 进程级命令 `complete-text { requestId, model, thinking?, systemPrompt, prompt, maxTokens, timeoutMs }`：`model` 与 spawn spec 的 `ResolvedModelSpec` 同形（Main 用 `ModelResolver` 解析好，key 只走 Main → worker 一跳）；`systemPrompt` ≤ 20000、`prompt` ≤ 200000 字符；`maxTokens` 整数 1–8192；`timeoutMs` 整数 1–300000。写法同 `describe-models`：与任何会话无关，用 pi `completeSimple` 独立请求，无工具、`maxRetries: 0`。缺省 `thinking` 或支持关闭时的 `off` 不传 `reasoning`；其他指定档位仅在所选模型支持时按原档位请求，不支持就失败，不降档。
 - 事件 `text-completed { requestId, result: { ok: true; text: string } | { ok: false; error: string } }`。Main 侧超时、worker 崩溃或退出时把在途请求结算为 `ok: false`；错误文本不带密钥。
 
 #### 注入
@@ -765,7 +765,7 @@ interface MemoryHost {
 
 #### 定期归并
 
-- Main 复用每 6 小时维护定时器。某项目最近 6 小时内有桌面普通用户直发成功的会话，才可能尝试。主进程不基于 UI 焦点猜测，选择项目（含共享工作区）上次直发成功的会话，执行前从会话注册表读取最新 `providerId/modelId`；只用该模型，排除工作节点、归档与档位。无活动来源、缺少模型或模型不可用则跳过，不回退。
+- Main 复用每 6 小时维护定时器。某项目最近 6 小时内有桌面普通用户直发成功的会话，才可能尝试。主进程不基于 UI 焦点猜测，选择项目（含共享工作区）上次直发成功的会话，执行前从会话注册表读取最新 `providerId/modelId/thinking`；只用该模型及已选档位，排除工作节点、归档与档位会话。无活动来源、缺少模型、模型不可用或不支持选定档位则跳过，不回退。
 - 整机最多每 24 小时一次请求，项目最多每 7 天一次。并发单飞，请求前持久写入批次指纹与尝试时间，重启或失败不会反复发送同一批未变更内容。
 - 模型请求只发送同类别、同主题、确有重复可能的自动记忆（最多 24 条；仅 id、类别、已脱敏正文；输出 700 token，超时 60 秒）。不发送用户原话、历史、工作记录或出处元数据。
 - 模型只返回保留和移除的 id，不生成正文。Main 校验同主题、类别、保留条目包含每个移除条目的全部原句，出处与路径可无损保留，且数据库快照未变化。所有合并在一个事务中提交；无合格计划、超时、错误和并发用户编辑均保留原事实，不处理手工或固定条目。

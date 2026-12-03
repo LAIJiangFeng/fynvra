@@ -121,8 +121,8 @@ export function getMemoryService(): MemoryService {
     sessionModel: (sessionId, workspaceId) => {
       const session = ordinarySession(sessionId);
       if (session?.workspaceId !== workspaceId || !session.model) return;
-      const { providerId, modelId } = session.model;
-      return { providerId, modelId };
+      const { providerId, modelId, thinking } = session.model;
+      return { providerId, modelId, ...(thinking !== undefined ? { thinking } : {}) };
     },
     completeText: (input) => getAgentHost().completeText(input),
     knownSecrets: collectAppSecrets,

@@ -708,8 +708,7 @@ export class SessionSupervisor {
 
   /** 进程级文本补全：总是回一条 text-completed；到 timeoutMs 中止，错误文本去掉 key */
   async #complete(command: Extract<AgentCommand, { type: 'complete-text' }>): Promise<void> {
-    const { requestId, timeoutMs, model, systemPrompt, prompt, maxTokens } = command;
-    const input: CompleteTextInput = { model, systemPrompt, prompt, maxTokens };
+    const { type: _type, requestId, timeoutMs, ...input } = command;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let result: TextCompletedResult;
@@ -724,7 +723,7 @@ export class SessionSupervisor {
         ok: false,
         error: controller.signal.aborted
           ? `text completion timed out after ${timeoutMs} ms`
-          : withoutSecret(errorMessage(error), model.apiKey),
+          : withoutSecret(errorMessage(error), input.model.apiKey),
       };
     } finally {
       clearTimeout(timer);

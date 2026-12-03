@@ -360,9 +360,9 @@ describe('周期归并', () => {
     service.noteUserActivity(main.sessionId, main.workspaceId);
     await service.sweep();
     expect(complete).not.toHaveBeenCalled();
-    model = { providerId: 'provider', modelId: 'A' };
+    model = { providerId: 'provider', modelId: 'A', thinking: 'medium' };
     service.noteUserActivity(main.sessionId, main.workspaceId);
-    model = { providerId: 'selected', modelId: 'B' };
+    model = { providerId: 'selected', modelId: 'B', thinking: 'xhigh' };
     complete.mockResolvedValue({
       ok: true,
       text: JSON.stringify([{ keep: shorter.id, remove: [duplicate.id] }]),
@@ -370,7 +370,12 @@ describe('周期归并', () => {
     await Promise.all([service.sweep(), service.sweep(), service.sweep()]);
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete).toHaveBeenCalledWith(
-      expect.objectContaining({ model, maxTokens: 700, timeoutMs: 60_000 })
+      expect.objectContaining({
+        model: { providerId: 'selected', modelId: 'B' },
+        thinking: 'xhigh',
+        maxTokens: 700,
+        timeoutMs: 60_000,
+      })
     );
     expect(complete.mock.calls[0][0]).not.toHaveProperty('sessionId');
     expect(complete.mock.calls[0][0].prompt).not.toMatch(/索引|手工记录|message:s|config\/cache/);

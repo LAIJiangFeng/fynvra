@@ -886,6 +886,10 @@ describe('项目记忆与 complete-text 协议', () => {
   it('complete-text：合法输入原样收窄，多余字段丢弃', () => {
     expect(parseAgentCommand(completeText)).toEqual(completeText);
     expect(parseAgentCommand({ ...completeText, identity, extra: true })).toEqual(completeText);
+    for (const thinking of ['xhigh', 'off'] as const) {
+      const request = { ...completeText, thinking };
+      expect(parseAgentCommand(request)).toEqual(request);
+    }
     const edge = {
       ...completeText,
       systemPrompt: 's'.repeat(20_000),
@@ -900,6 +904,7 @@ describe('项目记忆与 complete-text 协议', () => {
   it.each([
     ['没有 requestId', { requestId: '' }],
     ['model 不合法', { model: { api: 'x' } }],
+    ['thinking 不合法', { thinking: 'turbo' }],
     ['systemPrompt 超长', { systemPrompt: 's'.repeat(20_001) }],
     ['prompt 超长', { prompt: 'p'.repeat(200_001) }],
     ['prompt 不是字符串', { prompt: 1 }],
