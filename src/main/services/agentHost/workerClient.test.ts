@@ -143,7 +143,7 @@ describe('createWorkerClient', () => {
   });
 
   it('forgets crashes that are older than the window', () => {
-    const { client, current, onCrash } = setup();
+    const { client, current, onCrash } = setup({ readyTimeoutMs: 120_000 });
     client.start();
     current().exit(1);
     vi.advanceTimersByTime(61_000);
@@ -157,11 +157,15 @@ describe('createWorkerClient', () => {
     const { client, current, onCrash, log } = setup();
     client.start();
     const first = current();
+    client.send(prompt('queued before the timeout'));
     vi.advanceTimersByTime(5_000);
     expect(first.kills).toBe(1);
     expect(log).toHaveBeenCalledWith('error', expect.stringContaining('did not become ready'));
-    first.exit(1);
-    expect(onCrash).toHaveBeenCalledWith({ code: 1, willRestart: true });
+    first.emit({ type: 'ready' });
+    expect(client.send(prompt('too late'))).toBe(false);
+    expect(first.sent).toEqual([]);
+    first.exit(0);
+    expect(onCrash).toHaveBeenCalledWith({ code: 0, reason: 'ready-timeout', willRestart: true });
   });
 
   it('ignores events and exits of a process it already replaced', () => {
@@ -208,6 +212,22 @@ describe('createWorkerClient', () => {
     expect(current().sent).toEqual([]);
     current().exit(1);
     await starting;
+  });
+
+  it('retires the startup timer when shutdown times out before ready', async () => {
+    const { client, current, onCrash, log } = setup();
+    client.start();
+    const first = current();
+    const done = client.shutdown(100);
+    vi.advanceTimersByTime(100);
+    await done;
+    client.start();
+    current().emit({ type: 'ready' });
+    vi.advanceTimersByTime(5_000);
+    first.exit(1);
+    expect(log).not.toHaveBeenCalledWith('error', expect.stringContaining('did not become ready'));
+    expect(onCrash).not.toHaveBeenCalled();
+    expect(client.send(prompt('new worker'))).toBe(true);
   });
 
   it('reports a failing post as not sent', () => {
