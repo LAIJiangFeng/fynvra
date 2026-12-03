@@ -153,6 +153,39 @@ async function setup(options: { seed?: boolean; beforeOpen?: () => Promise<void>
   };
 }
 
+it('一次停止中止指定会话的请求，不等远端回包、不重试，下一轮仍可用', async () => {
+  const env = await setup({ seed: false });
+  const late = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  env.faux.setResponses([
+    (_context, options) => {
+      started.resolve(options?.signal);
+      return late.promise;
+    },
+    fauxAssistantMessage('新轮回复'),
+  ]);
+  await env.host.prompt(env.id, '旧轮');
+  const signal = await started.promise;
+  try {
+    await env.host.abort(env.id);
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    await env.recovered();
+    expect(env.commands.filter((command) => command.type === 'abort')).toEqual([
+      { type: 'abort', identity: { sessionId: env.id, generation: 1 } },
+    ]);
+    expect(env.events.filter(({ event }) => event.type === 'agent_settled')).toMatchObject([
+      { event: { aborted: true } },
+    ]);
+    await env.host.prompt(env.id, '下一轮');
+    await env.recovered();
+  } finally {
+    late.resolve(fauxAssistantMessage('不应显示的旧轮回复'));
+  }
+  expect(env.faux.state.callCount).toBe(2);
+  expect(await env.users()).toEqual(['旧轮', '下一轮']);
+  expect(JSON.stringify(env.events)).not.toContain('不应显示的旧轮回复');
+});
+
 it('discovers a persistent checkpoint after a complete Main restart and recovers by id without any live snapshot', async () => {
   const env = await setup();
   await env.restartMain();

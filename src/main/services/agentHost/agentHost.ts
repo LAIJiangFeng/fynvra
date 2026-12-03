@@ -1868,13 +1868,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     invalidateSuggestion(sessionId, pending);
     const epoch = pending.roundEpoch;
     const cleanupEpoch = pending.cleanupEpoch;
-    const stillWanted = () => pending.cleanupEpoch === cleanupEpoch;
+    const stillWanted = () => pending.cleanupEpoch === cleanupEpoch && pending.roundEpoch === epoch;
     pending.activity += 1;
     tellObservers((observer) => observer.activity?.(sessionId, 'prompt'));
     pending.prompting += 1;
     try {
       const spawned = await ensureSpawned(stored, stillWanted);
-      if (!stillWanted()) return fail('The session was cleaned up before message delivery.');
+      if (!stillWanted()) return fail('The session was interrupted before message delivery.');
       if (signal?.aborted) return fail('feedback delivery was aborted');
       if (!spawned.ok) return spawned;
       const state = liveOf(sessionId);
@@ -2535,7 +2535,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       }
       wakeRounds();
       tellObservers((observer) => observer.activity?.(sessionId, 'abort'));
-      if (!state.spawned) return { ok: true };
+      if (!state.spawned) {
+        // 尚未投递的旧轮已被 roundEpoch 作废，没有 SDK 会再发结算。
+        if (state.prompting) deliver(sessionId, state, { type: 'agent_settled', aborted: true });
+        return { ok: true };
+      }
       return send({ type: 'abort', identity: identityOf(sessionId, state) })
         ? { ok: true }
         : fail(translate('agent.workerUnavailable'));

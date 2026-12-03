@@ -7,6 +7,7 @@ import type {
 } from '@earendil-works/pi-ai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
+import { errorMessage } from '@shared/guards';
 import { parseMaxOutputLimit } from '@shared/maxOutputLimit';
 
 type StreamFn = AgentSession['agent']['streamFunction'];
@@ -27,19 +28,57 @@ export function installMaxTokensRetry(
   const caps = new Map<string, number>();
   const keyOf = (model: Model<Api>) => `${model.provider}\n${model.id}`;
 
-  agent.streamFunction = async (model, context, options) => {
+  agent.streamFunction = (model, context, options) => {
     const cap = caps.get(keyOf(model));
     const request = cap === undefined ? model : withCap(model, cap);
     const requestOptions = cap === undefined ? options : optionsWithCap(options, cap);
-    const first = await inner(request, context, requestOptions);
     const out = createAssistantMessageEventStream();
+    const signal = options?.signal;
+    let source: AssistantMessageEventStream | undefined;
+    let partial: AssistantMessage | undefined;
+    let cancelled: AssistantMessage | undefined;
 
-    async function forward(): Promise<void> {
+    function failure(reason: 'aborted' | 'error', message: string): AssistantMessage {
+      return {
+        role: 'assistant',
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        timestamp: Date.now(),
+        content: [],
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        ...(partial && structuredClone(partial)),
+        stopReason: reason,
+        errorMessage: message,
+      };
+    }
+    const abort = () => {
+      cancelled = failure('aborted', 'Aborted');
+      // 原始请求也收到相同的 signal；即使服务不回包，也唤醒本地读取者并拒收其后所有事件。
+      source?.end(cancelled);
+      out.push({ type: 'error', reason: 'aborted', error: cancelled });
+    };
+
+    async function forward(stream: AssistantMessageEventStream, canRetry: boolean): Promise<void> {
+      if (cancelled) {
+        stream.end(cancelled);
+        return;
+      }
+      source = stream;
       // 还没有内容时先扣住 start，看第一条实质事件是不是 max_tokens 超范围
       const held: AssistantMessageEvent[] = [];
-      let buffering = true;
+      let buffering = canRetry;
       let terminal = false;
-      for await (const event of first) {
+      for await (const event of stream) {
+        if (signal?.aborted) return;
+        if ('partial' in event) partial = event.partial;
         if (buffering) {
           if (event.type === 'start') {
             held.push(event);
@@ -52,7 +91,7 @@ export function installMaxTokensRetry(
           if (limit !== undefined) {
             const retried = await retry(limit);
             if (retried) {
-              await pipe(retried, out);
+              await forward(retried, false);
               return;
             }
           }
@@ -62,8 +101,9 @@ export function installMaxTokensRetry(
         out.push(event);
         terminal = event.type === 'done' || event.type === 'error';
       }
+      if (signal?.aborted) return;
       if (buffering) for (const pending of held) out.push(pending);
-      if (!terminal) out.end(await first.result());
+      if (!terminal) out.end(await stream.result());
     }
 
     async function retry(limit: number): Promise<AssistantMessageEventStream | undefined> {
@@ -81,7 +121,16 @@ export function installMaxTokensRetry(
       }
     }
 
-    void forward().catch(() => out.end());
+    if (signal?.aborted) abort();
+    else {
+      signal?.addEventListener('abort', abort, { once: true });
+      const run = async () => forward(await inner(request, context, requestOptions), true);
+      void run()
+        .catch((error) =>
+          out.push({ type: 'error', reason: 'error', error: failure('error', errorMessage(error)) })
+        )
+        .finally(() => signal?.removeEventListener('abort', abort));
+    }
     return out;
   };
 }
@@ -106,16 +155,4 @@ function optionsWithCap(options: StreamOptions, cap: number): StreamOptions {
   return options?.maxTokens !== undefined && options.maxTokens > cap
     ? { ...options, maxTokens: cap }
     : options;
-}
-
-async function pipe(
-  source: AssistantMessageEventStream,
-  out: AssistantMessageEventStream
-): Promise<void> {
-  let terminal = false;
-  for await (const event of source) {
-    out.push(event);
-    terminal = event.type === 'done' || event.type === 'error';
-  }
-  if (!terminal) out.end(await source.result());
 }

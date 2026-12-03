@@ -1221,6 +1221,24 @@ describe('automatic coordinator continuation delivery', () => {
     }
   );
 
+  it('一次停止使加载资源时的用户投递失效，不启动旧轮', async () => {
+    const resources = Promise.withResolvers<{
+      skills: string[];
+      mcpServers: [];
+      warnings: string[];
+    }>();
+    const env = setup({ resolveResources: () => resources.promise });
+    const session = await createSession(env);
+    const first = env.host.prompt(session.id, '旧轮');
+    expect(await env.host.abort(session.id)).toEqual({ ok: true });
+    resources.resolve({ skills: [], mcpServers: [], warnings: [] });
+    expect(await first).toMatchObject({ ok: false });
+    expect(env.sent('spawn-session')).toHaveLength(0);
+    expect(env.sent('prompt')).toHaveLength(0);
+    expect(await env.host.prompt(session.id, '新轮')).toEqual({ ok: true });
+    expect(env.sent('prompt')).toHaveLength(1);
+  });
+
   it('invalidates a pending automatic spawn immediately on abort, even before a worker exists', async () => {
     const env = setup();
     const session = await createSession(env, 'orchestrator');

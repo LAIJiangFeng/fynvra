@@ -275,6 +275,27 @@ describe('SessionSupervisor compaction recovery', () => {
 });
 
 describe('SessionSupervisor spawn and prompt', () => {
+  it('一次停止使打开期间等待的 prompt 和 steer 失效，下一轮仍可用', async () => {
+    const opening = Promise.withResolvers<SupervisedSession>();
+    const session = new FakeSession();
+    const env = setup(() => opening.promise);
+    env.supervisor.handle({ type: 'spawn-session', identity: id1, spec: spec() });
+    env.supervisor.handle({ type: 'prompt', identity: id1, text: '旧轮' });
+    env.supervisor.handle({ type: 'steer', identity: id1, text: '旧轮跟随' });
+    env.supervisor.handle({ type: 'abort', identity: id1 });
+    opening.resolve(session);
+    await settle();
+    expect(session.prompts).toEqual([]);
+    expect(session.steers).toEqual([]);
+    expect(env.of('session-event').map(({ event }) => event)).toContainEqual(
+      expect.objectContaining({ type: 'agent_settled', aborted: true })
+    );
+    env.supervisor.handle({ type: 'prompt', identity: id1, text: '新轮' });
+    await settle();
+    expect(session.prompts).toEqual(['新轮']);
+    await env.supervisor.shutdown();
+  });
+
   it('queues a prompt behind a slow spawn and reports running', async () => {
     let finishOpen: (session: FakeSession) => void = () => {};
     const session = new FakeSession();
