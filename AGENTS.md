@@ -19,7 +19,7 @@
 
 ## 提交规范
 一个可独立描述的改动一个提交。提交信息格式：`<type>(<scope>): <summary>`，正文说明动机，末尾一行
-`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。不 push、不建 PR。
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。
 
 ## 关键边界
 - IPC 三件事同步（通道常量 / Main handler / preload typed 出口）；入参 `unknown` 收窄；Renderer 只传 id。
