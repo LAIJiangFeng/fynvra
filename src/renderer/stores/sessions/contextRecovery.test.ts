@@ -379,7 +379,7 @@ describe('context recovery and renderer queue ownership', () => {
   });
 
   it.each(['stop', 'compaction'] as const)(
-    'a successful model retry sends the next queued message after %s once context is ready',
+    '重试结束后按 %s 决定是否继续本地队列',
     async (reason) => {
       const { store, id, emit, prompt, queue } = await setup();
       await store.getState().send('original');
@@ -404,6 +404,11 @@ describe('context recovery and renderer queue ownership', () => {
       });
       emit({ type: 'message_end', role: 'assistant', text: 'recovered', stopReason: 'stop' });
       emit({ type: 'agent_settled', aborted: false });
+      if (reason === 'stop') {
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(queue()).toEqual(['queued']);
+        return;
+      }
       expect(prompt).toHaveBeenCalledTimes(2);
       expect(prompt).toHaveBeenLastCalledWith({ sessionId: id, text: 'queued' });
       expect(queue()).toEqual([]);
@@ -519,7 +524,7 @@ describe('context recovery and renderer queue ownership', () => {
     expect(store.getState().recoveringCompaction[id]).toBeUndefined();
   });
 
-  it('waits for Stop to finish before sending the next queued message', async () => {
+  it('结算早于停止回执也只在手动继续时发出下一条', async () => {
     const { store, api, id, emit, prompt, queue } = await setup();
     await store.getState().send('original');
     await store.getState().send('queued');
@@ -531,6 +536,9 @@ describe('context recovery and renderer queue ownership', () => {
     expect(queue()).toEqual(['queued']);
     ack.resolve({ ok: true });
     await stopping;
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(queue()).toEqual(['queued']);
+    await store.getState().steer(id);
     expect(prompt).toHaveBeenCalledTimes(2);
     expect(prompt).toHaveBeenLastCalledWith({ sessionId: id, text: 'queued' });
   });

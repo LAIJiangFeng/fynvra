@@ -14,13 +14,13 @@ import {
 import { errorMessage } from '@shared/guards';
 import type { OrchestrationSnapshotView } from '@shared/types/orchestration';
 import { collectAppSecrets, type LocalInfoContext } from '../secrets';
+import { readBoundedText } from '../sessions/boundedText';
 import type { CheckCommandPolicy } from './checkCommand';
 import type { RunChecksFn } from './host';
 import type { WorkerSessionLauncher } from './launcher';
 import { nodeExec } from './nodeExec';
 import type { PullRequestGateDeps } from './pullRequest';
 import {
-  type AcceptedTask,
   type CoordinatorWork,
   createOrchestrationService,
   type OrchestrationService,
@@ -67,8 +67,11 @@ export interface OrchestrationRegistry {
   setRestrictedCoordinatorLookup(lookup: (coordinatorSessionId: string) => boolean): void;
   /** 工作区的服务，首次访问时创建并开始加载快照；工作区不存在时 `undefined`。 */
   serviceFor(workspaceId: string): OrchestrationService | undefined;
-  /** Read current/persisted state without opening a service or repairing files. */
-  readSnapshot(workspaceId: string): Promise<OrchestrationSnapshotView | undefined>;
+  /** 只读现状，不开服务、不修复；工作历史指定上限时只读已落盘的完整快照。 */
+  readSnapshot(
+    workspaceId: string,
+    persistedMaxBytes?: number
+  ): Promise<OrchestrationSnapshotView | undefined>;
   /** 打开全部工作区并等快照加载完：{@link OrchestrationRegistry.workerHostFor} 只认已加载的状态。 */
   openAll(): Promise<void>;
   /** 给 `agentHost.setOrchestrationHostFactory`。 */
@@ -99,11 +102,6 @@ export interface OrchestrationRegistry {
    * 监听器抛异常只记日志。返回取消订阅。
    */
   onMessage(listener: (workspaceId: string, message: Message) => void): () => void;
-  /**
-   * 订阅各工作区任务被验收（原地、merge 含无改动、PR；放弃不算），记忆提炼用。
-   * 在验收之后的下一个 tick 调用；监听器抛异常只记日志。返回取消订阅。
-   */
-  onTaskAccepted(listener: (task: AcceptedTask) => void): () => void;
 }
 
 export const UNWIRED_LAUNCHER_ERROR =
@@ -174,17 +172,6 @@ export function createOrchestrationRegistry(
   const messageListeners = new Set<(workspaceId: string, message: Message) => void>();
   const log = options.log ?? ((message: string) => console.warn(`[orchestration] ${message}`));
 
-  const acceptedListeners = new Set<(task: AcceptedTask) => void>();
-  const announceAccepted = (task: AcceptedTask): void => {
-    for (const listener of acceptedListeners) {
-      try {
-        listener(task);
-      } catch (error) {
-        log(`task accepted listener failed: ${errorMessage(error)}`);
-      }
-    }
-  };
-
   const announce = (workspaceId: string, message: Message): void => {
     for (const listener of messageListeners) {
       try {
@@ -224,7 +211,6 @@ export function createOrchestrationRegistry(
         checkActiveWork(workspaceId);
       },
       onMessagePosted: (message) => announce(workspace.id, message),
-      onTaskAccepted: announceAccepted,
       checkPolicy: options.checkPolicy,
       ...(options.workflows ? { workflows: options.workflows } : {}),
       canLaunch: () => launcher !== unwiredLauncher,
@@ -297,16 +283,18 @@ export function createOrchestrationRegistry(
       isRestrictedCoordinator = lookup;
     },
     serviceFor,
-    async readSnapshot(workspaceId) {
+    async readSnapshot(workspaceId, persistedMaxBytes) {
       const existing = services.get(workspaceId);
-      if (existing) return existing.snapshot({ reconcile: false });
+      if (existing && persistedMaxBytes === undefined)
+        return existing.snapshot({ reconcile: false });
       if (!options.listWorkspaces().some((workspace) => workspace.id === workspaceId))
         return undefined;
       try {
-        const text = await fs.readFile(
-          join(options.userDataPath, 'orchestration', `${workspaceId}.json`),
-          'utf8'
-        );
+        const path = join('orchestration', `${workspaceId}.json`);
+        const text =
+          persistedMaxBytes === undefined
+            ? await fs.readFile(join(options.userDataPath, path), 'utf8')
+            : await readBoundedText(options.userDataPath, path, persistedMaxBytes);
         const parsed = parseOrchestrationSnapshot(JSON.parse(text));
         if (!parsed.ok) return undefined;
         const { version: _version, ...snapshot } = parsed.snapshot;
@@ -369,12 +357,6 @@ export function createOrchestrationRegistry(
       messageListeners.add(listener);
       return () => {
         messageListeners.delete(listener);
-      };
-    },
-    onTaskAccepted(listener) {
-      acceptedListeners.add(listener);
-      return () => {
-        acceptedListeners.delete(listener);
       };
     },
   };

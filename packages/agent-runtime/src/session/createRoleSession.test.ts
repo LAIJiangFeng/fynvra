@@ -234,6 +234,35 @@ describe('createRoleSession tool policies', () => {
 });
 
 describe('createRoleSession end to end with a scripted model', () => {
+  it('重新打开压缩后仍有大量条目的会话，保留原始历史与当前上下文', async () => {
+    const file = path.join(tmp, 'long-compacted.jsonl');
+    const history = SessionManager.inMemory(workdir);
+    const question = (content: string) => ({ role: 'user' as const, content, timestamp: 0 });
+    history.appendMessage(question('archived'));
+    const keep = history.appendMessage(question('kept'));
+    history.appendCompaction('summary', keep, 200);
+    // 扩展条目不占模型窗口，压缩后的活动分支仍可长过引擎的函数实参数量上限。
+    for (let i = 0; i < 150_000; i++) history.appendCustomEntry('progress', i);
+    history.appendMessage(question('latest'));
+    const original =
+      [history.getHeader(), ...history.getEntries()]
+        .map((entry) => JSON.stringify(entry))
+        .join('\n') + '\n';
+    await writeFile(file, original);
+
+    const manager = SessionManager.open(file, tmp, workdir);
+    const { session } = await open({ role: role({}), sessionManager: manager });
+    expect(session.sessionId).toBe(history.getSessionId());
+    expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual([
+      'kept',
+      'latest',
+    ]);
+    expect(session.messages).toContainEqual(
+      expect.objectContaining({ role: 'compactionSummary', summary: 'summary' })
+    );
+    expect((await readFile(file, 'utf8')).startsWith(original)).toBe(true);
+  });
+
   it('runs report_done through the worker host and stops after it', async () => {
     const host = workerHost();
     const { session } = await open({
@@ -1214,7 +1243,7 @@ describe('createRoleSession project memory', () => {
 
   function memoryHost() {
     const ok = async () => ({ ok: true as const, result: { done: true } });
-    return { write: vi.fn(ok), search: vi.fn(ok), feedback: vi.fn(ok) };
+    return { write: vi.fn(ok), search: vi.fn(ok), feedback: vi.fn(ok), history: vi.fn(ok) };
   }
 
   const memoryTools = (names: string[]) =>
@@ -1237,11 +1266,11 @@ describe('createRoleSession project memory', () => {
     });
     const none = await open({ role: role({ tools: 'all' }) });
     expect(memoryTools(orchestrator.session.getActiveToolNames()).sort()).toEqual(
-      [...MEMORY_READ, 'project_memory_write'].sort()
+      [...MEMORY_READ, 'project_memory_write', 'project_memory_history'].sort()
     );
     expect(memoryTools(readonly.session.getActiveToolNames()).sort()).toEqual(MEMORY_READ.sort());
     expect(memoryTools(all.session.getActiveToolNames()).sort()).toEqual(
-      [...MEMORY_READ, 'project_memory_write'].sort()
+      [...MEMORY_READ, 'project_memory_write', 'project_memory_history'].sort()
     );
     expect(memoryTools(none.session.getActiveToolNames())).toEqual([]);
   });

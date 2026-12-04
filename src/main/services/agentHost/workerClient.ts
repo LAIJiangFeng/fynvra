@@ -6,15 +6,23 @@ import {
   parseAgentWorkerEvent,
 } from '@shared/types/agent';
 
+export type WorkerExitListener = (code: number, reason?: 'V8 FatalError') => void;
+
 /** utilityProcess 的最小面：生产由 electronWorker.ts 适配，测试注入假进程 */
 export interface WorkerProcess {
   postMessage(message: unknown): void;
   onMessage(listener: (message: unknown) => void): void;
-  onExit(listener: (code: number) => void): void;
+  onExit(listener: WorkerExitListener): void;
   kill(): void;
 }
 
-export type WorkerClientState = 'stopped' | 'starting' | 'ready' | 'restarting' | 'stopping';
+export type WorkerClientState =
+  | 'stopped'
+  | 'starting'
+  | 'ready'
+  | 'timed-out'
+  | 'restarting'
+  | 'stopping';
 
 export interface WorkerClientOptions {
   fork(): WorkerProcess;
@@ -23,7 +31,11 @@ export interface WorkerClientOptions {
   /** 每次 fork 之后、任何命令发出之前调用：调用方在这里为崩溃前的会话重新 spawn（新 generation） */
   onStarted?(info: { restart: boolean }): void;
   /** worker 意外退出（崩溃 / ready 超时）；willRestart 为 false 表示崩溃太频繁、不再自动重启 */
-  onCrash?(info: { code: number; willRestart: boolean }): void;
+  onCrash?(info: {
+    code: number;
+    reason?: 'V8 FatalError' | 'ready-timeout';
+    willRestart: boolean;
+  }): void;
   log?(level: LogLevel, message: string): void;
   /** fork 后等 ready 的上限（pi 冷启动加载较慢） */
   readyTimeoutMs?: number;
@@ -38,7 +50,7 @@ export interface WorkerClient {
   readonly state: WorkerClientState;
   /** 已停止（含放弃重启后）时 fork；会清空崩溃计数 */
   start(): void;
-  /** starting 时排队、ready 后按序发出；进程不在（stopped / restarting / stopping）时返回 false */
+  /** starting 时排队、ready 后按序发出；其他状态拒收命令 */
   send(command: AgentCommand): boolean;
   /** 发 shutdown 让 worker 关闭全部会话后退出；超时则 kill */
   shutdown(timeoutMs: number): Promise<void>;
@@ -88,12 +100,14 @@ export function createWorkerClient(options: WorkerClientOptions): WorkerClient {
     state = 'starting';
     queue = [];
     next.onMessage((message) => {
-      if (child === next) onMessage(next, message);
+      if (child === next && state !== 'timed-out') onMessage(next, message);
     });
-    next.onExit((code) => {
-      if (child === next) onExit(code);
+    next.onExit((code, reason) => {
+      if (child === next) onExit(code, reason);
     });
     readyTimer = setTimeout(() => {
+      state = 'timed-out';
+      queue = [];
       log('error', `the agent worker did not become ready within ${readyTimeoutMs / 1000} s`);
       next.kill();
     }, readyTimeoutMs);
@@ -122,7 +136,7 @@ export function createWorkerClient(options: WorkerClientOptions): WorkerClient {
     for (const command of pending) post(target, command);
   };
 
-  const onExit = (code: number) => {
+  const onExit: WorkerExitListener = (code, fatalError) => {
     clearTimeout(readyTimer);
     child = null;
     queue = [];
@@ -134,14 +148,16 @@ export function createWorkerClient(options: WorkerClientOptions): WorkerClient {
     const now = Date.now();
     crashes = [...crashes.filter((at) => now - at < restartWindowMs), now];
     const willRestart = crashes.length <= maxRestarts;
+    const reason = fatalError ?? (state === 'timed-out' ? 'ready-timeout' : undefined);
+    const exit = `code ${code}${reason ? `, ${reason}` : ''}`;
     state = willRestart ? 'restarting' : 'stopped';
     log(
       'error',
       willRestart
-        ? `the agent worker exited unexpectedly (code ${code}); restarting`
-        : `the agent worker crashed ${crashes.length} times within ${restartWindowMs / 1000} s; not restarting`
+        ? `the agent worker exited unexpectedly (${exit}); restarting`
+        : `the agent worker crashed ${crashes.length} times within ${restartWindowMs / 1000} s (${exit}); not restarting`
     );
-    options.onCrash?.({ code, willRestart });
+    options.onCrash?.({ code, ...(reason && { reason }), willRestart });
     if (!willRestart) return;
     restartTimer = setTimeout(
       () => {
@@ -175,6 +191,7 @@ export function createWorkerClient(options: WorkerClientOptions): WorkerClient {
     },
     shutdown(timeoutMs) {
       if (shuttingDown && state === 'stopping') return shuttingDown;
+      clearTimeout(readyTimer);
       clearTimeout(restartTimer);
       restartTimer = undefined;
       const target = child;

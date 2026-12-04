@@ -49,6 +49,7 @@ export {
   type ListWorkersOutput,
   type MemoryCategory,
   type MemoryFeedbackInput,
+  type MemoryHistoryInput,
   type MemoryHost,
   type MemorySearchInput,
   type MemoryWriteInput,
@@ -105,6 +106,7 @@ export {
   createMemoryWriteTool,
   MEMORY_CATEGORIES,
   MEMORY_FEEDBACK_TOOL_NAME,
+  MEMORY_HISTORY_TOOL_NAME,
   MEMORY_SEARCH_TOOL_NAME,
   MEMORY_WRITE_TOOL_NAME,
 } from './tools/memoryTools';

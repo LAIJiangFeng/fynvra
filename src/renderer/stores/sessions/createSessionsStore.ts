@@ -395,6 +395,8 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
   let localSeq = 0;
   /** prompt 调用还在途的会话：列表刷新不覆盖它们的乐观 running */
   const sending = new Set<string>();
+  const stops = new Map<string, { acked: boolean; ended: boolean; listAfter: number }>();
+  const pausedQueues = new Set<string>();
   /** ACKs can arrive after terminal events; keep request exclusion separate from progress UI. */
   const recoveryRequests = new Set<string>();
   /** 正在删除或已删除的会话：晚到的列表、history 与事件不能把它们放回来；失败时撤销。 */
@@ -469,7 +471,13 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
      */
     function maybeRequestSuggestion(sessionId: string, roundId: number): void {
       const state = get();
-      if (state.activeSessionId !== sessionId || recoveryBlocked(sessionId)) return;
+      if (
+        state.activeSessionId !== sessionId ||
+        recoveryBlocked(sessionId) ||
+        pausedQueues.has(sessionId) ||
+        stops.has(sessionId)
+      )
+        return;
       const runtime = state.runtimeBySession[sessionId];
       if (runtime?.settledSeq !== roundId || (runtime.activitySeq ?? runtime.lastSeq) !== roundId)
         return;
@@ -536,7 +544,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       set((state) => {
         let next = state;
         for (const envelope of received) {
-          const reduced = reduceSessionEvent(next, envelope, now());
+          const reduced = reduceSessionEvent(next, envelope, now(), stops.has(envelope.sessionId));
           // Stale events must not run side effects either (drain/suggestions).
           if (reduced !== next) {
             batch.push(envelope);
@@ -605,10 +613,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         handFailed.delete(sessionId);
         if (!queueOf(sessionId).some((item) => item.handed !== undefined)) continue;
         setQueue(sessionId, (queue) =>
-          event.aborted ? queue.map(asLocal) : queue.filter((item) => item.handed === undefined)
+          event.aborted || stops.has(sessionId)
+            ? queue.map(asLocal)
+            : queue.filter((item) => item.handed === undefined)
         );
       }
-      // Normal, failed and stopped turns alike continue with the next queued message.
+      for (const { sessionId, event } of batch) {
+        if (event.type === 'agent_settled' || event.type === 'command_end') endStop(sessionId);
+      }
       for (const sessionId of settled) drainQueue(sessionId);
       for (const sessionId of new Set(batch.map((envelope) => envelope.sessionId)))
         void pump(sessionId);
@@ -656,6 +668,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         isBusy(statusOf(state, sessionId)) &&
         !sending.has(sessionId) &&
         !state.stopping[sessionId] &&
+        !pausedQueues.has(sessionId) &&
         !takingBack.has(sessionId) &&
         !handFailed.has(sessionId) &&
         !recoveryHeld(sessionId) &&
@@ -823,20 +836,33 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       });
     }
 
-    /** 停止当前回合（Stop 与「立即发送」共用），返回是否停止成功；队列不清空，结算后照常发出队首 */
+    function endStop(sessionId: string): void {
+      const stop = stops.get(sessionId);
+      if (!stop) return;
+      stop.ended = true;
+      if (!stop.acked) return;
+      stops.delete(sessionId);
+      set((state) => ({ stopping: omitKey(state.stopping, sessionId) }));
+      drainQueue(sessionId);
+    }
+
     async function stopTurn(sessionId: string): Promise<boolean> {
+      const stop = { acked: false, ended: false, listAfter: Infinity };
+      stops.set(sessionId, stop);
       clearSuggestion(sessionId);
       set((state) => ({ stopping: { ...state.stopping, [sessionId]: true } }));
-      // Stop ends the turn, not the queue: the next queued message follows once it settles
       const result = await safely(() => api.abort(sessionId));
-      set((state) => ({ stopping: omitKey(state.stopping, sessionId) }));
-      if (!result.ok)
+      stop.acked = true;
+      if (!result.ok) {
         set({ notice: translate('sessions.errors.abortFailed', { error: result.error }) });
-      // Safety net: resync the status from Main in case this chat missed its settlement.
-      const session = result.ok ? findSession(get(), sessionId) : undefined;
-      if (session) void get().loadSessions(session.workspaceId);
-      // The settled event may have arrived while stopping held the drain back
-      drainQueue(sessionId);
+        endStop(sessionId);
+      } else if (stop.ended) endStop(sessionId);
+      else {
+        // 只认投递后新发起的权威列表，防止点击前在途的 idle 快照提前放行。
+        stop.listAfter = requestSeq;
+        const session = findSession(get(), sessionId);
+        if (session) void get().loadSessions(session.workspaceId);
+      }
       return result.ok;
     }
 
@@ -893,12 +919,10 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       }
     }
 
-    /**
-     * Send the oldest queued message once the session is idle or ended with an error. Stop in flight,
-     * approvals, a prompt in flight and compaction/recovery only delay it; nothing pauses the queue
-     */
+    /** 会话空闲后按序派送；显式停止的队列保留到下次明确发送。 */
     function drainQueue(sessionId: string): void {
       if (
+        pausedQueues.has(sessionId) ||
         get().stopping[sessionId] ||
         (get().pendingApprovals[sessionId]?.length ?? 0) > 0 ||
         sending.has(sessionId) ||
@@ -1151,6 +1175,16 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           });
         }
         for (const session of sessions) {
+          const stop = stops.get(session.id);
+          if (
+            stop &&
+            request > stop.listAfter &&
+            synchronized.has(session.id) &&
+            !isBusy(session.status)
+          ) {
+            setQueue(session.id, (queue) => queue.map(asLocal));
+            endStop(session.id);
+          }
           if (synchronized.has(session.id) && (get().queuedBySession[session.id]?.length ?? 0) > 0)
             drainQueue(session.id);
         }
@@ -1249,6 +1283,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         const images = get().draftImages[sessionId] ?? [];
         const files = get().draftFiles[sessionId] ?? [];
         if (!body.trim() && images.length === 0 && files.length === 0) return false;
+        pausedQueues.delete(sessionId);
         const clearDraft = (state: SessionsState) => ({
           drafts: omitKey(state.drafts, sessionId),
           draftImages: omitKey(state.draftImages, sessionId),
@@ -1318,6 +1353,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           }));
         }
         if (queueOf(sessionId).length === 0) return false;
+        pausedQueues.delete(sessionId);
         clearSuggestion(sessionId);
         // 空闲：照常发出队首
         if (!sending.has(sessionId) && !isBusy(statusOf(get(), sessionId))) {
@@ -1332,6 +1368,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         if (
           findSession(get(), sessionId)?.dispatchId !== undefined ||
           toolRunning(sessionId) ||
+          pausedQueues.has(sessionId) ||
           get().stopping[sessionId] ||
           recoveryHeld(sessionId)
         )
@@ -1473,9 +1510,10 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
 
       abort() {
         const sessionId = get().activeSessionId;
-        if (!sessionId || get().stopping[sessionId]) return Promise.resolve();
-        // 直接返回 stopTurn 的 promise，不多包一层 await，保持与原实现相同的结算时序
-        return stopTurn(sessionId) as Promise<unknown> as Promise<void>;
+        if (!sessionId) return Promise.resolve();
+        pausedQueues.add(sessionId);
+        if (get().stopping[sessionId]) return Promise.resolve();
+        return stopTurn(sessionId).then(() => {});
       },
 
       async respondApproval(requestId, decision) {
@@ -1867,7 +1905,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         const before = get();
         const session = findSession(before, sessionId);
         if (!session) return { ok: false, error: translate('sessions.errors.notFound') };
-        if (sending.has(sessionId) || isBusy(statusOf(before, sessionId))) {
+        if (sending.has(sessionId) || stops.has(sessionId) || isBusy(statusOf(before, sessionId))) {
           const error = translate('sessions.errors.removeWhileBusy');
           set({ notice: error });
           return { ok: false, error };
@@ -1903,6 +1941,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           force ? api.remove(sessionId, { force }) : api.remove(sessionId)
         );
         if (result.ok) {
+          pausedQueues.delete(sessionId);
           modelSwitches.delete(sessionId);
           approvalSwitches.delete(sessionId);
           planSwitches.delete(sessionId);

@@ -1,4 +1,19 @@
 import type { SessionProfile } from '@fynvra/core';
+import {
+  admissibleExcerpt,
+  admissibleFact,
+  candidateEvidence,
+  compatibleFacts,
+  criticalFact,
+  directiveBody,
+  factParts,
+  GLOBAL_KEY,
+  globalPreference,
+  groundedFact,
+  type MemoryWitness,
+  verifiedExcerpt,
+  verifyDirective,
+} from './evidence';
 import { jaccard, rankDocs } from './search';
 import {
   contentHash,
@@ -12,6 +27,7 @@ import {
   parseFeedbackInput,
   parseSearchInput,
   parseWriteInput,
+  type SearchInput,
   type WriteInput,
 } from './toolInput';
 
@@ -33,21 +49,18 @@ export type MemoryToolResult = { ok: true; result?: unknown } | { ok: false; err
 export type MemoryProjectHandle = { store: MemoryStore; projectKey: string };
 
 export interface MemoryToolContext {
+  history?(caller: MemoryCaller, input: unknown, signal?: AbortSignal): Promise<MemoryToolResult>;
   /** 总开关 */
   enabled(): boolean;
   /** 打开会话工作区对应的项目（写入前刷新已知密钥）；库不可用或工作区不存在时返回错误文本 */
   open(workspaceId: string): Promise<MemoryProjectHandle | { error: string }>;
   /** 本会话最近的用户消息（pi jsonl 投影） */
-  recentUserMessages(sessionId: string): Promise<string[]>;
+  recentUserMessages(sessionId: string): Promise<MemoryWitness[]>;
+  taskWitness?(caller: MemoryCaller, taskId: string): Promise<MemoryWitness | undefined>;
+  now(): number;
   /** 有写入后通知 */
   changed(projectKey: string, workspaceId: string): void;
 }
-
-/** add 时关键词相似的阈值 */
-const SIMILAR_THRESHOLD = 0.5;
-const QUOTE_MESSAGES = 20;
-/** quote 去掉空白后至少这么多个字符（Unicode 码点）：太短的子串几乎总能匹配上 */
-const QUOTE_MIN_CHARS = 4;
 
 const brief = (row: MemoryRow) => ({
   id: row.id,
@@ -65,6 +78,7 @@ const detail = (row: MemoryRow) => ({
   source: {
     kind: row.source_kind,
     ...(row.source_title ? { title: row.source_title } : {}),
+    ...(row.source_session_id ? { sessionId: row.source_session_id } : {}),
     ...(row.source_task_id ? { taskId: row.source_task_id } : {}),
     ...(row.evidence ? { evidence: row.evidence } : {}),
   },
@@ -92,101 +106,184 @@ function storeError(error: unknown, id?: number): string {
 }
 
 export function createMemoryToolHost(ctx: MemoryToolContext) {
-  /** quote 去首尾空白后逐字出现在本会话最近 20 条用户消息里，且去掉空白后不少于 4 个字符才算通过 */
-  async function verifyQuote(sessionId: string, quote: string | undefined): Promise<boolean> {
-    if (!quote || [...quote.replace(/\s/g, '')].length < QUOTE_MIN_CHARS) return false;
-    try {
-      const messages = await ctx.recentUserMessages(sessionId);
-      return messages.slice(-QUOTE_MESSAGES).some((message) => message.includes(quote));
-    } catch {
-      return false;
-    }
-  }
-
   async function write(
     caller: MemoryCaller,
     project: MemoryProjectHandle,
-    input: WriteInput
+    input: WriteInput,
+    signal?: AbortSignal
   ): Promise<MemoryToolResult> {
-    const { store, projectKey } = project;
-    const quoted = await verifyQuote(caller.sessionId, input.quote);
-    const userSource = quoted
-      ? ({ sourceKind: 'user', pinned: true, evidence: input.quote } as const)
-      : undefined;
+    const { store } = project;
+    const global = input.scope === 'global';
+    const projectKey = global ? GLOBAL_KEY : project.projectKey;
+    const content = input.content;
+    const files = input.files ?? [];
+    const reject = (error: string): MemoryToolResult => ({ ok: false, error });
+    const witness = input.taskId
+      ? await ctx.taskWitness?.(caller, input.taskId).catch(() => undefined)
+      : (await ctx.recentUserMessages(caller.sessionId).catch(() => [])).at(-1);
+    if (signal?.aborted || !ctx.enabled()) return reject('project memory write cancelled');
+    // 即使只是删除，也在密钥不可读时拒绝工具写入。
+    store.redact('');
+    if (files.some((file) => store.redact(file) !== file)) return reject('sensitive file path');
 
-    if (input.action === 'add') {
-      const content = store.redact(input.content as string);
-      const existing = store.findByHash(projectKey, contentHash(content));
-      if (existing) {
-        store.markUsed(projectKey, [existing.id]);
-        return {
-          ok: true,
-          result: {
-            status: 'exists',
-            note: 'Not added: same content already stored.',
-            memory: detail(store.get(projectKey, existing.id) ?? existing),
-          },
-        };
+    if (input.quote !== undefined) {
+      const { quote, action } = input;
+      if (!witness || !verifyDirective(witness.text, quote, action, global)) {
+        return reject('quote must match the current user’s explicit remember or forget request');
       }
-      if (!input.force) {
-        const similar = store
-          .byStatus(projectKey, 'active')
-          .filter((row) => jaccard(row.content, content) >= SIMILAR_THRESHOLD)
-          .map(brief);
-        if (similar.length > 0) {
-          return {
-            ok: true,
-            result: {
-              status: 'similar',
-              note: 'Not added: similar entries exist. Update or delete them, or retry with force: true if this one is really new.',
-              candidates: similar,
-            },
-          };
+      const existing = input.id === undefined ? undefined : store.get(projectKey, input.id);
+      const body = directiveBody(quote, action, global);
+      const targetText = body.replace(/^#\d+\s*/u, '');
+      const requestedPreference = globalPreference(targetText);
+      const named =
+        existing &&
+        (new RegExp(`(?:^|[\\s，,])#${existing.id}(?!\\d)`, 'u').test(body) ||
+          (action === 'delete' &&
+            (targetText === existing.content ||
+              (!!requestedPreference &&
+                requestedPreference === globalPreference(existing.content)))));
+      if (action === 'delete') {
+        if (!existing) return reject(notFound(input.id as number));
+        if (!named) {
+          return reject('the forget request must name the exact entry or its id');
         }
+        store.remove(projectKey, existing.id);
+        return { ok: true, result: { status: 'deleted', id: existing.id } };
       }
-      const row = store.insert(projectKey, {
-        category: input.category as NonNullable<WriteInput['category']>,
-        content,
-        files: input.files,
-        sourceKind: 'agent',
-        sourceSessionId: caller.sessionId,
-        sourceWorkspaceId: caller.workspaceId,
-        sourceTitle: caller.title,
-        ...userSource,
+      const preference = content ? globalPreference(content) : undefined;
+      if (
+        !content ||
+        !(requestedPreference
+          ? requestedPreference === preference
+          : groundedFact(content, targetText))
+      ) {
+        return reject('the note must be grounded in the user’s remember request');
+      }
+      if (
+        global &&
+        (input.category !== 'rule' ||
+          files.length ||
+          !preference ||
+          preference !== requestedPreference ||
+          store.redact(content) !== content)
+      ) {
+        return reject(
+          'global memory accepts only explicitly shared language, units or response-format preferences'
+        );
+      }
+      const category = input.category ?? existing?.category;
+      if (!category) return reject(notFound(input.id as number));
+      const evidence = global ? undefined : quote;
+      const source = { sourceKind: 'user', pinned: true, evidence } as const;
+      const duplicate = store.findByHash(projectKey, contentHash(store.redact(content)));
+      const samePreference = global
+        ? store
+            .all(projectKey)
+            .find(
+              (row) => globalPreference(row.content)?.split(':')[0] === preference?.split(':')[0]
+            )
+        : undefined;
+      const target = samePreference ?? (action === 'update' ? existing : duplicate);
+      if (
+        action === 'update' &&
+        (!existing || !named || (global && samePreference?.id !== existing.id))
+      )
+        return reject(
+          'the update request must name the existing entry and preserve its preference kind'
+        );
+      const row = store.transaction(() => {
+        const next = target
+          ? store.update(projectKey, target.id, {
+              content,
+              category,
+              files: input.files,
+              ...source,
+            })
+          : store.insert(projectKey, {
+              content,
+              category,
+              files,
+              ...source,
+              ...(global
+                ? {}
+                : { sourceSessionId: caller.sessionId, sourceWorkspaceId: caller.workspaceId }),
+            });
+        return store.setStatus(projectKey, next.id, 'active');
       });
-      return { ok: true, result: { status: 'added', memory: detail(row) } };
+      return { ok: true, result: { status: target ? 'updated' : 'added', memory: detail(row) } };
     }
 
-    const id = input.id as number;
-    const row = store.get(projectKey, id);
-    if (!row) return { ok: false, error: notFound(id) };
-    if (row.pinned && !quoted) {
-      return {
-        ok: false,
-        error: `memory #${id} is pinned by the user; changing it needs the user's exact words in quote`,
-      };
+    const category = input.category;
+    if (input.action !== 'add' || global) return reject('an explicit user quote is required');
+    const excerpt =
+      witness && content ? verifiedExcerpt(witness, content, input.evidence) : undefined;
+    if (
+      !witness ||
+      !excerpt ||
+      !content ||
+      !category ||
+      !admissibleFact(content, files, store) ||
+      !admissibleExcerpt(excerpt, store) ||
+      files.some((file) => !excerpt.replace(/\\/gu, '/').includes(file))
+    ) {
+      return reject(
+        'no verifiable, concise project fact in the current user message or settled task report'
+      );
     }
-    if (input.action === 'delete') {
-      store.remove(projectKey, id);
-      return { ok: true, result: { status: 'deleted', id } };
-    }
-    const updated = store.update(projectKey, id, {
-      content: input.content,
-      category: input.category,
-      files: input.files,
-      sourceSessionId: caller.sessionId,
-      sourceWorkspaceId: caller.workspaceId,
-      sourceTitle: caller.title,
-      ...userSource,
+    return store.transaction(() => {
+      const hash = contentHash(content);
+      const existing = store.findByHash(projectKey, hash);
+      if (existing?.status === 'active')
+        return { ok: true, result: { status: 'exists', memory: brief(existing) } };
+      const topic = factParts(content)?.topic;
+      if (
+        existing ||
+        store
+          .all(projectKey)
+          .some(
+            (row) =>
+              (row.pinned || row.source_kind === 'user') && factParts(row.content)?.topic === topic
+          )
+      )
+        return reject(
+          'an existing user-confirmed or inactive entry must not be replaced automatically'
+        );
+      const equivalent = store
+        .byStatus(projectKey, 'active')
+        .find(
+          (row) =>
+            row.category === category &&
+            compatibleFacts(row.content, content) &&
+            jaccard(row.content, content) >= 0.75
+        );
+      if (equivalent) return { ok: true, result: { status: 'exists', memory: brief(equivalent) } };
+      const promotion = criticalFact(category, content, witness, excerpt)
+        ? { evidence: `message:${caller.sessionId}:${witness.id}`, key: hash }
+        : candidateEvidence(store, projectKey, category, content, witness, excerpt, ctx.now());
+      if (!promotion) return { ok: true, result: { status: 'candidate' } };
+      const row = store.insert(projectKey, {
+        category,
+        content,
+        files,
+        evidence: promotion.evidence,
+        sourceKind: 'agent',
+        sourceSessionId: witness.sourceSessionId,
+        sourceTaskId: witness.sourceTaskId,
+        sourceWorkspaceId: caller.workspaceId,
+      });
+      store.db
+        .prepare('DELETE FROM memory_candidates WHERE project_key = ? AND fact_key = ?')
+        .run(projectKey, promotion.key);
+      return { ok: true, result: { status: 'added', memory: detail(row) } };
     });
-    return { ok: true, result: { status: 'updated', memory: detail(updated) } };
   }
 
-  function search(project: MemoryProjectHandle, raw: unknown): MemoryToolResult {
-    const parsed = parseSearchInput(raw);
-    if (!parsed.ok) return parsed;
-    const { store, projectKey } = project;
-    const { ids, query, category, limit } = parsed.value;
+  function search(
+    project: MemoryProjectHandle,
+    { ids, query, category, limit, scope }: SearchInput
+  ): MemoryToolResult {
+    const { store } = project;
+    const projectKey = scope === 'global' ? GLOBAL_KEY : project.projectKey;
     if (ids) {
       // 先记使用再读，返回的是记过之后的状态
       store.markUsed(projectKey, ids);
@@ -240,6 +337,14 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       if (caller.profile)
         return { ok: false, error: 'project memory is not available in this session' };
       if (!ctx.enabled()) return { ok: false, error: 'project memory is turned off in settings' };
+      if (method === 'history') {
+        if (caller.dispatchId !== undefined || !ctx.history)
+          return { ok: false, error: 'Project history is not available in this session.' };
+        const result = await ctx.history(caller, input, signal);
+        return ctx.enabled() && !signal?.aborted
+          ? result
+          : { ok: false, error: 'Project history query cancelled.' };
+      }
       if (method !== 'write' && method !== 'search' && method !== 'feedback') {
         return { ok: false, error: `unknown project memory method: ${method}` };
       }
@@ -253,14 +358,25 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       const feedbackInput = method === 'feedback' ? parseFeedbackInput(input) : undefined;
       if (feedbackInput && !feedbackInput.ok) return feedbackInput;
 
+      const searchInput = method === 'search' ? parseSearchInput(input) : undefined;
+      if (searchInput && !searchInput.ok) return searchInput;
+      if (worker && searchInput?.ok && searchInput.value.scope) {
+        return { ok: false, error: 'workers cannot read global user preferences' };
+      }
       const project = await ctx.open(caller.workspaceId);
       if ('error' in project) return { ok: false, error: project.error };
       const changed = () => ctx.changed(project.projectKey, caller.workspaceId);
 
       if (writeInput?.ok) {
         try {
-          const result = await write(caller, project, writeInput.value);
-          if (result.ok) changed();
+          const result = await write(caller, project, writeInput.value, signal);
+          if (
+            result.ok &&
+            ['added', 'updated', 'deleted'].includes(
+              (result.result as { status?: string } | undefined)?.status ?? ''
+            )
+          )
+            changed();
           return result;
         } catch (error) {
           return { ok: false, error: storeError(error, writeInput.value.id) };
@@ -269,21 +385,24 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       if (feedbackInput?.ok) {
         const { id, verdict, note } = feedbackInput.value;
         const { store, projectKey } = project;
-        if (!store.get(projectKey, id)) return { ok: false, error: notFound(id) };
+        const row = store.get(projectKey, id);
+        if (!row) return { ok: false, error: notFound(id) };
+        const flagOnly = worker || row.pinned === 1 || row.source_kind === 'user';
         if (verdict === 'useful') {
           store.markUsed(projectKey, [id]);
-        } else if (worker) {
+        } else if (flagOnly) {
           store.flag(projectKey, id, note, caller.sessionId);
         } else {
           store.setStatus(projectKey, id, 'disabled', note ?? 'reported outdated');
         }
         changed();
         const status =
-          verdict === 'useful' ? 'recorded' : worker ? 'flagged for review' : 'disabled';
+          verdict === 'useful' ? 'recorded' : flagOnly ? 'flagged for review' : 'disabled';
         return { ok: true, result: { status, id } };
       }
-      const result = search(project, input);
-      if (result.ok && Array.isArray((input as { ids?: unknown } | undefined)?.ids)) changed();
+      if (!searchInput?.ok) return { ok: false, error: 'invalid search input' };
+      const result = search(project, searchInput.value);
+      if (result.ok && searchInput.value.ids && !searchInput.value.scope) changed();
       return result;
     } catch (error) {
       return { ok: false, error: storeError(error) };

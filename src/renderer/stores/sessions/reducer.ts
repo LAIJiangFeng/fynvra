@@ -149,7 +149,8 @@ function commit<S extends ChatProjection>(
 export function reduceSessionEvent<S extends ChatProjection>(
   state: S,
   envelope: SessionEventEnvelope,
-  now: number = Date.now()
+  now: number = Date.now(),
+  stopping = false
 ): S {
   const { sessionId, event } = envelope;
   const before = sliceOf(state, sessionId);
@@ -170,7 +171,18 @@ export function reduceSessionEvent<S extends ChatProjection>(
           : event.seq,
     },
   };
-  return commit(state, sessionId, before, applyEvent(current, sessionId, event, now));
+  // 冻结点击时可见的回复，但照常推进 seq、确认用户输入并结算工具和用量。
+  const freeze =
+    stopping &&
+    (event.type === 'text_delta' ||
+      event.type === 'thinking_delta' ||
+      (event.type === 'message_end' && event.role === 'assistant'));
+  return commit(
+    state,
+    sessionId,
+    before,
+    freeze ? current : applyEvent(current, sessionId, event, now)
+  );
 }
 
 export function isContextMetadata(event: FynvraSessionEvent): boolean {

@@ -21,16 +21,27 @@ export function forkAgentWorker(
       ...prepareMagicContextHost(compactionThresholdTokens),
     },
   });
+  let killOnSpawn = false;
+  child.once('spawn', () => {
+    if (killOnSpawn) child.kill();
+  });
+  let fatalError: 'V8 FatalError' | undefined;
+  // 同一进程的致命错误只记类别，不读取或转发可能含环境变量的诊断报告。
+  child.on('error', (type) => {
+    if (type === 'FatalError') fatalError = 'V8 FatalError';
+  });
   return {
     postMessage: (message) => child.postMessage(message),
     onMessage: (listener) => {
       child.on('message', listener);
     },
     onExit: (listener) => {
-      child.on('exit', listener);
+      child.once('exit', (code) => listener(code, fatalError));
     },
     kill: () => {
-      child.kill();
+      // Electron 在 spawn 前没有 PID，此时直接 kill 会返回 false。
+      if (child.pid === undefined) killOnSpawn = true;
+      else child.kill();
     },
   };
 }

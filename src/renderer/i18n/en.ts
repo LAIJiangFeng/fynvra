@@ -953,13 +953,7 @@ export const en: MessagesShape<typeof zhCN> = {
       settingsTitle: 'Settings',
       enabled: 'Project memory',
       enabledHint:
-        'New sessions start with this project’s memory; you and the main agent can add or remove entries at any time',
-      autoExtract: 'Learn after task acceptance',
-      autoExtractHint:
-        'Each accepted task makes one extra background model call to summarize what was learned',
-      model: 'Model for learning',
-      modelHint: 'Each run is an extra model request; a cheap model is recommended',
-      followSession: 'Follow session',
+        'New sessions include only a few standing conventions by default. Other memories are looked up as needed. Entry summaries use the current conversation’s model',
       expireDays: 'Expire after unused days',
       expireDaysHint:
         '7–365 days. Entries you added yourself or explicitly asked to remember never expire',
@@ -971,7 +965,12 @@ export const en: MessagesShape<typeof zhCN> = {
       namesSeparator: ', ',
       disabledNotice: 'Project memory is off; new sessions will not include these entries',
       empty: 'No memories yet',
-      emptyHint: 'Entries appear here when you say “remember …” or after a task is accepted',
+      emptyHint: 'Add a memory here or say “remember …” in a conversation',
+      pagination: 'Memory list pagination',
+      previousPage: 'Previous page',
+      nextPage: 'Next page',
+      page: 'Page {page} of {pages}',
+      details: 'Memory details',
       categories: {
         rule: 'Conventions',
         workflow: 'Workflow & environment',

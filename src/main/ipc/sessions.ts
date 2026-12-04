@@ -65,7 +65,7 @@ import {
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { getInstructionRegistry } from './instructions';
 import { getMcpRegistry } from './mcp';
-import { getMemoryService } from './memory';
+import { getMemoryService, noteMemoryUserPrompt } from './memory';
 import { getOrchestrationRegistry } from './orchestration';
 import { getPluginRegistry, installPlugin, setPluginEnabled } from './plugins';
 import { getModelLimitsProber, getProviderStore } from './providers';
@@ -278,7 +278,8 @@ export function registerSessionHandlers(
   host: () => AgentHostService = getAgentHost,
   archive: () => SessionArchive = getSessionArchive,
   sweeper: () => ArchiveSweeper = getArchiveSweeper,
-  attachments: () => SessionAttachments = getSessionAttachments
+  attachments: () => SessionAttachments = getSessionAttachments,
+  memoryUserPrompt: (sessionId: string, text: string) => void = noteMemoryUserPrompt
 ): void {
   ipcMain.handle(
     IPC_CHANNELS.SESSIONS_LIST,
@@ -345,13 +346,25 @@ export function registerSessionHandlers(
     return failed && translate('sessions.workerRetryRequired', { title: failed.title });
   };
 
+  const recordMemoryActivity = (sessionId: string, text: string) => {
+    try {
+      memoryUserPrompt(sessionId, text);
+    } catch {
+      // 记忆不可用不能改变已成功派送的结果。
+    }
+  };
+
   ipcMain.handle(IPC_CHANNELS.SESSIONS_PROMPT, (_event, raw: unknown) => {
     const input = parsePromptInput(raw);
     if (!input) return invalid(translate('sessions.invalidPrompt'));
     const blocked = retryBlocked(input.sessionId);
     return blocked
       ? invalid(blocked)
-      : guard(() => host().prompt(input.sessionId, input.text, input.images));
+      : guard(async () => {
+          const result = await host().prompt(input.sessionId, input.text, input.images);
+          if (result.ok) recordMemoryActivity(input.sessionId, input.text);
+          return result;
+        });
   });
 
   // 超过内联上限的文档：存成会话的只读副本，正文只放路径说明
@@ -375,7 +388,11 @@ export function registerSessionHandlers(
     const blocked = retryBlocked(input.sessionId);
     return blocked
       ? invalid(blocked)
-      : guard(() => host().steer(input.sessionId, input.text, input.images));
+      : guard(async () => {
+          const result = await host().steer(input.sessionId, input.text, input.images);
+          if (result.ok) recordMemoryActivity(input.sessionId, input.text);
+          return result;
+        });
   });
 
   ipcMain.handle(IPC_CHANNELS.SESSIONS_RETRY_COMPACTION, (_event, raw: unknown) =>

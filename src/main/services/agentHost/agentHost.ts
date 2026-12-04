@@ -15,6 +15,7 @@ import type {
 import {
   checkRestrictedCommand,
   getBuiltinRole,
+  isThinkingLevel,
   ORCHESTRATOR_ROLE_ID,
   summarizeWorkflow,
   WORKER_ROLE_ID,
@@ -112,7 +113,7 @@ export interface MemoryCaller {
 export interface AgentHostMemoryBridge {
   /** 会话启动时要注入的记忆；undefined = 不注入、不注册工具 */
   specFor(caller: MemoryCaller): Promise<SpawnMemorySpec | undefined>;
-  /** host-invoke kind 'memory'（method 为 write / search / feedback） */
+  /** 项目记忆与按需工作历史的宿主调用。 */
   handle(
     caller: MemoryCaller,
     method: string,
@@ -125,6 +126,8 @@ export interface AgentHostMemoryBridge {
 export interface CompleteTextInput {
   model?: { providerId: string; modelId: string };
   sessionId?: string;
+  /** 只有调用方明确指定时才按该档位补全。 */
+  thinking?: ThinkingLevel;
   systemPrompt: string;
   prompt: string;
   maxTokens: number;
@@ -373,7 +376,7 @@ export interface AgentHostService extends AgentHost {
   /** 订阅推给 Renderer 的会话事件与审批请求；观察者抛异常只记日志，不影响推送。返回取消订阅 */
   observe(observer: SessionObserver): () => void;
   /**
-   * 独立的文本补全（验收提炼用）：发 complete-text 给 agent worker 并等 text-completed；
+   * 独立的文本补全：发 complete-text 给 agent worker 并等 text-completed；
    * 超时、worker 崩溃或退出都结算为失败，永不抛异常
    */
   completeText(input: CompleteTextInput): Promise<TextCompletedResult>;
@@ -564,7 +567,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     fork: deps.fork,
     onEvent: (event) => handleEvent(event),
     onStarted: () => respawnSessions(),
-    onCrash: ({ code, willRestart }) => handleCrash(code, willRestart),
+    onCrash: ({ code, reason, willRestart }) =>
+      handleCrash(reason ? `${code}, ${reason}` : String(code), willRestart),
     log,
     ...deps.workerOptions,
   });
@@ -1059,13 +1063,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 给了 model 先按它解析；解析不了或没给时用 sessionId 会话当前的模型 */
   async function completionModelOf(
     input: CompleteTextInput
-  ): Promise<Result<{ model: ResolvedModelSpec }>> {
+  ): Promise<Result<{ model: ResolvedModelSpec; ref: ModelRef }>> {
     if (input.model) {
       const resolved = await deps.models.resolve({
         providerId: input.model.providerId,
         modelId: input.model.modelId,
       });
-      if (resolved.ok) return { ok: true, model: resolved.model };
+      if (resolved.ok) return resolved;
       log(
         'warn',
         `text completion: model ${qualifiedModelId(input.model)} unavailable, falling back to the session model`
@@ -1074,15 +1078,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const stored = input.sessionId !== undefined ? deps.store.get(input.sessionId) : undefined;
     if (stored?.model) {
       const resolved = await deps.models.resolve(stored.model);
-      if (resolved.ok) return { ok: true, model: resolved.model };
+      if (resolved.ok) return resolved;
     }
     return fail('no model is available for text completion');
   }
 
   async function completeText(input: CompleteTextInput): Promise<TextCompletedResult> {
-    const { systemPrompt, prompt, maxTokens, timeoutMs } = input;
+    const { systemPrompt, prompt, maxTokens, timeoutMs, thinking } = input;
     // 越界的请求 worker 会整条丢弃，在这里就拒绝，免得干等到超时
     if (
+      (thinking !== undefined && !isThinkingLevel(thinking)) ||
       typeof systemPrompt !== 'string' ||
       systemPrompt.length > COMPLETE_TEXT_SYSTEM_PROMPT_MAX ||
       typeof prompt !== 'string' ||
@@ -1096,7 +1101,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     try {
       const picked = await completionModelOf(input);
       if (!picked.ok) return picked;
-      model = picked.model;
+      model =
+        thinking === undefined
+          ? picked.model
+          : withReasoning(picked.model, await reasoningOf(picked.ref));
     } catch (error) {
       return fail(`no model is available for text completion: ${errorMessage(error)}`);
     }
@@ -1117,6 +1125,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         type: 'complete-text',
         requestId,
         model,
+        ...(thinking !== undefined ? { thinking } : {}),
         systemPrompt,
         prompt,
         maxTokens,
@@ -1634,7 +1643,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     tellObservers((observer) => observer.approval?.(pushed));
   }
 
-  function handleCrash(code: number, willRestart: boolean): void {
+  function handleCrash(code: string, willRestart: boolean): void {
     failDescribes(translate('agent.describeCrashed', { code }));
     failCompletions(`the agent worker exited unexpectedly (code ${code})`);
     // 持有句柄的进程已经没了，不会再有回执
@@ -1867,13 +1876,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     invalidateSuggestion(sessionId, pending);
     const epoch = pending.roundEpoch;
     const cleanupEpoch = pending.cleanupEpoch;
-    const stillWanted = () => pending.cleanupEpoch === cleanupEpoch;
+    const stillWanted = () => pending.cleanupEpoch === cleanupEpoch && pending.roundEpoch === epoch;
     pending.activity += 1;
     tellObservers((observer) => observer.activity?.(sessionId, 'prompt'));
     pending.prompting += 1;
     try {
       const spawned = await ensureSpawned(stored, stillWanted);
-      if (!stillWanted()) return fail('The session was cleaned up before message delivery.');
+      if (!stillWanted()) return fail('The session was interrupted before message delivery.');
       if (signal?.aborted) return fail('feedback delivery was aborted');
       if (!spawned.ok) return spawned;
       const state = liveOf(sessionId);
@@ -2534,7 +2543,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       }
       wakeRounds();
       tellObservers((observer) => observer.activity?.(sessionId, 'abort'));
-      if (!state.spawned) return { ok: true };
+      if (!state.spawned) {
+        // 尚未投递的旧轮已被 roundEpoch 作废，没有 SDK 会再发结算。
+        if (state.prompting) deliver(sessionId, state, { type: 'agent_settled', aborted: true });
+        return { ok: true };
+      }
       return send({ type: 'abort', identity: identityOf(sessionId, state) })
         ? { ok: true }
         : fail(translate('agent.workerUnavailable'));

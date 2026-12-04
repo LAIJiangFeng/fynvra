@@ -913,12 +913,8 @@ export const zhCN = {
     memory: {
       settingsTitle: '设置',
       enabled: '项目记忆',
-      enabledHint: '开启后，新会话会带上这个项目的记忆，你和主 agent 可以随时记下或删除',
-      autoExtract: '任务验收后自动提炼',
-      autoExtractHint: '每验收一个任务，后台会额外调用一次模型来总结经验',
-      model: '提炼用的模型',
-      modelHint: '每次提炼是一次额外的模型请求，建议选便宜的模型',
-      followSession: '跟随会话',
+      enabledHint:
+        '开启后，新会话默认只带入少量固定约定，其余记忆按需查找。总结条目时使用当前对话模型',
       expireDays: '多少天没用就过期',
       expireDaysHint: '7–365 天。你手动添加的、亲口要求记住的不会过期',
       listTitle: '记忆列表',
@@ -929,7 +925,12 @@ export const zhCN = {
       namesSeparator: '、',
       disabledNotice: '项目记忆已关闭，新会话不会带上这些记录',
       empty: '还没有记忆',
-      emptyHint: '你说「记住…」时，或任务验收后，这里会出现记录',
+      emptyHint: '手动添加记忆，或在对话中说「记住…」',
+      pagination: '记忆列表分页',
+      previousPage: '上一页',
+      nextPage: '下一页',
+      page: '第 {page} / {pages} 页',
+      details: '记忆详情',
       categories: {
         rule: '约定',
         workflow: '流程与环境',

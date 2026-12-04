@@ -275,6 +275,27 @@ describe('SessionSupervisor compaction recovery', () => {
 });
 
 describe('SessionSupervisor spawn and prompt', () => {
+  it('一次停止使打开期间等待的 prompt 和 steer 失效，下一轮仍可用', async () => {
+    const opening = Promise.withResolvers<SupervisedSession>();
+    const session = new FakeSession();
+    const env = setup(() => opening.promise);
+    env.supervisor.handle({ type: 'spawn-session', identity: id1, spec: spec() });
+    env.supervisor.handle({ type: 'prompt', identity: id1, text: '旧轮' });
+    env.supervisor.handle({ type: 'steer', identity: id1, text: '旧轮跟随' });
+    env.supervisor.handle({ type: 'abort', identity: id1 });
+    opening.resolve(session);
+    await settle();
+    expect(session.prompts).toEqual([]);
+    expect(session.steers).toEqual([]);
+    expect(env.of('session-event').map(({ event }) => event)).toContainEqual(
+      expect.objectContaining({ type: 'agent_settled', aborted: true })
+    );
+    env.supervisor.handle({ type: 'prompt', identity: id1, text: '新轮' });
+    await settle();
+    expect(session.prompts).toEqual(['新轮']);
+    await env.supervisor.shutdown();
+  });
+
   it('queues a prompt behind a slow spawn and reports running', async () => {
     let finishOpen: (session: FakeSession) => void = () => {};
     const session = new FakeSession();
@@ -1156,10 +1177,16 @@ describe('SessionSupervisor complete-text', () => {
   it('把补全结果按 requestId 回 text-completed，入参不带 requestId / timeoutMs', async () => {
     const completeText = vi.fn(async () => 'answer');
     const { posted, supervisor } = create(completeText);
-    supervisor.handle(command);
+    supervisor.handle({ ...command, thinking: 'xhigh' });
     await settle();
     expect(completeText).toHaveBeenCalledWith(
-      { model: command.model, systemPrompt: 'sys', prompt: 'hello', maxTokens: 100 },
+      {
+        model: command.model,
+        systemPrompt: 'sys',
+        prompt: 'hello',
+        maxTokens: 100,
+        thinking: 'xhigh',
+      },
       expect.any(AbortSignal)
     );
     expect(posted).toEqual([

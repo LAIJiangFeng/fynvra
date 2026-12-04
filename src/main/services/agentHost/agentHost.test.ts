@@ -38,7 +38,7 @@ import { sessionFilePath } from '../sessions/history';
 import { createSessionStore } from '../sessions/sessionStore';
 import { type AgentHostDeps, createAgentHost, type MemoryCaller, titleFrom } from './agentHost';
 import { connectOrchestration } from './connectOrchestration';
-import type { WorkerProcess } from './workerClient';
+import type { WorkerExitListener, WorkerProcess } from './workerClient';
 
 describe('context runtime snapshots and recovery', () => {
   it('ACKs unloaded recovery before resource loading, and Stop prevents a late spawn', async () => {
@@ -393,7 +393,7 @@ class FakeProcess implements WorkerProcess {
   /** 像真实 worker 一样异步回执 dispose-session；关掉后由用例自己 emit */
   ackDispose = true;
   #onMessage: ((message: unknown) => void) | undefined;
-  #onExit: ((code: number) => void) | undefined;
+  #onExit: WorkerExitListener | undefined;
   postMessage(message: unknown): void {
     // 与真实通道一样走结构化克隆
     const command = structuredClone(message) as AgentCommand;
@@ -405,15 +405,15 @@ class FakeProcess implements WorkerProcess {
   onMessage(listener: (message: unknown) => void): void {
     this.#onMessage = listener;
   }
-  onExit(listener: (code: number) => void): void {
+  onExit(listener: WorkerExitListener): void {
     this.#onExit = listener;
   }
   kill(): void {}
   emit(message: unknown): void {
     this.#onMessage?.(structuredClone(message));
   }
-  exit(code = 1): void {
-    this.#onExit?.(code);
+  exit(code = 1, reason?: 'V8 FatalError'): void {
+    this.#onExit?.(code, reason);
   }
 }
 
@@ -1221,6 +1221,24 @@ describe('automatic coordinator continuation delivery', () => {
     }
   );
 
+  it('一次停止使加载资源时的用户投递失效，不启动旧轮', async () => {
+    const resources = Promise.withResolvers<{
+      skills: string[];
+      mcpServers: [];
+      warnings: string[];
+    }>();
+    const env = setup({ resolveResources: () => resources.promise });
+    const session = await createSession(env);
+    const first = env.host.prompt(session.id, '旧轮');
+    expect(await env.host.abort(session.id)).toEqual({ ok: true });
+    resources.resolve({ skills: [], mcpServers: [], warnings: [] });
+    expect(await first).toMatchObject({ ok: false });
+    expect(env.sent('spawn-session')).toHaveLength(0);
+    expect(env.sent('prompt')).toHaveLength(0);
+    expect(await env.host.prompt(session.id, '新轮')).toEqual({ ok: true });
+    expect(env.sent('prompt')).toHaveLength(1);
+  });
+
   it('invalidates a pending automatic spawn immediately on abort, even before a worker exists', async () => {
     const env = setup();
     const session = await createSession(env, 'orchestrator');
@@ -1993,9 +2011,14 @@ describe('createAgentHost crash recovery', () => {
     });
 
     networkProxy = { mode: 'manual', url: 'http://127.0.0.1:7890', gitCompatibility: true };
-    env.worker().exit(1);
+    env.worker().exit(4294930435, 'V8 FatalError');
     expect(env.events(running.id)).toEqual([
-      { type: 'error', source: 'host', message: expect.stringContaining('意外退出'), seq: 1 },
+      {
+        type: 'error',
+        source: 'host',
+        message: expect.stringContaining('4294930435, V8 FatalError'),
+        seq: 1,
+      },
       { type: 'agent_settled', aborted: true, seq: 2 },
     ]);
     expect(env.events(idle.id)).toEqual([]);
@@ -4106,6 +4129,7 @@ describe('项目记忆桥与 completeText', () => {
     const second = env.host.completeText({
       ...request,
       model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      thinking: 'xhigh',
     });
     await vi.waitFor(() => expect(completeCommands(env)).toHaveLength(2));
     const [one, two] = completeCommands(env);
@@ -4113,6 +4137,8 @@ describe('项目记忆桥与 completeText', () => {
       ...request,
       model: { modelId: 'claude-haiku-5-5', apiKey: 'sk-test-secret' },
     });
+    expect(one).not.toHaveProperty('thinking');
+    expect(two).toMatchObject({ model: { modelId: 'claude-sonnet-5-5' }, thinking: 'xhigh' });
     expect(one?.requestId).not.toBe(two?.requestId);
     env.worker().emit({
       type: 'text-completed',

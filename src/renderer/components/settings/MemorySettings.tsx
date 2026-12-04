@@ -11,8 +11,19 @@ import {
   type MemoryView,
 } from '@shared/types/memory';
 import type { MemoryPreferences } from '@shared/types/settings';
-import { Brain, Pencil, Plus, Power, PowerOff, RotateCcw, Save, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Plus,
+  Power,
+  PowerOff,
+  RotateCcw,
+  Save,
+  Trash2,
+} from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { formatRelativeTime } from '@/components/chat/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,8 +38,6 @@ import { Input } from '@/components/ui/input';
 import {
   Select,
   SelectContent,
-  SelectGroup,
-  SelectGroupLabel,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -38,7 +47,7 @@ import { Textarea } from '@/components/ui/textarea';
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
-import { useProvidersStore } from '@/stores/providers';
+import { cn } from '@/lib/utils';
 import { useGeneralPreferencesStore } from '@/stores/settings';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import {
@@ -80,11 +89,7 @@ function PreferencesSection() {
   const t = useT();
   const id = useId();
   // 整块写回：Main 对 memory 整块严格校验
-  const save = (patch: Partial<MemoryPreferences>) => {
-    const next = { ...memory, ...patch };
-    if (!next.model) delete next.model;
-    return update({ memory: next });
-  };
+  const save = (patch: Partial<MemoryPreferences>) => update({ memory: { ...memory, ...patch } });
   return (
     <SettingsSection title={t('settings.memory.settingsTitle')}>
       <SettingsCard>
@@ -100,31 +105,6 @@ function PreferencesSection() {
             />
           }
         />
-        <SettingsRow
-          label={t('settings.memory.autoExtract')}
-          description={t('settings.memory.autoExtractHint')}
-          htmlFor={`${id}-extract`}
-          control={
-            <Switch
-              id={`${id}-extract`}
-              checked={memory.autoExtract}
-              disabled={!memory.enabled}
-              onCheckedChange={(checked) => void save({ autoExtract: checked })}
-            />
-          }
-        />
-        <SettingsRow
-          label={t('settings.memory.model')}
-          description={t('settings.memory.modelHint')}
-          htmlFor={`${id}-model`}
-          control={
-            <ExtractModelSelect
-              id={`${id}-model`}
-              value={memory.model}
-              onChange={(model) => void save({ model })}
-            />
-          }
-        />
         <ExpireDaysRow value={memory.expireDays} onSave={(expireDays) => save({ expireDays })} />
       </SettingsCard>
       {error && (
@@ -133,79 +113,6 @@ function PreferencesSection() {
         </InlineMessage>
       )}
     </SettingsSection>
-  );
-}
-
-/**
- * 提炼用的模型：第一项「跟随会话」（model 为 undefined），其余按服务分组列出模型。
- * ModelSelect 没有「跟随会话」这一项，所以照角色编辑器的模型下拉接法。
- */
-function ExtractModelSelect({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: MemoryPreferences['model'];
-  onChange: (model: MemoryPreferences['model']) => void;
-}) {
-  const providers = useProvidersStore((state) => state.providers);
-  const refresh = useProvidersStore((state) => state.refresh);
-  const t = useT();
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  const current = value ? `${value.providerId}:${value.modelId}` : '';
-  const choices = providers.flatMap((provider) =>
-    provider.models.map((model) => ({
-      value: `${provider.id}:${model.id}`,
-      label: `${provider.name} / ${model.name}`,
-    }))
-  );
-  // 选中的模型已被删除：保留为「不可用」选项，避免下拉显示成空白
-  const missing =
-    value && !choices.some((choice) => choice.value === current)
-      ? {
-          value: current,
-          label: t('settings.roles.unavailableModel', {
-            model: `${value.providerId} / ${value.modelId}`,
-          }),
-        }
-      : null;
-  const follow = t('settings.memory.followSession');
-  const items = [{ value: '', label: follow }, ...(missing ? [missing] : []), ...choices];
-  return (
-    <Select
-      items={items}
-      value={current}
-      onValueChange={(next) => {
-        if (typeof next !== 'string' || next === '') return onChange(undefined);
-        const separator = next.indexOf(':');
-        onChange({ providerId: next.slice(0, separator), modelId: next.slice(separator + 1) });
-      }}
-    >
-      <SelectTrigger id={id} size="sm" className="w-56">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="">{follow}</SelectItem>
-        {missing && <SelectItem value={missing.value}>{missing.label}</SelectItem>}
-        {providers.map((provider) => (
-          <SelectGroup key={provider.id}>
-            <SelectGroupLabel>
-              {provider.enabled
-                ? provider.name
-                : t('settings.roles.providerDisabled', { name: provider.name })}
-            </SelectGroupLabel>
-            {provider.models.map((model) => (
-              <SelectItem key={model.id} value={`${provider.id}:${model.id}`}>
-                {model.name}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }
 
@@ -271,6 +178,8 @@ function ExpireDaysRow({
 }
 
 // --- 记忆列表 ---
+const MEMORY_PAGE_SIZE = 10;
+
 type Editing = { kind: 'add' } | { kind: 'edit'; memory: MemoryView } | null;
 
 function ListSection() {
@@ -281,8 +190,10 @@ function ListSection() {
   const id = useId();
   const [picked, setPicked] = useState<string | null>(null);
   const [list, setList] = useState<MemoryListView | null>(null);
+  const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
+  const activeWorkspace = useRef<string | null>(null);
   const request = useRef(0);
   // 默认选当前工作区；选过的工作区被移除时退回当前工作区
   const workspaceId =
@@ -296,7 +207,8 @@ function ListSection() {
   );
 
   const load = useCallback(async (wid: string) => {
-    // 只认最新一次请求的回包：切换工作区后旧回包丢弃
+    // 旧工作区的写操作完成时，不应抢占当前工作区的刷新。
+    if (activeWorkspace.current !== wid) return;
     const current = ++request.current;
     const result = await safely(() => memoryApi.list(wid));
     if (current !== request.current) return;
@@ -306,24 +218,29 @@ function ListSection() {
     } else setError(result.error);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activeWorkspace.current = workspaceId;
     setList(null);
+    setPage(1);
     setError(null);
-    if (!workspaceId) {
-      request.current += 1;
-      return;
-    }
+    setEditing(null);
+    if (!workspaceId) return;
     void load(workspaceId);
-    return memoryApi.onChanged(({ workspaceIds }) => {
+    const unsubscribe = memoryApi.onChanged(({ workspaceIds }) => {
       if (workspaceIds.includes(workspaceId)) void load(workspaceId);
     });
+    return () => {
+      activeWorkspace.current = null;
+      request.current += 1;
+      unsubscribe();
+    };
   }, [workspaceId, load]);
 
   /** 写操作：失败显示错误；成功后列表靠 onChanged 刷新，这里也主动重读一次 */
   const run = async (call: () => Promise<IpcResult<object>>): Promise<boolean> => {
     const result = await safely(call);
     if (!result.ok) {
-      setError(result.error);
+      if (activeWorkspace.current === workspaceId) setError(result.error);
       return false;
     }
     if (workspaceId) void load(workspaceId);
@@ -362,7 +279,13 @@ function ListSection() {
     value: workspace.id,
     label: workspace.name,
   }));
-  const groups = groupMemories(list?.memories ?? []);
+  const ordered = groupMemories(list?.memories ?? []).flatMap(({ items }) => items);
+  const pages = Math.max(1, Math.ceil(ordered.length / MEMORY_PAGE_SIZE));
+  const currentPage = Math.min(page, pages);
+  if (page !== currentPage) setPage(currentPage);
+  const groups = groupMemories(
+    ordered.slice((currentPage - 1) * MEMORY_PAGE_SIZE, currentPage * MEMORY_PAGE_SIZE)
+  );
 
   return (
     <SettingsSection
@@ -457,6 +380,36 @@ function ListSection() {
             </section>
           ))
         )}
+        {groups.length > 0 && (
+          <nav
+            className="flex flex-wrap items-center justify-end gap-2"
+            aria-label={t('settings.memory.pagination')}
+          >
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={t('settings.memory.previousPage')}
+              title={t('settings.memory.previousPage')}
+              disabled={currentPage === 1}
+              onClick={() => setPage(currentPage - 1)}
+            >
+              <ChevronLeft />
+            </Button>
+            <span role="status" className="text-muted-foreground text-xs tabular-nums">
+              {t('settings.memory.page', { page: currentPage, pages })}
+            </span>
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={t('settings.memory.nextPage')}
+              title={t('settings.memory.nextPage')}
+              disabled={currentPage === pages}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              <ChevronRight />
+            </Button>
+          </nav>
+        )}
       </div>
       {editing && workspaceId && (
         <MemoryDialog
@@ -473,7 +426,7 @@ function ListSection() {
                   })
             );
             if (result.ok) {
-              setEditing(null);
+              setEditing((current) => (current === editing ? null : current));
               void load(workspaceId);
               return null;
             }
@@ -514,16 +467,32 @@ function MemoryRow({
   return (
     <div className="flex items-start gap-3 px-4 py-3">
       <div className="grid min-w-0 flex-1 gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span
-            className={
-              memory.status === 'active'
-                ? 'break-words text-sm'
-                : 'break-words text-muted-foreground text-sm'
-            }
+        <details className="group min-w-0">
+          <summary
+            className="flex cursor-pointer items-start gap-1.5 rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            title={t('settings.memory.details')}
           >
-            {memory.content}
-          </span>
+            <ChevronRight
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90"
+            />
+            <span
+              className={cn(
+                'line-clamp-2 min-w-0 wrap-anywhere whitespace-pre-line text-sm group-open:line-clamp-none group-open:whitespace-pre-wrap',
+                memory.status !== 'active' && 'text-muted-foreground'
+              )}
+            >
+              {memory.content}
+            </span>
+          </summary>
+          {origin.length > 0 && (
+            <p className="mt-1 wrap-anywhere whitespace-pre-wrap text-muted-foreground text-xs">
+              {origin.join('\n')}
+            </p>
+          )}
+          <p className="mt-1 text-muted-foreground text-xs">{times.join(' · ')}</p>
+        </details>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Badge variant="outline">{t(`settings.memory.sources.${memory.sourceKind}`)}</Badge>
           {memory.pinned && <Badge variant="outline">{t('settings.memory.pinned')}</Badge>}
           {memory.status === 'disabled' && (
@@ -540,13 +509,6 @@ function MemoryRow({
             </Badge>
           )}
         </div>
-        {origin.length > 0 && (
-          // 依据可能很长：一行截短，完整内容放悬停提示
-          <p className="truncate text-muted-foreground text-xs" title={origin.join('\n')}>
-            {origin.join(' · ')}
-          </p>
-        )}
-        <p className="text-muted-foreground text-xs">{times.join(' · ')}</p>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         <Button

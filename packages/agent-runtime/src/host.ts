@@ -259,14 +259,25 @@ export interface MemoryWriteInput {
   content?: string;
   files?: string[];
   quote?: string;
-  force?: boolean;
+  evidence?: string;
+  scope?: 'global';
+  taskId?: string;
 }
 
 /** project_memory_search 的入参：ids 表示展开细节；query 与 ids 都不给时按类别或全部列出 */
 export interface MemorySearchInput {
+  scope?: 'global';
   query?: string;
   ids?: number[];
   category?: MemoryCategory;
+  limit?: number;
+}
+
+/** 工作历史的只读过滤条件，不接受会话 id 或路径。 */
+export interface MemoryHistoryInput {
+  query?: string;
+  from?: string;
+  to?: string;
   limit?: number;
 }
 
@@ -279,6 +290,10 @@ export interface MemoryFeedbackInput {
 
 /** project_memory_* 工具背后的宿主（Main 的记忆服务，host-invoke kind 'memory'，method 与方法名相同）；成功时 result 是给模型看的 JSON 结果 */
 export interface MemoryHost {
+  history(
+    input: MemoryHistoryInput,
+    signal?: AbortSignal
+  ): Promise<HostResult<{ result?: unknown }>>;
   write(input: MemoryWriteInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
   search(input: MemorySearchInput, signal?: AbortSignal): Promise<HostResult<{ result?: unknown }>>;
   feedback(

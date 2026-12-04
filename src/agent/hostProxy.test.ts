@@ -205,7 +205,7 @@ describe('host proxies', () => {
     expect(call).toHaveBeenLastCalledWith('reportDone', { outcome: 'failed', summary: 'blocked' });
   });
 
-  it('把 MemoryHost 的三个方法按名转发为 write / search / feedback，结果原样返回', async () => {
+  it('按名转发项目记忆与只读工作历史，结果原样返回', async () => {
     const call = vi.fn<HostCall>(async () => ({ ok: true, result: 'r' }));
     const host = memoryHostProxy(call);
     const signal = new AbortController().signal;
@@ -216,6 +216,12 @@ describe('host proxies', () => {
     expect(call).toHaveBeenLastCalledWith('search', { query: 'pnpm' }, undefined);
     await host.feedback({ id: 3, verdict: 'useful' }, signal);
     expect(call).toHaveBeenLastCalledWith('feedback', { id: 3, verdict: 'useful' }, signal);
-    expect(Object.keys(host).sort()).toEqual(['feedback', 'search', 'write']);
+    await host.history({ from: '2026-06-01', to: '2026-06-07' }, signal);
+    expect(call).toHaveBeenLastCalledWith(
+      'history',
+      { from: '2026-06-01', to: '2026-06-07' },
+      signal
+    );
+    expect(Object.keys(host).sort()).toEqual(['feedback', 'history', 'search', 'write']);
   });
 });

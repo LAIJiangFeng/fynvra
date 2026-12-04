@@ -331,7 +331,7 @@ export function Composer({ sessionId }: { sessionId: string }) {
     if (mentionKindOpen === 'workflow') void refreshWorkflows();
   }, [mentionKindOpen, refreshWorkflows]);
 
-  const busy = isBusy(status) || compacting || recovering;
+  const busy = isBusy(status) || compacting || recovering || stopping;
   // 灰字只在空闲、没队列 / 审批 / 图片 / 附件、没翻历史且草稿恰好是建议前缀时显示；它不进 draft，也不影响 canSend
   const ghostVisible =
     suggestion !== undefined &&

@@ -9,7 +9,7 @@ import { configureMainLocale, translate } from './i18n';
 import { registerIpcHandlers } from './ipc';
 import { getAppPluginRuntime, shutdownAppPlugins, startAppPlugins } from './ipc/appPlugins';
 import { getGitSetup } from './ipc/git';
-import { getMemoryService, memoryWorkspace, readSessionMessages } from './ipc/memory';
+import { getMemoryService } from './ipc/memory';
 import { getOrchestrationRegistry } from './ipc/orchestration';
 import { getRoleStore } from './ipc/roles';
 import { getAgentHost, getSessionAttachments, getSessionStore } from './ipc/sessions';
@@ -25,7 +25,6 @@ import { setChannelHost } from './services/channels/instance';
 import { collectLocalInfo } from './services/channels/localInfo';
 import { createChannelStore } from './services/channels/store';
 import { savedCommandEnvironment } from './services/commandNetwork';
-import { createExtractionRunner } from './services/memory/extraction';
 import { setPullRequestBodyExtension } from './services/orchestration/pullRequest';
 import {
   createWorktreesRootResolver,
@@ -44,20 +43,11 @@ const AGENT_SHUTDOWN_TIMEOUT_MS = 5_000;
 /** 渠道会话附件副本的定期清理间隔 */
 const CHANNEL_COPY_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-/** 项目记忆：过期清理定时器与验收后的提炼队列；任何失败只记日志，不挡应用启动 */
-function startProjectMemory(agentHost: ReturnType<typeof getAgentHost>): void {
+/** 启动记忆维护；失败时不挡应用启动。 */
+function startProjectMemory(): void {
   try {
     const memory = getMemoryService();
-    const runner = createExtractionRunner({
-      memory,
-      completeText: (input) => agentHost.completeText(input),
-      readSessionMessages,
-      workspace: memoryWorkspace,
-      preferences: () => getSettingsFile().read().preferences,
-    });
-    void runner.recover();
     memory.start();
-    getOrchestrationRegistry().onTaskAccepted((task) => runner.enqueue(task));
     app.on('will-quit', () => memory.stop());
   } catch (error) {
     console.error('[fynvra] 项目记忆启动失败', error);
@@ -240,7 +230,7 @@ if (!app.requestSingleInstanceLock()) {
       await channelHost
         .start()
         .catch((error: unknown) => console.error('[fynvra] 渠道宿主启动失败', error));
-      startProjectMemory(agentHost);
+      startProjectMemory();
       agentHost.start();
       // 会话记录已加载：先清一次渠道副本，之后每 6 小时一次
       void pruneChannelCopies();

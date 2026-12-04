@@ -570,7 +570,7 @@ describe('completeText', () => {
     const signal = new AbortController().signal;
     await expect(
       completeText(
-        modelWith(completeSimple),
+        { ...modelWith(completeSimple), thinking: 'medium' },
         { systemPrompt: 's', prompt: 'p', maxTokens: 9 },
         signal
       )
@@ -583,6 +583,42 @@ describe('completeText', () => {
       },
       { maxTokens: 9, maxRetries: 0, signal }
     );
+  });
+
+  it('仅在模型支持时把指定档位交给 SDK，不支持则不请求', async () => {
+    const completeSimple = vi.fn(async () => answer({}));
+    const signal = new AbortController().signal;
+    const base = modelWith(completeSimple);
+    const model: ResolvedModel = {
+      ...base,
+      model: { ...base.model, reasoning: true, thinkingLevelMap: { xhigh: 'xhigh', off: null } },
+    };
+    const input = { systemPrompt: 's', prompt: 'p', maxTokens: 9 };
+    await expect(completeText(model, { ...input, thinking: 'xhigh' }, signal)).resolves.toBe(
+      'hello'
+    );
+    expect(completeSimple).toHaveBeenCalledWith(model.model, expect.anything(), {
+      maxTokens: 9,
+      maxRetries: 0,
+      signal,
+      reasoning: 'xhigh',
+    });
+    await expect(completeText(model, { ...input, thinking: 'max' }, signal)).rejects.toThrow(
+      'does not support thinking max'
+    );
+    await expect(completeText(model, { ...input, thinking: 'off' }, signal)).rejects.toThrow(
+      'does not support thinking off'
+    );
+    expect(completeSimple).toHaveBeenCalledTimes(1);
+    const switchable = { ...model, model: { ...model.model, thinkingLevelMap: { off: 'none' } } };
+    await expect(completeText(switchable, { ...input, thinking: 'off' }, signal)).resolves.toBe(
+      'hello'
+    );
+    expect(completeSimple).toHaveBeenLastCalledWith(switchable.model, expect.anything(), {
+      maxTokens: 9,
+      maxRetries: 0,
+      signal,
+    });
   });
 
   it('模型报错或中止时抛出', async () => {

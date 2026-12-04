@@ -82,6 +82,49 @@ function setup(
 }
 
 describe('host-invoke round trip through the protocol', () => {
+  it('一次停止将取消送到正在等待的工具，不重放调用也不影响其他会话', async () => {
+    const waiting = Promise.withResolvers<AbortSignal | undefined>();
+    const env = setup(async ({ host }) => {
+      const controller = new AbortController();
+      const session = new ScriptedSession(async (text, emit) => {
+        if (text === '等待') await host?.listWorkers(controller.signal);
+        else emit({ type: 'text_delta', delta: text });
+      });
+      session.abort = async () => {
+        controller.abort();
+      };
+      return session;
+    });
+    const listWorkers = vi.fn<OrchestrationHost['listWorkers']>((signal) => {
+      waiting.resolve(signal);
+      return new Promise((resolve) =>
+        signal?.addEventListener('abort', () => resolve({ ok: false, error: '已取消' }), {
+          once: true,
+        })
+      );
+    });
+    env.host.setOrchestrationHostFactory(() => ({ listWorkers }) as unknown as OrchestrationHost);
+    const first = await env.host.create({ workspaceId: 'ws-1', roleId: 'orchestrator' });
+    const other = await env.host.create({ workspaceId: 'ws-1', roleId: 'orchestrator' });
+    if (!first.ok || !other.ok) throw new Error('未创建测试会话');
+    await env.host.prompt(first.session.id, '等待');
+    const signal = await waiting.promise;
+    await env.host.abort(first.session.id);
+    await env.host.prompt(other.session.id, '另一个会话');
+    await env.settled(other.session.id);
+    await env.settled(first.session.id);
+    expect(signal?.aborted).toBe(true);
+    expect(listWorkers).toHaveBeenCalledTimes(1);
+    expect(env.events(first.session.id).at(-1)).toMatchObject({
+      type: 'agent_settled',
+      aborted: true,
+    });
+    expect(env.events(other.session.id).at(-1)).toMatchObject({
+      type: 'agent_settled',
+      aborted: false,
+    });
+  });
+
   it('runs an orchestration tool call on the Main host and hands the result back to the session', async () => {
     const openSession: OpenSession = async ({ host }) =>
       new ScriptedSession(async (_text, emit) => {

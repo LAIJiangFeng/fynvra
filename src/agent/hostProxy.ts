@@ -171,6 +171,7 @@ export function configHostProxy(call: HostCall): ConfigHost {
 /** project_memory_* 背后的记忆宿主（kind: 'memory'，method 与方法名相同）；权限由 Main 按会话记录判断 */
 export function memoryHostProxy(call: HostCall): MemoryHost {
   return {
+    history: (input, signal) => forward(call('history', input, signal)),
     write: (input, signal) => forward(call('write', input, signal)),
     search: (input, signal) => forward(call('search', input, signal)),
     feedback: (input, signal) => forward(call('feedback', input, signal)),
