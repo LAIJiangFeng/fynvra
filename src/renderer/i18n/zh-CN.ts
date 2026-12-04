@@ -914,7 +914,7 @@ export const zhCN = {
       settingsTitle: '设置',
       enabled: '项目记忆',
       enabledHint:
-        '开启后，新会话默认只带入少量固定约定，其余记忆按需查找。总结条目时使用当前对话模型。',
+        '开启后，新会话默认只带入少量固定约定，其余记忆按需查找。总结条目时使用当前对话模型',
       expireDays: '多少天没用就过期',
       expireDaysHint: '7–365 天。你手动添加的、亲口要求记住的不会过期',
       listTitle: '记忆列表',
