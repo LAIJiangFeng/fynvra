@@ -953,7 +953,7 @@ export const en: MessagesShape<typeof zhCN> = {
       settingsTitle: 'Settings',
       enabled: 'Project memory',
       enabledHint:
-        'New sessions include only a few standing conventions by default. Other memories are looked up as needed. Entry summaries use the current conversation’s model.',
+        'New sessions include only a few standing conventions by default. Other memories are looked up as needed. Entry summaries use the current conversation’s model',
       expireDays: 'Expire after unused days',
       expireDaysHint:
         '7–365 days. Entries you added yourself or explicitly asked to remember never expire',
