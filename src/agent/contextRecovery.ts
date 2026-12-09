@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { ImageContent } from '@earendil-works/pi-ai';
+import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import type { NormalizedSubscription } from '@fynvra/agent-runtime';
 import type { CompactionState, ContextRuntimeSnapshot, FynvraSessionEvent } from '@fynvra/core';
+import { AGY_API_ID } from '@shared/agy/constants';
 import { asRecord } from '@shared/guards';
 import type { ChatImage } from '@shared/types/chat';
 import { parseChatImages, stripImageHints } from '@shared/types/chat';
 import type { CompactionStrategy } from '@shared/types/settings';
+import { resolveAgyContextTokens } from './agy/protocol';
 import { type SlashCommandRun, startExtensionCommand } from './slashCommands';
 import { parseWrapupResult } from './wrapupResult';
 
@@ -14,6 +16,82 @@ const CHECKPOINT = 'fynvra-context-recovery';
 const BLOCKED = 'Context recovery required. Retry context recovery before continuing.';
 const COMPACTION_FAILED =
   'Context compaction failed; the conversation is kept. Send a message to try again.';
+
+function isAssistantMessage(
+  msg: AgentSession['messages'][number] | undefined
+): msg is AssistantMessage {
+  return Boolean(msg && msg.role === 'assistant');
+}
+
+function messageContentChars(msg: AgentSession['messages'][number]): number {
+  let chars = 0;
+  if (!('content' in msg) || !Array.isArray(msg.content)) return 0;
+  for (const part of msg.content) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      chars += part.text.length;
+    } else if (part.type === 'thinking' && typeof part.thinking === 'string') {
+      chars += part.thinking.length;
+    } else if (part.type === 'toolCall') {
+      chars += JSON.stringify(part.arguments ?? {}).length;
+    }
+  }
+  return chars;
+}
+
+/**
+ * Older `.jsonl` transcripts for `agy-acp` stored the multi-step cumulative billing sum
+ * directly in the final assistant `usage.totalTokens` after `toolUse` turns with `totalTokens === 0`.
+ * Re-estimate single-point occupancy on read without mutating billing fields (`input`/`output`/cache).
+ */
+function effectiveContextTokens(session: AgentSession): number | null {
+  const raw = session.getContextUsage()?.tokens ?? null;
+  if (raw === null) return null;
+
+  const messages = session.messages;
+  let lastIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (isAssistantMessage(msg) && msg.stopReason !== 'aborted' && msg.stopReason !== 'error') {
+      lastIndex = i;
+      break;
+    }
+  }
+  if (lastIndex < 0) return raw;
+
+  const lastAssistant = messages[lastIndex] as AssistantMessage;
+  if (lastAssistant.api !== AGY_API_ID) return raw;
+
+  let zeroToolCalls = 0;
+  let turnDeltaChars = messageContentChars(lastAssistant);
+  for (let i = lastIndex - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || msg.role === 'user' || msg.role === 'compactionSummary') break;
+    if (
+      isAssistantMessage(msg) &&
+      msg.api === AGY_API_ID &&
+      msg.stopReason === 'toolUse' &&
+      msg.usage.totalTokens === 0
+    ) {
+      zeroToolCalls += 1;
+      turnDeltaChars += messageContentChars(msg);
+    } else if (msg.role === 'toolResult') {
+      turnDeltaChars += messageContentChars(msg);
+    }
+  }
+
+  const { input, output, cacheRead, cacheWrite, totalTokens } = lastAssistant.usage;
+  const billingSum = input + output + cacheRead + cacheWrite;
+  if (zeroToolCalls > 0 && billingSum > 0 && totalTokens >= billingSum) {
+    return resolveAgyContextTokens({
+      usage: { input, output, cacheRead, cacheWrite, totalTokens },
+      steps: zeroToolCalls + 1,
+      turnDeltaChars,
+    });
+  }
+  return raw;
+}
+
 interface PendingInput {
   text: string;
   images?: ChatImage[];
@@ -142,10 +220,9 @@ export function createContextRecovery({
     });
   }
   function snapshot(): ContextRuntimeSnapshot {
-    const usage = session.getContextUsage();
+    const tokens = effectiveContextTokens(session);
     const window = contextWindow();
     const settings = session.settingsManager.getCompactionSettings(session.model);
-    const tokens = usage?.tokens ?? null;
     const source = windowSource?.();
     return {
       configuredStrategy: strategy,
@@ -244,7 +321,7 @@ export function createContextRecovery({
     cancelWrapup('timeout');
   }
   function overThreshold() {
-    const tokens = session.getContextUsage()?.tokens;
+    const tokens = effectiveContextTokens(session);
     const { reserveTokens } = session.settingsManager.getCompactionSettings(session.model);
     return tokens == null || tokens > contextWindow() - reserveTokens;
   }

@@ -1,6 +1,15 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { type Components, defaultUrlTransform, type UrlTransform } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { MENU_ICONS, type MenuItem, TreeContextMenu } from '@/components/files/FileTreeContextMenu';
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
@@ -9,18 +18,23 @@ import {
   ChatFileLinkError,
   type ChatLinkError,
   externalChatLink,
+  extractInlineChatReference,
   locateChatFile,
   openChatFileLink,
   openOutsideChatFile,
+  remarkChatFileLinks,
 } from '@/lib/chatFileLinks';
+import { activateWorkspaceBrowserForHtml } from '@/lib/openHtmlPreview';
+import { cn } from '@/lib/utils';
 import { filesStoreFor } from '@/stores/files';
 import { findSession, useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { ensureWorkspaceTabs, selectWorkspaceTab } from '@/stores/workspaceTabs';
-import { Markdown } from './Markdown';
+import { MARKDOWN_LINK_CLASS, Markdown } from './Markdown';
 
-const LINK_CLASS = 'font-medium text-primary underline underline-offset-4';
 const chatHrefs = new WeakMap<object, string>();
+const CHAT_REMARK_PLUGINS = [remarkGfm, remarkChatFileLinks];
+const InsideChatLinkContext = createContext(false);
 
 /** 原始 href 只按 AST 节点弱关联，不落到 DOM 属性；其他 URL 继续使用默认过滤。 */
 export const chatUrlTransform: UrlTransform = (value, key, node) => {
@@ -78,11 +92,13 @@ function ChatFileLink({
   context,
   children,
   title,
+  className,
 }: {
   reference: string;
   context: ChatFileContext | undefined;
   children: ReactNode;
   title?: string;
+  className?: string;
 }) {
   const t = useT();
   const [pending, setPending] = useState(false);
@@ -107,8 +123,14 @@ function ChatFileLink({
   const external = externalChatLink(reference);
   if (external)
     return (
-      <a href={external} target="_blank" rel="noreferrer" title={title} className={LINK_CLASS}>
-        {children}
+      <a
+        href={external}
+        target="_blank"
+        rel="noreferrer"
+        title={title}
+        className={cn(MARKDOWN_LINK_CLASS, className)}
+      >
+        <InsideChatLinkContext.Provider value={true}>{children}</InsideChatLinkContext.Provider>
       </a>
     );
 
@@ -163,7 +185,15 @@ function ChatFileLink({
           selectWorkspaceTab(workspaceId, `file:${entry.id}`);
           await opening;
         },
-        isCurrent
+        isCurrent,
+        async (workspaceId) => {
+          await ensureWorkspaceTabs(workspaceId);
+          if (!isCurrent()) return;
+          if (!useWorkspacesStore.getState().workspaces.some((item) => item.id === workspaceId))
+            throw new ChatFileLinkError('workspaceNotFound');
+          useWorkspacesStore.getState().select(workspaceId);
+          await activateWorkspaceBrowserForHtml(workspaceId);
+        }
       )
     );
 
@@ -229,7 +259,7 @@ function ChatFileLink({
       <button
         type="button"
         title={title ?? reference}
-        className={LINK_CLASS}
+        className={cn(MARKDOWN_LINK_CLASS, className)}
         disabled={pending}
         onClick={() => void open()}
         onContextMenu={(event) => {
@@ -237,7 +267,7 @@ function ChatFileLink({
           setMenu({ x: event.clientX, y: event.clientY });
         }}
       >
-        {children}
+        <InsideChatLinkContext.Provider value={true}>{children}</InsideChatLinkContext.Provider>
       </button>
       {pending && (
         <span role="status" className="ml-2 text-muted-foreground text-xs">
@@ -261,6 +291,57 @@ function ChatFileLink({
           document.body
         )}
     </span>
+  );
+}
+
+/** 行内代码识别：处于链接内时去掉灰底不重复套按钮；纯文件名与完整 URL 高亮为一键打开链接。 */
+function ChatInlineCode({
+  className,
+  children,
+  context,
+}: {
+  className?: string;
+  children: ReactNode;
+  context: ChatFileContext | undefined;
+}) {
+  const insideLink = useContext(InsideChatLinkContext);
+  if (insideLink) {
+    return <code className={cn('font-mono text-[0.92em]', className)}>{children}</code>;
+  }
+  const raw =
+    typeof children === 'string'
+      ? children
+      : Array.isArray(children) && children.every((item) => typeof item === 'string')
+        ? children.join('')
+        : '';
+  const matched = !className && raw ? extractInlineChatReference(raw) : null;
+  if (matched?.kind === 'external') {
+    return (
+      <a
+        href={matched.url}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(MARKDOWN_LINK_CLASS, 'font-mono text-[0.9em]')}
+      >
+        {children}
+      </a>
+    );
+  }
+  if (matched?.kind === 'file') {
+    return (
+      <ChatFileLink
+        reference={matched.reference}
+        context={context}
+        className="font-mono text-[0.9em]"
+      >
+        {children}
+      </ChatFileLink>
+    );
+  }
+  return (
+    <code className={cn('rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]', className)}>
+      {children}
+    </code>
   );
 }
 
@@ -317,6 +398,11 @@ export function ChatMarkdown({
           {children}
         </ChatFileLink>
       ),
+      code: ({ className, children }) => (
+        <ChatInlineCode className={className} context={context}>
+          {children}
+        </ChatInlineCode>
+      ),
     }),
     [context]
   );
@@ -324,6 +410,7 @@ export function ChatMarkdown({
     <Markdown
       text={text}
       streaming={streaming}
+      remarkPlugins={CHAT_REMARK_PLUGINS}
       components={components}
       urlTransform={chatUrlTransform}
       cacheKey={context ? `${id}\u0000${workspaceId}\u0000${cwd}\u0000${worktreeId ?? ''}` : ''}

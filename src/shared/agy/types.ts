@@ -86,6 +86,7 @@ export interface AgyTurnUsage {
   cacheWrite: number;
   totalTokens: number;
   contextTokens?: number;
+  contextWindow?: number;
 }
 
 export interface AgyTranslatorState {
@@ -94,6 +95,10 @@ export interface AgyTranslatorState {
   tools: AgyToolCard[];
   hiddenIds: string[];
   context?: AgyContextUsage;
+  /** Number of internal LLM call rounds observed in this turn (starts at 1). */
+  steps?: number;
+  /** True once >=1 tool settled in the current step and may advance `steps` when all foreground tools settle. */
+  stepHadSettledTool?: boolean;
 }
 
 export type AgyTranslatorEffect =

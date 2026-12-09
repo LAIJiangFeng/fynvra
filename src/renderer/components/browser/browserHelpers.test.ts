@@ -3,6 +3,8 @@ import {
   appendTextToDraft,
   doesOverlayOccludeViewport,
   formatBrowserLogsForChat,
+  formatReadableBrowserUrl,
+  isWorkspacePreviewUrl,
   type OverlayCandidateLike,
   rectsIntersect,
 } from './browserHelpers';
@@ -168,5 +170,36 @@ describe('browserHelpers', () => {
     expect(
       doesOverlayOccludeViewport(makeCandidate({ role: 'menu', insideTooltip: true }), viewport)
     ).toBe(false);
+  });
+
+  it('decodes workspace preview URLs safely for display and detects preview origin', () => {
+    const encoded =
+      'http://127.0.0.1:51234/_ws/abc123token/docs/%E4%BA%A7%E5%93%81%E5%8E%9F%E5%9E%8B/%E6%BC%94%E7%A4%BA%E5%AF%BC%E8%88%AA.html';
+    expect(formatReadableBrowserUrl(encoded)).toBe(
+      'http://127.0.0.1:51234/_ws/abc123token/docs/产品原型/演示导航.html'
+    );
+    // Preserves %23 / %3F reserved sequences and rejects control characters / invalid encoding
+    expect(formatReadableBrowserUrl('http://127.0.0.1:51234/_ws/tok/page%23a%3Fb.html')).toBe(
+      'http://127.0.0.1:51234/_ws/tok/page%23a%3Fb.html'
+    );
+    expect(formatReadableBrowserUrl('http://127.0.0.1:51234/_ws/tok/bad%00.html')).toBe(
+      'http://127.0.0.1:51234/_ws/tok/bad%00.html'
+    );
+    expect(formatReadableBrowserUrl('http://127.0.0.1:51234/_ws/tok/%zz.html')).toBe(
+      'http://127.0.0.1:51234/_ws/tok/%zz.html'
+    );
+    expect(formatReadableBrowserUrl('')).toBe('');
+
+    expect(isWorkspacePreviewUrl(encoded)).toBe(true);
+    expect(isWorkspacePreviewUrl('http://localhost:5173/_ws/tok/index.html')).toBe(false);
+    expect(isWorkspacePreviewUrl('https://127.0.0.1:51234/_ws/tok/index.html')).toBe(false);
+    expect(isWorkspacePreviewUrl('http://127.0.0.1:51234/api/health')).toBe(false);
+
+    const logBlock = formatBrowserLogsForChat(
+      encoded,
+      [{ id: 1, level: 'error', message: 'boom', timestamp: 1 }],
+      'Browser console'
+    );
+    expect(logBlock).toContain('docs/产品原型/演示导航.html');
   });
 });

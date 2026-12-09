@@ -1,29 +1,28 @@
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFilesService } from './files';
+import { createFilesService, type FilesHtmlTarget } from './files';
 
-describe('工作区 HTML 默认浏览器入口', () => {
+describe('工作区 HTML 内置浏览器入口', () => {
   let base: string;
   let root: string;
   let registered: boolean;
   let service: ReturnType<typeof createFilesService>;
-  const openExternal = vi.fn<(_: string) => Promise<void>>();
+  const openHtml = vi.fn<(_: FilesHtmlTarget) => Promise<void>>();
 
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'fynvra-html-'));
     root = join(base, 'repo');
     await mkdir(root);
     registered = true;
-    openExternal.mockReset().mockResolvedValue(undefined);
+    openHtml.mockReset().mockResolvedValue(undefined);
     service = createFilesService({
       getWorkspace: (id) =>
         registered && ['ws', 'other'].includes(id)
           ? { id, name: 'repo', repoPath: root, vcs: 'none' }
           : undefined,
-      shell: { reveal: vi.fn(), copyFiles: vi.fn(), trash: vi.fn(), openExternal },
+      shell: { reveal: vi.fn(), copyFiles: vi.fn(), trash: vi.fn(), openHtml },
     });
   });
   afterEach(async () => {
@@ -39,18 +38,17 @@ describe('工作区 HTML 默认浏览器入口', () => {
   }
 
   it.each(['平台与商户清单.HTML', 'page with space.htm', 'page#anchor.html'])(
-    '仅将真实网页文件编码为 file URL：%s',
+    '仅将真实网页文件交给工作区浏览器预览：%s',
     async (name) => {
       const path = join(root, name);
       await writeFile(path, '<html>test</html>');
       const input = await ref(name);
       expect(await service.openHtml(input)).toEqual({ ok: true });
-      expect(openExternal).toHaveBeenCalledExactlyOnceWith(
-        pathToFileURL(await realpath(path)).href
-      );
-      const url = new URL(openExternal.mock.calls[0][0]);
-      expect(url.hash).toBe('');
-      expect(url.search).toBe('');
+      expect(openHtml).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: 'ws',
+        rootPath: await realpath(root),
+        relativePath: name,
+      });
       // 浏览器入口不改变树中 HTML 源码读取。
       expect(await service.read({ workspaceId: 'ws', fileId: input.entryId })).toMatchObject({
         ok: true,
@@ -80,7 +78,7 @@ describe('工作区 HTML 默认浏览器入口', () => {
     });
     registered = false;
     expect(await service.openHtml(input)).toEqual({ ok: false, error: 'workspaceNotFound' });
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openHtml).not.toHaveBeenCalled();
   });
 
   it('扩展名白名单拒绝普通文本、可执行程序、伪装后缀和目录', async () => {
@@ -93,7 +91,7 @@ describe('工作区 HTML 默认浏览器入口', () => {
       ok: false,
       error: 'notFile',
     });
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openHtml).not.toHaveBeenCalled();
   });
 
   it('重新校验旧 id 的文件类型、缺失和重命名后的扩展名', async () => {
@@ -106,7 +104,7 @@ describe('工作区 HTML 默认浏览器入口', () => {
     expect(await service.openHtml(input)).toEqual({ ok: false, error: 'entryNotFound' });
     await mkdir(join(root, 'page.html'));
     expect(await service.openHtml(input)).toEqual({ ok: false, error: 'notFile' });
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openHtml).not.toHaveBeenCalled();
   });
 
   it('父目录被替换为外部 junction/symlink 后拒绝旧 id', async () => {
@@ -121,10 +119,10 @@ describe('工作区 HTML 默认浏览器入口', () => {
     await rename(directory, join(root, 'old-docs'));
     await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir');
     expect(await service.openHtml(input)).toEqual({ ok: false, error: 'outsideWorkspace' });
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openHtml).not.toHaveBeenCalled();
   });
 
-  it('符号链接条目不会被交给外部程序，启动失败仅返回通用错误', async () => {
+  it('符号链接条目不会被打开，启动失败仅返回通用错误', async () => {
     await mkdir(join(root, 'target'));
     await symlink(
       join(root, 'target'),
@@ -135,9 +133,9 @@ describe('工作区 HTML 默认浏览器入口', () => {
       ok: false,
       error: 'notFile',
     });
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openHtml).not.toHaveBeenCalled();
     await writeFile(join(root, 'page.html'), 'test');
-    openExternal.mockRejectedValueOnce(new Error('private details'));
+    openHtml.mockRejectedValueOnce(new Error('private details'));
     expect(await service.openHtml(await ref('page.html'))).toEqual({
       ok: false,
       error: 'unavailable',

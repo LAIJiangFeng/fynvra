@@ -1,5 +1,5 @@
-import type { WorkspaceFileEntry } from '@shared/types/files';
-import { FileCode2, Loader2, RefreshCw, Save } from 'lucide-react';
+import type { FileError, WorkspaceFileEntry } from '@shared/types/files';
+import { FileCode2, Globe, Loader2, RefreshCw, Save } from 'lucide-react';
 import {
   lazy,
   Suspense,
@@ -12,8 +12,15 @@ import {
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
 import { matchAction } from '@/lib/keybindings';
+import { openEntryInWorkspaceBrowser, reloadWorkspacePreviewIfActive } from '@/lib/openHtmlPreview';
 import { cn } from '@/lib/utils';
-import { type FileMode, type FilesStore, isFileDirty, isMarkdown } from '@/stores/files';
+import {
+  type FileMode,
+  type FilesStore,
+  isFileDirty,
+  isHtmlFile,
+  isMarkdown,
+} from '@/stores/files';
 import { FileMarkdownPreview } from './FileMarkdownPreview';
 import ImagePreview from './ImagePreview';
 import { PreviewFindBar } from './PreviewFindBar';
@@ -54,8 +61,13 @@ export function FilePane({
   const previewRef = useRef<HTMLElement>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findSignal, setFindSignal] = useState(0);
+  const [browserError, setBrowserError] = useState<FileError | 'restartRequired' | null>(null);
+  const saveCurrentFile = async () => {
+    const ok = await store.getState().saveFile(file.id);
+    if (ok) reloadWorkspacePreviewIfActive(store.getState().workspaceId);
+  };
   const save = useEffectEvent(() => {
-    void store.getState().saveFile(file.id);
+    void saveCurrentFile();
   });
   /** 查找（默认 Ctrl/Cmd+F）：预览模式总是打开查找条；双栏仅在焦点不在编辑器时；源码模式交给 CodeMirror */
   const openFind = useEffectEvent((event: KeyboardEvent) => {
@@ -69,6 +81,10 @@ export function FilePane({
   useEffect(() => {
     if (!active || !findable) setFindOpen(false);
   }, [active, findable]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换打开文件时清除上次预览失败提示
+  useEffect(() => {
+    setBrowserError(null);
+  }, [file.id]);
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
@@ -117,6 +133,22 @@ export function FilePane({
             ))}
           </fieldset>
         )}
+        {isHtmlFile(file.name) && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => {
+              setBrowserError(null);
+              void openEntryInWorkspaceBrowser(store, file).then((result) => {
+                if (!result.ok) setBrowserError(result.error);
+              });
+            }}
+          >
+            <Globe className="size-3.5" />
+            {t('files.openInBrowser')}
+          </Button>
+        )}
         {preview?.kind === 'text' && !readOnly ? (
           <>
             <span role="status" className="text-muted-foreground">
@@ -127,7 +159,7 @@ export function FilePane({
               size="sm"
               className="h-7 px-2 text-xs"
               disabled={!dirty || current?.saving}
-              onClick={() => void store.getState().saveFile(file.id)}
+              onClick={() => void saveCurrentFile()}
               title={t('files.saveHint')}
             >
               {current?.saving ? (
@@ -155,6 +187,11 @@ export function FilePane({
       {current?.saveError && (
         <div role="alert" className="border-b bg-destructive/10 px-4 py-2 text-destructive text-xs">
           {t(`files.errors.${current.saveError}`)}
+        </div>
+      )}
+      {browserError && (
+        <div role="alert" className="border-b bg-destructive/10 px-4 py-2 text-destructive text-xs">
+          {t(`files.errors.${browserError}`)}
         </div>
       )}
       {current?.error ? (

@@ -49,10 +49,11 @@ import {
   normalizeAgyToolName,
   stopReasonFromAgy,
 } from '@shared/agy/translator';
-import type { AgyPromptMessage, AgyToolCard } from '@shared/agy/types';
+import type { AgyContextUsage, AgyPromptMessage, AgyToolCard } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import { type HostMcpCallResult, type HostMcpRegistration, registerHostMcpRoute } from './hostMcp';
+import { resolveAgyContextTokens } from './protocol';
 import { closeAgySession, getOrOpenAgySession } from './registry';
 import { type AgySession, openAgySession } from './session';
 import { createAgySessionStore } from './sessionStore';
@@ -73,7 +74,8 @@ type SessionAgentTool = AgentSession['agent']['state']['tools'][number];
 type SessionToolResult = Awaited<ReturnType<SessionAgentTool['execute']>>;
 
 export interface AgyBridgeAttachment {
-  onModelChanged(api: string): void;
+  onModelChanged(api: string, modelId?: string): void;
+  getContextWindow(): number | undefined;
   dispose(): Promise<void>;
 }
 
@@ -87,6 +89,7 @@ export interface AttachAgyBridgeOptions {
   getPlanMode: () => boolean;
   getConfirmDangerousActions: () => boolean;
   requestApproval: ApprovalRequestFn;
+  onContextUpdated?: () => void;
 }
 
 interface SettledToolPair {
@@ -168,6 +171,9 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   let turnDepth = 0;
   let activeTracker: ActiveTurnToolTracker | undefined;
   const activeAssistantRef: { current?: AssistantMessage } = {};
+  let reportedContextWindow: number | undefined;
+  let currentModelId: string | undefined = session.model?.id;
+  let lastTurnAssistant: AssistantMessage | undefined;
   const pendingSettledBatches: SettledToolPair[][] = [];
   const syntheticListeners = new Set<(event: AgentSessionEvent) => void>();
 
@@ -472,10 +478,26 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
     return agyPermissionOutcome(choice, request.options);
   };
 
+  const handleContextUsage = (ctx: AgyContextUsage) => {
+    let changed = false;
+    if (ctx.size && ctx.size > 0 && ctx.size !== reportedContextWindow) {
+      reportedContextWindow = ctx.size;
+      changed = true;
+    }
+    if (!activeAssistantRef.current && lastTurnAssistant && ctx.used > 0) {
+      const nextUsed = Math.round(ctx.used);
+      if (lastTurnAssistant.usage.totalTokens !== nextUsed) {
+        lastTurnAssistant.usage = { ...lastTurnAssistant.usage, totalTokens: nextUsed };
+        changed = true;
+      }
+    }
+    if (changed) options.onContextUpdated?.();
+  };
+
   const getAgySession = async (systemAppendText: string): Promise<AgySession> => {
     const route = await ensureHostMcpRoute();
     const { binaryPath } = getAgyWorkerConfig();
-    return getOrOpenAgySession(sessionId, spec.cwd, () =>
+    const agySession = await getOrOpenAgySession(sessionId, spec.cwd, () =>
       openAgySession({
         fynvraSessionId: sessionId,
         cwd: spec.cwd,
@@ -492,9 +514,12 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
         systemAppend: systemAppendText,
         allowedReadRoots,
         sessionStore,
+        onContextUsage: handleContextUsage,
         onPermissionRequest: handlePermission,
       })
     );
+    agySession.setContextUsageListener(handleContextUsage);
+    return agySession;
   };
 
   const recordNativeCards = (tracker: ActiveTurnToolTracker, cards: readonly AgyToolCard[]) => {
@@ -717,20 +742,46 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
         flushDanglingNativeTools(stopReason === 'aborted');
         closeOpenBlocks();
 
-        assistantMsg.usage = {
-          input: turnResult.usage.input,
-          output: turnResult.usage.output,
-          cacheRead: turnResult.usage.cacheRead,
-          cacheWrite: turnResult.usage.cacheWrite,
-          totalTokens: turnResult.usage.totalTokens,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        };
-
         const settledBatch: SettledToolPair[] = [];
         for (const id of tracker.order) {
           const pair = tracker.pairs.get(id);
           if (pair) settledBatch.push(pair);
         }
+
+        if (turnResult.usage.contextWindow && turnResult.usage.contextWindow > 0) {
+          reportedContextWindow = turnResult.usage.contextWindow;
+        }
+
+        let turnDeltaChars =
+          turnResult.state.text.length +
+          turnResult.state.thinking.length +
+          (turnResult.servedReadChars ?? 0);
+        for (const pair of settledBatch) {
+          turnDeltaChars += JSON.stringify(pair.toolCall.arguments ?? {}).length;
+          for (const block of pair.toolResult.content) {
+            if (block.type === 'text') turnDeltaChars += block.text.length;
+          }
+        }
+        const effectiveSteps = Math.max(
+          turnResult.state.steps ?? 1,
+          settledBatch.length > 0 ? 2 : 1
+        );
+        const contextTokens = resolveAgyContextTokens({
+          usage: turnResult.usage,
+          steps: effectiveSteps,
+          turnDeltaChars,
+        });
+
+        assistantMsg.usage = {
+          input: turnResult.usage.input,
+          output: turnResult.usage.output,
+          cacheRead: turnResult.usage.cacheRead,
+          cacheWrite: turnResult.usage.cacheWrite,
+          totalTokens: contextTokens,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        };
+        lastTurnAssistant = assistantMsg;
+
         if (settledBatch.length > 0) {
           pendingSettledBatches.push(settledBatch);
         }
@@ -790,9 +841,15 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   }
 
   return {
-    onModelChanged(api) {
+    onModelChanged(api, modelId) {
       syncCompactionOverride(api);
+      if (api !== AGY_API_ID || (modelId && modelId !== currentModelId)) {
+        reportedContextWindow = undefined;
+        lastTurnAssistant = undefined;
+      }
+      currentModelId = modelId;
     },
+    getContextWindow: () => reportedContextWindow,
     async dispose() {
       mcpRoute?.close();
       mcpRoute = undefined;

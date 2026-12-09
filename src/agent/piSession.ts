@@ -242,6 +242,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           getPlanMode: () => planMode,
           getConfirmDangerousActions: () => confirmDangerousActions,
           requestApproval: approval?.request ?? (async () => 'deny'),
+          onContextUpdated: () => recoveryGate?.publish(),
         })
       : undefined;
     const recovery = createContextRecovery({
@@ -249,7 +250,13 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       strategy,
       ...(magic ? { magicReady: () => magic.assertReady() } : {}),
       timeoutMs,
-      contextWindow: () => activeModel.model?.contextWindow ?? 0,
+      contextWindow: () => {
+        if (activeModel.model?.api === AGY_API_ID) {
+          const reported = agyBridge?.getContextWindow();
+          if (reported && reported > 0) return reported;
+        }
+        return activeModel.model?.contextWindow ?? 0;
+      },
       windowSource: () => activeModel.windowSource,
       log: logContext,
       mcpServers: spec.mcpServers.map((server) => server.name),
@@ -339,7 +346,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         // Fast 与模型 / 档位独立：下一次请求起按新切换的值；不支持的协议在请求时也不会带字段
         setFastMode(next.fastMode === true);
         activeModel = resolved;
-        agyBridge?.onModelChanged(resolved.model?.api);
+        agyBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
         if (resolved.model?.api !== AGY_API_ID) {
           void closeAgySession(identity.sessionId);
         }

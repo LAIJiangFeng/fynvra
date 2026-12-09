@@ -19,8 +19,9 @@ export function parseChatFilePath(reference: string): ChatPathResult {
     reference.startsWith('#')
   )
     return fail('invalidLink');
-  if (/[?#]/.test(reference)) return fail('unsupportedParameters');
-  let path = reference;
+  const withoutLineAnchor = reference.replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i, '');
+  if (/[?#]/.test(withoutLineAnchor)) return fail('unsupportedParameters');
+  let path = withoutLineAnchor;
   const fileUrl = /^file:/i.test(path);
   if (fileUrl) {
     try {
