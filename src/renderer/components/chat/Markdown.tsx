@@ -16,6 +16,9 @@ import { CodeBlock } from './CodeBlock';
 import { CharLru } from './highlighter';
 import { MermaidBlock } from './MermaidBlock';
 
+export const MARKDOWN_LINK_CLASS =
+  'cursor-pointer font-medium text-link underline decoration-link/45 underline-offset-4 transition-colors hover:text-link-hover hover:decoration-link-hover disabled:cursor-wait disabled:opacity-60';
+
 const REMARK_PLUGINS = [remarkGfm];
 
 /**
@@ -94,12 +97,7 @@ function componentsFor(streaming: boolean): Components {
       </code>
     ),
     a: ({ href, children }) => (
-      <a
-        href={href}
-        target="_blank"
-        rel="noreferrer"
-        className="font-medium text-primary underline underline-offset-4"
-      >
+      <a href={href} target="_blank" rel="noreferrer" className={MARKDOWN_LINK_CLASS}>
         {children}
       </a>
     ),
@@ -194,6 +192,7 @@ export const Markdown = memo(function Markdown({
   text,
   streaming = false,
   className,
+  remarkPlugins,
   rehypePlugins,
   components,
   urlTransform,
@@ -203,6 +202,8 @@ export const Markdown = memo(function Markdown({
   text: string;
   streaming?: boolean;
   className?: string;
+  /** 可选覆盖 Remark 插件列表（如聊天自动文件链接）；省略则使用默认 GFM。 */
+  remarkPlugins?: Options['remarkPlugins'];
   /** 文件预览显式提供 raw → sanitize；聊天保持默认解析行为。 */
   rehypePlugins?: Options['rehypePlugins'];
   components?: Components;
@@ -222,13 +223,13 @@ export const Markdown = memo(function Markdown({
   );
   const key =
     !streaming && cacheKey !== undefined
-      ? `${html ? 'h' : 't'}\u0000${cacheKey}\u0000${text}`
+      ? `${html ? 'h' : 't'}${remarkPlugins ? 'r' : ''}\u0000${cacheKey}\u0000${text}`
       : null;
   let content = key ? rendered.get(key) : undefined;
   if (!content) {
     // react-markdown 是同步、无 hook 的函数，直接调用拿到元素树才能缓存
     content = ReactMarkdown({
-      remarkPlugins: REMARK_PLUGINS,
+      remarkPlugins: remarkPlugins ?? REMARK_PLUGINS,
       rehypePlugins: html ? README_PLUGINS : rehypePlugins,
       components: renderers,
       urlTransform,

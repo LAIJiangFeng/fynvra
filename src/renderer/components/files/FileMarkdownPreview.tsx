@@ -3,9 +3,10 @@ import { type ComponentProps, useEffect, useMemo, useRef, useState } from 'react
 import type { Components, Options } from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { type Options as SanitizeOptions } from 'rehype-sanitize';
-import { Markdown } from '@/components/chat/Markdown';
+import { MARKDOWN_LINK_CLASS, Markdown } from '@/components/chat/Markdown';
 import type { MarkdownReferences } from '@/lib/markdownPreview';
-import type { FilesStore } from '@/stores/files';
+import { openEntryInWorkspaceBrowser } from '@/lib/openHtmlPreview';
+import { type FilesStore, isHtmlFile } from '@/stores/files';
 
 const ALIGN: [string, string, string, string] = ['align', 'left', 'center', 'right'];
 const HTML_SCHEMA: SanitizeOptions = {
@@ -99,7 +100,6 @@ const HTML_SCHEMA: SanitizeOptions = {
 };
 // 顺序不可交换：先解析 HTML，再过滤整个 HAST（包括普通 Markdown 产生的节点）。
 const HTML_PLUGINS: Options['rehypePlugins'] = [rehypeRaw, [rehypeSanitize, HTML_SCHEMA]];
-const LINK_CLASS = 'font-medium text-primary underline underline-offset-4';
 
 function externalLink(href: string): string | null {
   if (!/^https?:\/\//i.test(href)) return null;
@@ -150,7 +150,7 @@ export function FileMarkdownPreview({
               target="_blank"
               rel="noreferrer"
               title={title}
-              className={LINK_CLASS}
+              className={MARKDOWN_LINK_CLASS}
             >
               {children}
             </a>
@@ -162,7 +162,7 @@ export function FileMarkdownPreview({
           <button
             type="button"
             title={title}
-            className={LINK_CLASS}
+            className={MARKDOWN_LINK_CLASS}
             onClick={async () => {
               const request = Symbol();
               pendingLink.current = request;
@@ -176,7 +176,9 @@ export function FileMarkdownPreview({
                   (source) => source.id === file.id && source.relativePath === file.relativePath
                 )
               )
-                void state.openFile(entry);
+                void (isHtmlFile(entry.name)
+                  ? openEntryInWorkspaceBrowser(store, entry)
+                  : state.openFile(entry));
             }}
           >
             {children}

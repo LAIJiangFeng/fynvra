@@ -40,6 +40,7 @@ export const ORCHESTRATOR_SYSTEM_PROMPT = [
   '   (checks run, files changed, merge commit) and anything unresolved or left for them to verify.',
   '',
   'Reply to the user in the language they use.',
+  'When you mention workspace files in your reply, link them with Markdown links using the basename as label and the workspace-relative path as target (for example `[App.tsx](src/renderer/App.tsx)`), so the user can open or preview them in one click.',
 ].join('\n');
 
 function deepFreeze<T>(value: T): T {

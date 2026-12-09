@@ -24,6 +24,7 @@ describe('BUILTIN_ROLES', () => {
     // 人设：只派活不干活，用用户的语言回复
     expect(prompt).toContain('You never implement anything yourself');
     expect(prompt).toContain('Reply to the user in the language they use.');
+    expect(prompt).toContain('Markdown links using the basename as label');
     // 派活 → 监控 → 验收合并 / 打回 → 汇报，每一步都点名对应工具
     expect([...prompt.matchAll(/^\d\. (\w+):/gm)].map((match) => match[1])).toEqual([
       'Plan',

@@ -8,6 +8,7 @@ import {
   chatFileParts,
   chatFilePath,
   externalChatLink,
+  extractInlineChatReference,
   openChatFileLink,
   resolveChatFile,
 } from './chatFileLinks';
@@ -199,17 +200,51 @@ describe('聊天链接按签发 id 解析与打开', () => {
     expect(openFile).toHaveBeenCalledExactlyOnceWith('ws', note);
   });
 
-  it('HTML 只走受限 Main API，普通文件（包括可执行扩展名）只打开 tab', async () => {
+  it('HTML 只走受限 Main API 并在成功后激活所属工作区浏览器，普通文件（包括可执行扩展名）只打开 tab', async () => {
     const { api, note, html } = fixture();
     const openFile = vi.fn(async () => undefined);
-    await openChatFileLink(api, context, encodeURI(note.name), openFile);
+    const onHtmlOpened = vi.fn(
+      async (_workspaceId: string, _entry: WorkspaceFileEntry) => undefined
+    );
+    await openChatFileLink(api, context, encodeURI(note.name), openFile, () => true, onHtmlOpened);
     expect(openFile).toHaveBeenCalledExactlyOnceWith('ws', note);
-    await openChatFileLink(api, context, encodeURI(html.name), openFile);
+    expect(onHtmlOpened).not.toHaveBeenCalled();
+    await openChatFileLink(api, context, encodeURI(html.name), openFile, () => true, onHtmlOpened);
     expect(api.openHtml).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws', entryId: html.id });
+    expect(onHtmlOpened).toHaveBeenCalledExactlyOnceWith('ws', html);
     expect(openFile).toHaveBeenCalledTimes(1);
-    await openChatFileLink(api, context, 'run.exe', openFile);
+    await openChatFileLink(api, context, 'run.exe', openFile, () => true, onHtmlOpened);
     expect(openFile.mock.calls.at(-1)).toEqual(['ws', expect.objectContaining({ id: 'run-id' })]);
     expect(api.openHtml).toHaveBeenCalledTimes(1);
+    expect(onHtmlOpened).toHaveBeenCalledTimes(1);
+
+    let canceled = false;
+    await openChatFileLink(
+      api,
+      context,
+      encodeURI(html.name),
+      openFile,
+      () => !canceled,
+      async (wsId, openedEntry) => {
+        canceled = true;
+        await onHtmlOpened(wsId, openedEntry);
+      }
+    );
+    expect(onHtmlOpened).toHaveBeenCalledTimes(2);
+
+    api.openHtml.mockImplementationOnce(async () => {
+      canceled = true;
+      return { ok: true as const };
+    });
+    await openChatFileLink(
+      api,
+      context,
+      encodeURI(html.name),
+      openFile,
+      () => !canceled,
+      onHtmlOpened
+    );
+    expect(onHtmlOpened).toHaveBeenCalledTimes(2);
   });
 
   it('复用文件 store 打开已编辑 Markdown 不覆盖草稿，仍选中该 tab 并保留预览模式', async () => {
@@ -248,6 +283,56 @@ describe('聊天链接按签发 id 解析与打开', () => {
     expect(api.openHtml).not.toHaveBeenCalled();
   });
 
+  it('支持 GitHub/IDE 风格 #L 行号定位并在解析时剥离，仍拒绝普通网页锚点', () => {
+    expect(parts('docs/readme.md#L12')).toEqual(['docs', 'readme.md']);
+    expect(parts('docs/readme.md#L12-L24')).toEqual(['docs', 'readme.md']);
+    expect(parts('file:///C:/repo/docs/readme.md#L5C1-L9C2')).toEqual(['docs', 'readme.md']);
+    for (const reference of ['#L10', 'page.html#L10section', 'docs/readme.md#L10?x=1']) {
+      expect(() => chatFilePath(reference)).toThrowError(ChatFileLinkError);
+    }
+  });
+
+  it('extractInlineChatReference 精确识别文件引用与完整外链，拒绝命令行与代码片段', () => {
+    for (const ref of [
+      'BrowserCaptureOverlay.tsx',
+      'BrowserPane.tsx',
+      'AGENTS.md',
+      '.\\launch\\desktop.ps1',
+      'docs/产品原型/演示导航.html',
+      'src/renderer/App.tsx#L10-L20',
+      'Dockerfile',
+      'docker/Dockerfile',
+    ]) {
+      expect(extractInlineChatReference(ref)).toEqual({ kind: 'file', reference: ref });
+    }
+    expect(extractInlineChatReference('http://localhost:5173')).toEqual({
+      kind: 'external',
+      url: 'http://localhost:5173/',
+    });
+    for (const nonFile of [
+      "'crop'",
+      'bg-black/25',
+      'cropRect === null',
+      'WebContentsView',
+      'preloadImg.decode()',
+      'corepack pnpm typecheck:web',
+      'corepack pnpm exec biome check src/App.tsx',
+      'git diff --name-only src/App.tsx',
+      'node scripts/check.ts',
+      '.html',
+      'Node.js',
+      'pdf.js',
+      'console.log',
+      'window.fynvra.files',
+      'apps/desktop',
+      'docs/assets/',
+      'http://127.0.0.1:<port>',
+      'https://example.test/...',
+    ]) {
+      expect(extractInlineChatReference(nonFile)).toBeNull();
+    }
+  });
+
   it('取消后的迟到解析不打开 tab 或浏览器，非法链接完全不访问文件 API', async () => {
     const { api, html } = fixture();
     const openFile = vi.fn(async () => undefined);
@@ -259,5 +344,46 @@ describe('聊天链接按签发 id 解析与打开', () => {
       code: 'invalidLink',
     });
     expect(api.list).not.toHaveBeenCalled();
+  });
+
+  it('纯文件名不在根目录时在子目录中唯一定位，重名则拒绝猜测', async () => {
+    const { api } = fixture();
+    await expect(resolveChatFile(api, context, 'readme.md')).resolves.toMatchObject({
+      id: 'nested-id',
+      name: 'readme.md',
+    });
+
+    // 在另一个子目录造同名 readme.md 触发歧义，拒绝盲猜
+    const dupApi = {
+      ...api,
+      list: vi.fn(async ({ directoryId }: DirectoryRequest): Promise<DirectoryResult> => {
+        if (!directoryId) {
+          return {
+            ok: true,
+            entries: [
+              { id: 'd1', name: 'a', kind: 'directory', relativePath: 'a' },
+              { id: 'd2', name: 'b', kind: 'directory', relativePath: 'b' },
+            ],
+            truncated: false,
+          };
+        }
+        return {
+          ok: true,
+          entries: [
+            {
+              id: `${directoryId}-f`,
+              name: 'readme.md',
+              kind: 'file',
+              relativePath: `${directoryId}/readme.md`,
+            },
+          ],
+          truncated: false,
+        };
+      }),
+      resolve: vi.fn(async () => ({ ok: true as const, path: 'C:/repo/a' })),
+    };
+    await expect(resolveChatFile(dupApi, context, 'readme.md')).rejects.toMatchObject({
+      code: 'entryNotFound',
+    });
   });
 });
