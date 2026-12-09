@@ -15,10 +15,9 @@ import { Composer } from './Composer';
 import { strategyLabel, strategyNotice } from './contextDisplay';
 import { NewSessionButton } from './NewSessionButton';
 import { RoleBadge, StatusDot, useSessionBranch } from './SessionBadges';
-import { StatusBar } from './StatusBar';
 import { Timeline } from './Timeline';
 
-/** 聊天视图：会话标题、时间线、审批条、输入框、底部状态栏。按会话 key 挂载。 */
+/** 聊天视图：会话标题、时间线、审批条、输入框。按会话 key 挂载。 */
 export function ChatView({ sessionId }: { sessionId: string }) {
   const session = useSessionsStore(selectSessionOf(sessionId));
   const status = useSessionsStore(selectStatusOf(sessionId));
@@ -42,7 +41,6 @@ export function ChatView({ sessionId }: { sessionId: string }) {
       <Timeline sessionId={sessionId} />
       <ApprovalBar sessionId={sessionId} />
       <Composer sessionId={sessionId} />
-      <StatusBar sessionId={sessionId} />
     </main>
   );
 }

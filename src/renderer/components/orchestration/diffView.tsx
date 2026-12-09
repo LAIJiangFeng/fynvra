@@ -1,8 +1,17 @@
-import { memo, type ReactNode, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
+import {
+  DIFF_GUTTER_TONE,
+  DIFF_ROW_TONE,
+  DIFF_SIGN,
+  DIFF_SYNTAX_CONTAINER_CLASS,
+  DiffCodeLineContent,
+  useDiffSyntaxTokens,
+} from '@/components/chat/ColoredDiffView';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
+import { type CodeDiffLine, pairAndComputeInlineRanges } from '@/lib/codeDiff';
 import { cn } from '@/lib/utils';
-import { type DiffFile, type DiffFileStatus, type DiffLine, diffLineCount } from './diff';
+import { type DiffFile, type DiffFileStatus, diffLineCount } from './diff';
 import { useSeenOnce } from './hooks';
 
 /** 一个文件每次多渲染这么多行。 */
@@ -23,10 +32,15 @@ export function LineCounts({ file }: { file: DiffFile }) {
   if (file.binary) {
     return <span className="shrink-0 text-muted-foreground">{t('orchestration.binary')}</span>;
   }
+  if (file.additions === 0 && file.deletions === 0) return null;
   return (
-    <span className="shrink-0 font-mono tabular-nums">
-      <span className="text-emerald-600 dark:text-emerald-400">+{file.additions}</span>{' '}
-      <span className="text-red-600 dark:text-red-400">−{file.deletions}</span>
+    <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+      {file.additions > 0 && (
+        <span className="text-emerald-600 dark:text-emerald-400">+{file.additions}</span>
+      )}
+      {file.deletions > 0 && (
+        <span className="text-red-600 dark:text-red-400">-{file.deletions}</span>
+      )}
     </span>
   );
 }
@@ -102,18 +116,9 @@ export function LazyDiffBody({ file }: { file: DiffFile }) {
   );
 }
 
-const ROW_TONE: Record<DiffLine['kind'], string> = {
-  add: 'bg-emerald-500/10 dark:bg-emerald-400/10',
-  del: 'bg-red-500/10 dark:bg-red-400/10',
-  context: '',
-  note: 'text-muted-foreground italic',
-};
-const MARKER: Record<DiffLine['kind'], { text: string; className: string }> = {
-  add: { text: '+', className: 'text-emerald-700 dark:text-emerald-300' },
-  del: { text: '-', className: 'text-red-700 dark:text-red-300' },
-  context: { text: ' ', className: '' },
-  note: { text: '', className: '' },
-};
+type RenderedDiffRow =
+  | { kind: 'hunk'; key: string; header: string }
+  | { kind: 'line'; key: string; line: CodeDiffLine; tokenIdx: number };
 
 export const DiffLines = memo(function DiffLines({
   file,
@@ -126,47 +131,87 @@ export const DiffLines = memo(function DiffLines({
   const maxLine = lastHunk
     ? Math.max(lastHunk.oldStart + lastHunk.oldLines, lastHunk.newStart + lastHunk.newLines)
     : 1;
-  const gutter = { width: `calc(${String(maxLine).length}ch + 0.75rem)` };
-  const rows: ReactNode[] = [];
-  let count = 0;
-  for (const [hunkIndex, hunk] of file.hunks.entries()) {
-    if (count >= limit) break;
-    rows.push(
-      <div
-        key={`h${hunkIndex}`}
-        className="truncate bg-sky-500/10 px-2 text-sky-800 dark:text-sky-300"
-        title={hunk.header}
-      >
-        {hunk.header}
-      </div>
-    );
-    for (const [lineIndex, line] of hunk.lines.entries()) {
+  const gutter = useMemo(
+    () => ({ width: `calc(${String(maxLine).length}ch + 0.75rem)` }),
+    [maxLine]
+  );
+
+  const { rows, codeLines } = useMemo(() => {
+    const outRows: RenderedDiffRow[] = [];
+    const flatLines: CodeDiffLine[] = [];
+    let count = 0;
+
+    for (const [hunkIndex, hunk] of file.hunks.entries()) {
       if (count >= limit) break;
-      count += 1;
-      const marker = MARKER[line.kind];
-      rows.push(
-        <div key={`${hunkIndex}:${lineIndex}`} className={cn('flex', ROW_TONE[line.kind])}>
-          <span
-            className="shrink-0 select-none pr-1 text-right text-muted-foreground/70"
-            style={gutter}
-          >
-            {line.oldLine}
-          </span>
-          <span
-            className="shrink-0 select-none border-r pr-1 text-right text-muted-foreground/70"
-            style={gutter}
-          >
-            {line.newLine}
-          </span>
-          <span className={cn('w-4 shrink-0 select-none text-center', marker.className)}>
-            {marker.text}
-          </span>
-          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-2">
-            {line.text === '' ? ' ' : line.text}
-          </span>
-        </div>
-      );
+      outRows.push({ kind: 'hunk', key: `h${hunkIndex}`, header: hunk.header });
+      const remaining = limit - count;
+      const visible = hunk.lines.slice(0, remaining);
+      const paired = pairAndComputeInlineRanges(visible);
+      for (const [lineIndex, line] of paired.entries()) {
+        const tokenIdx = flatLines.length;
+        flatLines.push(line);
+        outRows.push({ kind: 'line', key: `${hunkIndex}:${lineIndex}`, line, tokenIdx });
+        count += 1;
+      }
     }
-  }
-  return <div className="font-mono text-[11px] leading-[18px]">{rows}</div>;
+
+    return { rows: outRows, codeLines: flatLines };
+  }, [file.hunks, limit]);
+
+  const tokenLines = useDiffSyntaxTokens(codeLines, file.path);
+
+  return (
+    <div
+      className={cn(
+        'font-mono text-[11px] leading-[18px] dark:bg-[#17191e]',
+        DIFF_SYNTAX_CONTAINER_CLASS
+      )}
+    >
+      {rows.map((row) => {
+        if (row.kind === 'hunk') {
+          return (
+            <div
+              key={row.key}
+              className="truncate bg-sky-500/10 px-2 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300"
+              title={row.header}
+            >
+              {row.header}
+            </div>
+          );
+        }
+        const { line } = row;
+        const gutterTone = DIFF_GUTTER_TONE[line.kind];
+        return (
+          <div key={row.key} className={cn('flex', DIFF_ROW_TONE[line.kind])}>
+            <span
+              className={cn('shrink-0 select-none pr-1 text-right tabular-nums', gutterTone)}
+              style={gutter}
+            >
+              {line.oldLine}
+            </span>
+            <span
+              className={cn(
+                'shrink-0 select-none border-r border-border/50 pr-1 text-right tabular-nums',
+                gutterTone
+              )}
+              style={gutter}
+            >
+              {line.newLine}
+            </span>
+            <span className={cn('w-4 shrink-0 select-none text-center', gutterTone)}>
+              {DIFF_SIGN[line.kind]}
+            </span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-2">
+              <DiffCodeLineContent
+                kind={line.kind}
+                text={line.text}
+                tokens={tokenLines[row.tokenIdx]}
+                changedRanges={line.changedRanges}
+              />
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
 });

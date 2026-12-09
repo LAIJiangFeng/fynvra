@@ -8,7 +8,6 @@ import type {
 import {
   ChevronRight,
   CircleAlert,
-  File,
   Folder,
   FolderOpen,
   GitBranch,
@@ -20,6 +19,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { FileTypeIcon } from '@/components/files/FileTypeIcon';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useT } from '@/i18n/I18nProvider';
@@ -325,6 +325,7 @@ function DiffContent({
           title={t('orchestration.uncommittedChanges')}
           files={data.uncommitted.files}
           diff={data.uncommitted.diff}
+          untrackedFiles={data.uncommitted.untrackedFiles}
           empty={t('orchestration.noUncommitted')}
           notice={
             'omittedUntracked' in data.uncommitted && data.uncommitted.omittedUntracked
@@ -448,6 +449,7 @@ function ChangeSet({
   title,
   files: names,
   diff,
+  untrackedFiles,
   empty,
   notice,
   controls,
@@ -457,6 +459,7 @@ function ChangeSet({
   title: string;
   files: string[];
   diff: string;
+  untrackedFiles?: string[];
   empty: string;
   notice?: string;
   controls?: ChangeControls;
@@ -517,6 +520,7 @@ function ChangeSet({
             <FileTree
               nodes={tree}
               activePath={activePath}
+              untrackedFiles={untrackedFiles}
               onOpen={openFile}
               fileActions={fileActions}
             />
@@ -552,15 +556,18 @@ const TREE_INDENT_PX = 12;
 function FileTree({
   nodes,
   activePath,
+  untrackedFiles,
   onOpen,
   fileActions,
 }: {
   nodes: FileTreeNode[];
   activePath: string | null;
+  untrackedFiles?: string[];
   onOpen: (file: DiffFile) => void;
   fileActions?: (file: ChangeFile) => ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const untrackedSet = useMemo(() => new Set(untrackedFiles ?? []), [untrackedFiles]);
   const t = useT();
   const toggleFolder = (path: string) =>
     setCollapsed((current) => {
@@ -591,9 +598,11 @@ function FileTree({
                 className={cn('size-3 shrink-0 transition-transform', isOpen && 'rotate-90')}
               />
               <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-mono">{node.name}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-foreground/85">
+                {node.name}
+              </span>
               <span
-                className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-muted-foreground tabular-nums"
+                className="shrink-0 pr-0.5 font-mono text-[11px] text-muted-foreground tabular-nums"
                 title={t('orchestration.folderFiles', { count: node.fileCount })}
               >
                 {node.fileCount}
@@ -605,7 +614,13 @@ function FileTree({
         continue;
       }
       const { file } = node;
-      const mark = STATUS_MARK[file.status];
+      const isUntracked = untrackedSet.has(file.path);
+      const mark = isUntracked
+        ? { letter: 'U', className: 'text-emerald-600 dark:text-emerald-400' }
+        : STATUS_MARK[file.status];
+      const statusLabelKey = isUntracked
+        ? ('orchestration.fileStatus.untracked' as const)
+        : (`orchestration.fileStatus.${file.status}` as const);
       rows.push(
         // 同一路径可能出现两次（类型变更 = 删除 + 新增），按状态 + 路径区分。
         <li
@@ -616,7 +631,7 @@ function FileTree({
             type="button"
             aria-pressed={activePath === file.path}
             className={cn(
-              'flex w-full min-w-0 flex-1 items-center gap-1 py-0.5 pr-2 text-left text-[11px] outline-none hover:bg-accent focus-visible:bg-accent',
+              'flex w-full min-w-0 flex-1 items-center gap-1.5 py-0.5 pr-2 text-left text-[11px] outline-none hover:bg-accent focus-visible:bg-accent',
               activePath === file.path && 'bg-accent'
             )}
             // 与目录行的 chevron（size-3 + gap）对齐
@@ -624,11 +639,11 @@ function FileTree({
             title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
             onClick={() => onOpen(file)}
           >
-            <File className="size-3.5 shrink-0 text-muted-foreground" />
+            <FileTypeIcon name={node.name} />
             <span
               className={cn(
                 'min-w-0 flex-1 truncate font-mono',
-                file.status === 'deleted' && 'line-through'
+                file.status === 'deleted' ? 'text-muted-foreground line-through' : 'text-foreground'
               )}
             >
               {node.name}
@@ -638,7 +653,7 @@ function FileTree({
               className={cn('w-3 shrink-0 text-center font-mono font-semibold', mark.className)}
             >
               <span aria-hidden>{mark.letter}</span>
-              <span className="sr-only">{t(`orchestration.fileStatus.${file.status}`)}</span>
+              <span className="sr-only">{t(statusLabelKey)}</span>
             </span>
           </button>
           {fileActions?.(file)}

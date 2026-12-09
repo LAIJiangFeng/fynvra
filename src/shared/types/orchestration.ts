@@ -45,6 +45,12 @@ export interface SessionChanges {
   stat: string;
   diff: string;
   /** omittedUntracked: untracked files left out of the preview (count/size limits) */
-  uncommitted: { available: boolean; files: string[]; diff: string; omittedUntracked?: number };
+  uncommitted: {
+    available: boolean;
+    files: string[];
+    diff: string;
+    omittedUntracked?: number;
+    untrackedFiles?: string[];
+  };
   commits: { sha: string; subject: string; author: string; date: string }[];
 }

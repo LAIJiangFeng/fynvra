@@ -30,15 +30,21 @@ import {
   Workflow,
   Wrench,
 } from 'lucide-react';
-import { memo, type ReactNode, useEffect, useState } from 'react';
+import { memo, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { useOrchestrationStore } from '@/stores/orchestration';
-import { type DiffLine, diffEdit, type FileChange, fileChangeOf } from '@/stores/sessions/timeline';
+import { fileChangeOf } from '@/stores/sessions/timeline';
 import { useGeneralPreferencesStore, useSettingsStore } from '@/stores/settings';
+import {
+  ColoredFileChangeDiff,
+  computeFileChangeDiff,
+  fileChangeCopyText,
+} from './ColoredDiffView';
+import { CopyButton } from './CopyButton';
 import {
   DispatchStatusBadge,
   useDispatchedTask,
@@ -114,6 +120,15 @@ export const ToolCallCard = memo(function ToolCallCard({
   return <GenericToolCard call={call} live={live} />;
 });
 
+function splitFilePath(filePath: string): { fileName: string; dirPath: string } {
+  const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  if (slash < 0) return { fileName: filePath, dirPath: '' };
+  return {
+    fileName: filePath.slice(slash + 1),
+    dirPath: filePath.slice(0, slash),
+  };
+}
+
 function GenericToolCard({ call, live }: { call: ChatToolCall; live: boolean }) {
   const t = useT();
   const display = describeTool(call.name, call.args, t);
@@ -121,6 +136,7 @@ function GenericToolCard({ call, live }: { call: ChatToolCall; live: boolean }) 
   const Icon = iconOf(call.name, display.family);
   const markdownOutput = display.family === 'orchestration' || display.family === 'worker';
   const change = fileChangeOf(call.name, call.args);
+  const computedDiff = useMemo(() => (change ? computeFileChangeDiff(change) : null), [change]);
   const autoExpandEdits = useGeneralPreferencesStore((state) => state.timeline.autoExpandEdits);
   // edit / write 在这一轮还在跑时自动展开改动（工具本身常常几毫秒就结束，不看它自己的状态）；
   // 之前轮次的照常折叠。展开后不自动收起，用户收起的也不再弹开
@@ -130,21 +146,53 @@ function GenericToolCard({ call, live }: { call: ChatToolCall; live: boolean }) 
     if (autoOpen) setOpen(true);
   }, [autoOpen]);
 
+  const pathParts = change?.path ? splitFilePath(change.path) : null;
+  const copyText = change ? fileChangeCopyText(change) : '';
+
   return (
     <Collapsible
       open={open}
       onOpenChange={(next) => setOpen(next)}
       className={cn('rounded-md border text-sm', style.card)}
     >
-      <CardTrigger
-        icon={<Icon className={cn('size-3.5 shrink-0', style.icon)} />}
-        title={<span className="shrink-0 font-medium">{display.label}</span>}
-        summary={display.summary}
-        call={call}
-      />
+      <div className="flex min-w-0 items-center">
+        <CardTrigger
+          icon={<Icon className={cn('size-3.5 shrink-0', style.icon)} />}
+          title={
+            change && computedDiff ? (
+              <>
+                <span className="shrink-0 text-muted-foreground">{display.label}</span>
+                {pathParts?.fileName && (
+                  <span
+                    className="max-w-60 truncate font-mono font-medium text-foreground"
+                    title={change.path}
+                  >
+                    {pathParts.fileName}
+                  </span>
+                )}
+                {computedDiff.added > 0 && (
+                  <span className="shrink-0 font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                    +{computedDiff.added}
+                  </span>
+                )}
+                {computedDiff.removed > 0 && (
+                  <span className="shrink-0 font-mono text-xs text-red-600 dark:text-red-400">
+                    -{computedDiff.removed}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="shrink-0 font-medium">{display.label}</span>
+            )
+          }
+          summary={change ? (pathParts?.dirPath ?? '') : display.summary}
+          call={call}
+        />
+        {change && copyText && <CopyButton text={copyText} className="mr-1.5 shrink-0" />}
+      </div>
       <CollapsibleContent className="space-y-2 border-t px-3 py-2">
-        {change ? (
-          <FileChangeView change={change} />
+        {change && computedDiff ? (
+          <ColoredFileChangeDiff diff={computedDiff} filePath={change.path} />
         ) : (
           call.args !== undefined &&
           prettyArgs(call.args) !== '{}' && (
@@ -153,64 +201,13 @@ function GenericToolCard({ call, live }: { call: ChatToolCall; live: boolean }) 
             </Section>
           )
         )}
-        <Section title={t('tools.output')}>
-          <Output call={call} markdown={markdownOutput} />
-        </Section>
+        {(!change || call.status === 'error') && (
+          <Section title={t('tools.output')}>
+            <Output call={call} markdown={markdownOutput} />
+          </Section>
+        )}
       </CollapsibleContent>
     </Collapsible>
-  );
-}
-
-/** diff 太长时只画前这么多行（每行一个元素） */
-const DIFF_PREVIEW_LINES = 400;
-
-const DIFF_LINE_STYLE: Record<DiffLine['sign'], string> = {
-  ' ': '',
-  '-': 'bg-red-500/10 text-red-700 dark:text-red-300',
-  '+': 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-};
-
-/** edit 的改动（逐处替换的行级 diff）或 write 写入的内容 */
-function FileChangeView({ change }: { change: FileChange }) {
-  const t = useT();
-  if (change.kind === 'write') {
-    return (
-      <Section title={t('tools.content')}>
-        <Pre>{change.content}</Pre>
-      </Section>
-    );
-  }
-  const hunks = change.edits.map(diffEdit);
-  const total = hunks.reduce((sum, lines) => sum + lines.length, 0);
-  let budget = DIFF_PREVIEW_LINES;
-  return (
-    <Section title={t('tools.changes')}>
-      <div className="max-h-80 overflow-auto rounded border bg-background/60 py-1 font-mono text-xs leading-relaxed">
-        {hunks.map((lines, hunk) => {
-          const shown = lines.slice(0, Math.max(0, budget));
-          budget -= shown.length;
-          return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 改动是参数里的静态列表，不会重排
-            <div key={hunk} className={cn(hunk > 0 && 'mt-1 border-t pt-1')}>
-              {shown.map((line, at) => (
-                <div
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 同上
-                  key={at}
-                  className={cn('whitespace-pre-wrap break-all px-2', DIFF_LINE_STYLE[line.sign])}
-                >
-                  {line.sign} {line.text}
-                </div>
-              ))}
-            </div>
-          );
-        })}
-        {total > DIFF_PREVIEW_LINES && (
-          <div className="px-2 text-muted-foreground">
-            {t('tools.moreLines', { count: total - DIFF_PREVIEW_LINES })}
-          </div>
-        )}
-      </div>
-    </Section>
   );
 }
 

@@ -409,6 +409,7 @@ export async function readSessionChanges(
       ],
       diff: workingPatch,
       ...(omittedUntracked > 0 && { omittedUntracked }),
+      ...(untracked.length > 0 && { untrackedFiles: untracked }),
     },
   };
 }

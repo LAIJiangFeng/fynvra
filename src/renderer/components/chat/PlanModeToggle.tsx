@@ -27,19 +27,19 @@ export function PlanModeToggle({ sessionId }: { sessionId: string }) {
           <button
             type="button"
             className={cn(
-              'flex shrink-0 items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-muted-foreground text-xs outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50',
+              'flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50',
               enabled &&
-                'border-violet-500/50 bg-violet-500/15 font-medium text-violet-700 hover:bg-violet-500/25 hover:text-violet-800 dark:text-violet-300 dark:hover:text-violet-200'
+                'bg-violet-500/15 text-violet-700 hover:bg-violet-500/25 hover:text-violet-800 dark:text-violet-300 dark:hover:text-violet-200'
             )}
           />
         }
         aria-pressed={enabled}
+        aria-label={t('planMode.label')}
         onClick={() => void setPlanMode(sessionId, !enabled)}
       >
-        <NotebookPen aria-hidden className="size-3.5 shrink-0" />
-        <span>{t('planMode.label')}</span>
+        <NotebookPen aria-hidden className="size-4 shrink-0" />
       </TooltipTrigger>
-      <TooltipContent className="max-w-72">{t('planMode.hint')}</TooltipContent>
+      <TooltipContent>{t('planMode.hint')}</TooltipContent>
     </Tooltip>
   );
 }

@@ -104,6 +104,35 @@
   body {
     @apply overflow-hidden bg-background text-foreground antialiased;
   }
+
+  /* 原生滚动容器（如对话 Virtuoso、代码块、浮窗列表）：去掉灰底轨道与上下箭头，改为融入背景的细滑块 */
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-track,
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-color: color-mix(in oklch, var(--muted-foreground) 24%, transparent);
+    background-clip: content-box;
+  }
+
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-thumb:hover,
+  *:not(.base-ui-disable-scrollbar)::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in oklch, var(--muted-foreground) 44%, transparent);
+  }
 }
 
 /* 自绘标题栏的拖拽区；区内可交互的控件必须加 no-drag，否则点击会变成拖动窗口 */

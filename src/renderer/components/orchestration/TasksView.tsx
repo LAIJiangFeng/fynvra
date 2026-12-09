@@ -1,13 +1,5 @@
 import type { Run, Task, TaskStatus } from '@fynvra/core';
-import {
-  ChevronRight,
-  GitBranch,
-  GitPullRequest,
-  Link2,
-  Loader2,
-  MessageSquare,
-  Target,
-} from 'lucide-react';
+import { ChevronRight, GitBranch, GitPullRequest, Link2, Loader2, Target } from 'lucide-react';
 import { type Ref, useRef, useState } from 'react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Progress } from '@/components/ui/progress';
@@ -38,7 +30,6 @@ import {
   oneLine,
   progressCounts,
   TASK_STATUS_ORDER,
-  TASK_STATUS_TONE,
   taskStatusLabel,
 } from './format';
 import { useNow } from './hooks';
@@ -248,7 +239,7 @@ function TaskGroup({
         <span className="ml-auto tabular-nums">{tasks.length}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <ul className="mt-1.5 flex flex-col gap-1.5">
+        <ul className="mt-1 flex flex-col divide-y divide-foreground/20 border-foreground/20 border-y">
           {tasks.map((task) => (
             <li key={task.id}>
               <TaskCard task={task} view={view} now={now} onOpen={onOpenTask} />
@@ -298,20 +289,32 @@ function TaskCard({
   return (
     <button
       type="button"
-      className={cn(
-        'w-full rounded-md border border-l-[3px] bg-card px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50',
-        TASK_STATUS_TONE[task.status].border
-      )}
+      className="-mx-3 block w-[calc(100%+1.5rem)] px-3 py-2.5 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
       onClick={(event) => onOpen(task.id, event.currentTarget)}
     >
-      <div className="flex items-start gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 font-medium text-sm leading-snug">
+      <div className="flex min-w-0 items-center gap-2">
+        <StatusDot status={task.status} />
+        <span
+          className="min-w-0 flex-1 truncate font-semibold text-sm leading-snug"
+          title={task.title}
+        >
           {task.title}
         </span>
-        <RoleBadge roleId={task.roleId} />
+        {message && (
+          <span className="shrink-0 text-[11px] text-muted-foreground">
+            {formatRelative(message.createdAt, now, t)}
+          </span>
+        )}
       </div>
 
+      {message && (
+        <p className="mt-1 line-clamp-2 text-muted-foreground text-xs leading-relaxed">
+          {messageSummary(message, t)}
+        </p>
+      )}
+
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
+        <RoleBadge roleId={task.roleId} />
         {latest && latest.mode !== 'in-place' && (
           <span className="flex min-w-0 max-w-full items-center gap-1 font-mono">
             <GitBranch className="size-3 shrink-0" />
@@ -371,14 +374,6 @@ function TaskCard({
               </span>
             ))}
           </span>
-        </p>
-      )}
-
-      {message && (
-        <p className="mt-1 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-          <MessageSquare className="size-3 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{messageSummary(message, t)}</span>
-          <span className="shrink-0">{formatRelative(message.createdAt, now, t)}</span>
         </p>
       )}
     </button>

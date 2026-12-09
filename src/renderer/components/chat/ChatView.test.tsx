@@ -11,7 +11,6 @@ vi.mock('./ApprovalBar', () => ({}));
 vi.mock('./Composer', () => ({}));
 vi.mock('./NewSessionButton', () => ({}));
 vi.mock('./SessionBadges', () => ({}));
-vi.mock('./StatusBar', () => ({}));
 vi.mock('./Timeline', () => ({}));
 vi.mock('@/stores/settings', () => ({}));
 vi.mock('@/stores/sessions', () => ({

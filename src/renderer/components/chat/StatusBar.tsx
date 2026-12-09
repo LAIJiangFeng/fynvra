@@ -1,11 +1,10 @@
 import { FoldVertical, GitBranch, Loader2, Zap } from 'lucide-react';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
 import { isBusy, statusOf, useSessionsStore } from '@/stores/sessions';
 import { compactionActive } from '@/stores/sessions/reducer';
 import { useGeneralPreferencesStore } from '@/stores/settings';
 import { ApprovalModeStatus } from './ApprovalModePicker';
-import { contextLabel, strategyLabel, strategyNotice } from './contextDisplay';
+import { strategyLabel, strategyNotice } from './contextDisplay';
 import { formatCost, formatTokens } from './format';
 import { useSessionModel } from './ModelPicker';
 import { useSessionBranch } from './SessionBadges';
@@ -43,13 +42,9 @@ export function StatusBar({ sessionId }: { sessionId: string }) {
   const { label, fastMode } = useSessionModel(sessionId);
   const model = label ? [label.model, label.thinking].filter(Boolean).join(' · ') : reportedModel;
 
-  const context = contextLabel(snapshot, t);
   const total = `${t('chat.usageTotal')} ↑${formatTokens(usage?.inputTokens ?? 0)} ↓${formatTokens(usage?.outputTokens ?? 0)} ${formatCost(usage?.costUsd ?? 0)}`;
   const engine = t('chat.actualEngine', { engine: strategyLabel(snapshot?.effectiveStrategy, t) });
   const details = [
-    context.label,
-    context.nearThreshold ? t('chat.contextNearThreshold') : '',
-    context.hint,
     engine,
     t('chat.configuredEngine', { engine: strategyLabel(snapshot?.configuredStrategy, t) }),
     t('chat.selectedEngine', { engine: strategyLabel(selected, t) }),
@@ -63,17 +58,6 @@ export function StatusBar({ sessionId }: { sessionId: string }) {
 
   return (
     <footer className="flex min-h-7 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-4 py-1 text-muted-foreground text-xs">
-      <Tooltip>
-        <TooltipTrigger
-          render={<button type="button" />}
-          className="min-w-0 max-w-full truncate text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={details}
-        >
-          {context.label}
-          {context.nearThreshold ? ` · ${t('chat.contextNearThreshold')}` : ''}
-        </TooltipTrigger>
-        <TooltipContent className="max-w-sm whitespace-pre-line">{details}</TooltipContent>
-      </Tooltip>
       <button
         type="button"
         aria-label={t('chat.compactNow')}

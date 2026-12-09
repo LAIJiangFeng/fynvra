@@ -84,6 +84,37 @@ function asLocal({ handed: _handed, ...item }: QueuedMessage): QueuedMessage {
   return item;
 }
 
+function appendChatImages(
+  current: readonly ChatImage[],
+  incoming: readonly ChatImage[]
+): { images: ChatImage[]; added: ChatImage[]; rejected?: ImageRejection } {
+  let total = current.reduce((sum, image) => sum + (base64ByteLength(image.data) ?? 0), 0);
+  const added: ChatImage[] = [];
+  let rejected: ImageRejection | undefined;
+  for (const { data, mimeType } of incoming) {
+    const bytes = isChatImageMimeType(mimeType) ? base64ByteLength(data) : null;
+    if (!bytes) {
+      rejected ??= 'invalid';
+    } else if (current.length + added.length >= MAX_CHAT_IMAGES) {
+      rejected ??= 'count';
+    } else if (bytes > MAX_CHAT_IMAGE_BYTES || total + bytes > MAX_CHAT_IMAGES_TOTAL_BYTES) {
+      rejected ??= 'size';
+    } else {
+      added.push({ data, mimeType });
+      total += bytes;
+    }
+  }
+  return {
+    images: added.length > 0 ? [...current, ...added] : [...current],
+    added,
+    ...(rejected ? { rejected } : {}),
+  };
+}
+
+function fileCharsOf(files: readonly ChatFile[]): number {
+  return files.reduce((sum, file) => sum + file.text.length, 0);
+}
+
 type RecallQueuedResult = 'recalled' | 'draft-exists' | 'missing' | 'failed';
 /** 撤回全部排队消息的结果：`too-many` 合并后超出草稿的图片或附件上限，`failed` 撤回请求失败 */
 export type RecallAllResult = 'recalled' | 'empty' | 'too-many' | 'failed';
@@ -110,6 +141,8 @@ export interface SessionsState extends ChatProjection {
    * 它们恢复为本地项接着发出。被拒的 prompt 回到队首，等下一次结算、发送或立即发送，不循环重试。
    */
   queuedBySession: Record<string, QueuedMessage[]>;
+  /** 正在面板内原地编辑的排队消息 id，按会话记；编辑期间暂停交出和排空队列 */
+  editingQueuedBySession: Record<string, string>;
   recoveringCompaction: Record<string, true>;
   stopping: Record<string, true>;
   retryCompaction(sessionId: string): Promise<void>;
@@ -173,6 +206,27 @@ export interface SessionsState extends ChatProjection {
   removeQueued(sessionId: string, queuedId: string): Promise<void>;
   /** 把一条排队消息撤回到空草稿；已交给 pi 的先全部撤回 */
   recallQueued(sessionId: string, queuedId: string): Promise<RecallQueuedResult>;
+  /** 开始原地编辑某条排队消息；若队列中有已交给 pi 的项，先撤回并暂停发送 */
+  startEditingQueued(sessionId: string, queuedId: string): Promise<boolean>;
+  /** 取消排队消息的原地编辑并恢复队列发送 */
+  cancelEditingQueued(sessionId: string): void;
+  /** 保存排队消息的原地修改，保留原队列顺序并恢复队列发送 */
+  updateQueued(
+    sessionId: string,
+    queuedId: string,
+    input: { text: string; images: ChatImage[]; files: ChatFile[] }
+  ): Promise<boolean>;
+  /** 校验并追加图片到排队编辑器列表（沿用与草稿一致的张数与大小上限） */
+  prepareQueuedImages(
+    existing: readonly ChatImage[],
+    incoming: readonly ChatImage[]
+  ): { images: ChatImage[]; rejected?: ImageRejection };
+  /** 校验并追加文档到排队编辑器列表（超大文档同样经 Main 存成只读副本） */
+  prepareQueuedFiles(
+    sessionId: string,
+    existing: readonly ChatFile[],
+    incoming: readonly ChatFile[]
+  ): Promise<{ files: ChatFile[]; rejected?: FileRejection }>;
   /** 撤回全部排队消息（对应 Claude Code 的 Up）：文字每条一行放在草稿之前，图片、附件按顺序并入草稿 */
   recallAllQueued(sessionId: string): Promise<RecallAllResult>;
   abort(): Promise<void>;
@@ -669,6 +723,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         !sending.has(sessionId) &&
         !state.stopping[sessionId] &&
         !pausedQueues.has(sessionId) &&
+        !state.editingQueuedBySession[sessionId] &&
         !takingBack.has(sessionId) &&
         !handFailed.has(sessionId) &&
         !recoveryHeld(sessionId) &&
@@ -803,6 +858,10 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
             item.files.length > 0
               ? { ...state.draftFiles, [sessionId]: item.files }
               : omitKey(state.draftFiles, sessionId),
+          editingQueuedBySession:
+            state.editingQueuedBySession[sessionId] === queuedId
+              ? omitKey(state.editingQueuedBySession, sessionId)
+              : state.editingQueuedBySession,
           replySuggestions: omitKey(state.replySuggestions, sessionId),
         };
       });
@@ -827,13 +886,65 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
     function setQueue(sessionId: string, update: (queue: QueuedMessage[]) => QueuedMessage[]) {
       set((state) => {
         const queue = update(state.queuedBySession[sessionId] ?? []);
+        const editingId = state.editingQueuedBySession[sessionId];
+        const clearEditing =
+          editingId !== undefined && !queue.some((item) => item.id === editingId);
         return {
           queuedBySession:
             queue.length > 0
               ? { ...state.queuedBySession, [sessionId]: queue }
               : omitKey(state.queuedBySession, sessionId),
+          ...(clearEditing
+            ? { editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId) }
+            : {}),
         };
       });
+    }
+
+    async function appendValidatedFiles(
+      sessionId: string,
+      files: readonly ChatFile[],
+      readCurrent: () => readonly ChatFile[],
+      onCommit: (next: ChatFile) => void
+    ): Promise<FileRejection | undefined> {
+      let rejected: FileRejection | undefined;
+      for (const file of files) {
+        if (readCurrent().length >= MAX_CHAT_FILES) {
+          rejected ??= 'count';
+          continue;
+        }
+        let next = file;
+        const inline = fileCharsOf(readCurrent()) + file.text.length <= MAX_CHAT_FILES_TOTAL_CHARS;
+        if (!inline) {
+          // 内联放不下：存成会话的只读副本，正文只放路径说明
+          const content = new TextEncoder().encode(file.text);
+          if (content.length > MAX_CHAT_FILE_BYTES) {
+            rejected ??= 'size';
+            continue;
+          }
+          const saved = await safely(() =>
+            api.saveAttachment({ sessionId, name: file.name, content })
+          );
+          if (!saved.ok) {
+            rejected ??= 'copy';
+            continue;
+          }
+          next = chatFileCopyNote(file.name, saved.copy);
+        }
+        // 保存副本期间列表可能变了：按最新列表再核一次
+        const current = readCurrent();
+        if (current.length >= MAX_CHAT_FILES) {
+          rejected ??= 'count';
+          continue;
+        }
+        // 路径说明只有几百字，总是收下；内联的在等待期间被挤超限就不加
+        if (inline && fileCharsOf(current) + next.text.length > MAX_CHAT_FILES_TOTAL_CHARS) {
+          rejected ??= 'size';
+          continue;
+        }
+        onCommit(next);
+      }
+      return rejected;
     }
 
     function endStop(sessionId: string): void {
@@ -923,6 +1034,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
     function drainQueue(sessionId: string): void {
       if (
         pausedQueues.has(sessionId) ||
+        get().editingQueuedBySession[sessionId] ||
         get().stopping[sessionId] ||
         (get().pendingApprovals[sessionId]?.length ?? 0) > 0 ||
         sending.has(sessionId) ||
@@ -1059,6 +1171,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       draftFiles: {},
       replySuggestions: {},
       queuedBySession: {},
+      editingQueuedBySession: {},
       recoveringCompaction: {},
       compactRequests: {},
       stopping: {},
@@ -1334,7 +1447,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
 
       async steer(sessionId) {
         flushEvents();
-        if (get().stopping[sessionId]) return false;
+        if (get().stopping[sessionId] || get().editingQueuedBySession[sessionId]) return false;
         // 输入框里的草稿排在已排队的消息后面
         const text = normalizePrompt(get().drafts[sessionId] ?? '');
         const images = get().draftImages[sessionId] ?? [];
@@ -1442,8 +1555,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       },
 
       async removeQueued(sessionId, queuedId) {
-        const drop = () =>
+        const wasEditing = get().editingQueuedBySession[sessionId] === queuedId;
+        const drop = () => {
           setQueue(sessionId, (queue) => queue.filter((item) => item.id !== queuedId));
+          if (wasEditing && get().editingQueuedBySession[sessionId] === undefined) {
+            drainQueue(sessionId);
+            void pump(sessionId);
+          }
+        };
         const item = queueOf(sessionId).find((candidate) => candidate.id === queuedId);
         if (item?.handed === undefined) {
           drop();
@@ -1466,6 +1585,98 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         )
           return 'draft-exists';
         return withTakeBack(sessionId, (ok) => (ok ? recallLocal(sessionId, queuedId) : 'failed'));
+      },
+
+      async startEditingQueued(sessionId, queuedId) {
+        const target = queueOf(sessionId).find((candidate) => candidate.id === queuedId);
+        if (!target) return false;
+        set((state) => ({
+          editingQueuedBySession: { ...state.editingQueuedBySession, [sessionId]: queuedId },
+        }));
+        if (!queueOf(sessionId).some((candidate) => candidate.handed !== undefined)) return true;
+        return withTakeBack(sessionId, (ok) => {
+          const stillThere =
+            ok && queueOf(sessionId).some((candidate) => candidate.id === queuedId);
+          if (!stillThere) {
+            set((state) =>
+              state.editingQueuedBySession[sessionId] === queuedId
+                ? { editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId) }
+                : state
+            );
+            return false;
+          }
+          return true;
+        });
+      },
+
+      cancelEditingQueued(sessionId) {
+        if (!get().editingQueuedBySession[sessionId]) return;
+        set((state) => ({
+          editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId),
+        }));
+        drainQueue(sessionId);
+        void pump(sessionId);
+      },
+
+      async updateQueued(sessionId, queuedId, input) {
+        const text = normalizePrompt(input.text);
+        if (!text.trim() && input.images.length === 0 && input.files.length === 0) return false;
+        const apply = (): boolean => {
+          let saved = false;
+          set((state) => {
+            const queue = state.queuedBySession[sessionId] ?? [];
+            if (!queue.some((candidate) => candidate.id === queuedId)) {
+              return state.editingQueuedBySession[sessionId] === queuedId
+                ? { editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId) }
+                : state;
+            }
+            saved = true;
+            const nextQueue = queue.map((candidate) =>
+              candidate.id === queuedId
+                ? {
+                    id: candidate.id,
+                    text,
+                    images: [...input.images],
+                    files: [...input.files],
+                  }
+                : candidate
+            );
+            return {
+              queuedBySession: { ...state.queuedBySession, [sessionId]: nextQueue },
+              editingQueuedBySession:
+                state.editingQueuedBySession[sessionId] === queuedId
+                  ? omitKey(state.editingQueuedBySession, sessionId)
+                  : state.editingQueuedBySession,
+            };
+          });
+          if (saved) {
+            drainQueue(sessionId);
+            void pump(sessionId);
+          }
+          return saved;
+        };
+        if (queueOf(sessionId).some((candidate) => candidate.handed !== undefined)) {
+          return withTakeBack(sessionId, (ok) => (ok ? apply() : false));
+        }
+        return apply();
+      },
+
+      prepareQueuedImages(existing, incoming) {
+        const { images, rejected } = appendChatImages(existing, incoming);
+        return rejected ? { images, rejected } : { images };
+      },
+
+      async prepareQueuedFiles(sessionId, existing, incoming) {
+        let nextFiles = [...existing];
+        const rejected = await appendValidatedFiles(
+          sessionId,
+          incoming,
+          () => nextFiles,
+          (next) => {
+            nextFiles = [...nextFiles, next];
+          }
+        );
+        return rejected ? { files: nextFiles, rejected } : { files: nextFiles };
       },
 
       async recallAllQueued(sessionId) {
@@ -1492,6 +1703,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           clearSuggestion(sessionId);
           set((current) => ({
             queuedBySession: omitKey(current.queuedBySession, sessionId),
+            editingQueuedBySession: omitKey(current.editingQueuedBySession, sessionId),
             drafts: text
               ? { ...current.drafts, [sessionId]: text }
               : omitKey(current.drafts, sessionId),
@@ -1573,26 +1785,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       },
 
       attachImages(sessionId, images) {
-        const current = get().draftImages[sessionId] ?? [];
-        let total = current.reduce((sum, image) => sum + (base64ByteLength(image.data) ?? 0), 0);
-        const added: ChatImage[] = [];
-        let rejected: ImageRejection | undefined;
-        for (const { data, mimeType } of images) {
-          const bytes = isChatImageMimeType(mimeType) ? base64ByteLength(data) : null;
-          if (!bytes) {
-            rejected ??= 'invalid';
-          } else if (current.length + added.length >= MAX_CHAT_IMAGES) {
-            rejected ??= 'count';
-          } else if (bytes > MAX_CHAT_IMAGE_BYTES || total + bytes > MAX_CHAT_IMAGES_TOTAL_BYTES) {
-            rejected ??= 'size';
-          } else {
-            added.push({ data, mimeType });
-            total += bytes;
-          }
-        }
+        const {
+          images: next,
+          added,
+          rejected,
+        } = appendChatImages(get().draftImages[sessionId] ?? [], images);
         if (added.length > 0) {
           set((state) => ({
-            draftImages: { ...state.draftImages, [sessionId]: [...current, ...added] },
+            draftImages: { ...state.draftImages, [sessionId]: next },
           }));
         }
         return rejected;
@@ -1621,53 +1821,20 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         }));
       },
 
-      async attachFiles(sessionId, files) {
-        const draftOf = () => get().draftFiles[sessionId] ?? [];
-        const charsOf = (list: readonly ChatFile[]) =>
-          list.reduce((sum, file) => sum + file.text.length, 0);
-        let rejected: FileRejection | undefined;
-        for (const file of files) {
-          if (draftOf().length >= MAX_CHAT_FILES) {
-            rejected ??= 'count';
-            continue;
+      attachFiles(sessionId, files) {
+        return appendValidatedFiles(
+          sessionId,
+          files,
+          () => get().draftFiles[sessionId] ?? [],
+          (next) => {
+            set((state) => ({
+              draftFiles: {
+                ...state.draftFiles,
+                [sessionId]: [...(state.draftFiles[sessionId] ?? []), next],
+              },
+            }));
           }
-          let next = file;
-          const inline = charsOf(draftOf()) + file.text.length <= MAX_CHAT_FILES_TOTAL_CHARS;
-          if (!inline) {
-            // 内联放不下：存成会话的只读副本，正文只放路径说明
-            const content = new TextEncoder().encode(file.text);
-            if (content.length > MAX_CHAT_FILE_BYTES) {
-              rejected ??= 'size';
-              continue;
-            }
-            const saved = await safely(() =>
-              api.saveAttachment({ sessionId, name: file.name, content })
-            );
-            if (!saved.ok) {
-              rejected ??= 'copy';
-              continue;
-            }
-            next = chatFileCopyNote(file.name, saved.copy);
-          }
-          // 保存副本期间草稿可能变了：按最新的草稿再核一次
-          const current = draftOf();
-          if (current.length >= MAX_CHAT_FILES) {
-            rejected ??= 'count';
-            continue;
-          }
-          // 路径说明只有几百字，总是收下；内联的在等待期间被挤超限就不加
-          if (inline && charsOf(current) + next.text.length > MAX_CHAT_FILES_TOTAL_CHARS) {
-            rejected ??= 'size';
-            continue;
-          }
-          set((state) => ({
-            draftFiles: {
-              ...state.draftFiles,
-              [sessionId]: [...(state.draftFiles[sessionId] ?? []), next],
-            },
-          }));
-        }
-        return rejected;
+        );
       },
 
       removeDraftFile(sessionId, index) {
@@ -1929,6 +2096,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           draftImages: omitKey(before.draftImages, sessionId),
           draftFiles: omitKey(before.draftFiles, sessionId),
           queuedBySession: omitKey(before.queuedBySession, sessionId),
+          editingQueuedBySession: omitKey(before.editingQueuedBySession, sessionId),
           messagesBySession: omitKey(before.messagesBySession, sessionId),
           runtimeBySession: omitKey(before.runtimeBySession, sessionId),
           pendingApprovals: omitKey(before.pendingApprovals, sessionId),
@@ -1966,6 +2134,10 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           draftImages: restore(state.draftImages, before.draftImages),
           draftFiles: restore(state.draftFiles, before.draftFiles),
           queuedBySession: restore(state.queuedBySession, before.queuedBySession),
+          editingQueuedBySession: restore(
+            state.editingQueuedBySession,
+            before.editingQueuedBySession
+          ),
           recoveringCompaction: restore(state.recoveringCompaction, before.recoveringCompaction),
           stopping: restore(state.stopping, before.stopping),
           messagesBySession: restore(state.messagesBySession, before.messagesBySession),
