@@ -4,6 +4,7 @@ import type {
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import type { ResolvedModel } from '@fynvra/agent-runtime';
+import { AGY_API_ID } from '@shared/agy/constants';
 import { errorMessage } from '@shared/guards';
 import { isContextOverflowError } from '../magicContext';
 import { snapcompact } from '../snapcompact/snapcompact';
@@ -85,6 +86,8 @@ export function createCompactionChainExtension(options: {
     hidden: true,
     factory: (pi) => {
       pi.on('session_before_compact', async (event) => {
+        // agy-acp 由 agy CLI 自身管理上下文，绝不允许落入 pi 默认摘要器
+        if (options.getModel().model?.api === AGY_API_ID) return { cancel: true };
         if (!options.active()) return;
         try {
           return {

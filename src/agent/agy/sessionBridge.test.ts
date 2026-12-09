@@ -674,4 +674,114 @@ describe('agy sessionBridge end-to-end', () => {
 
     await session.dispose();
   });
+
+  it.each(['magic-context', 'native'] as const)(
+    'never triggers overflow auto-compaction or magic warning under %s strategy when cumulative usage exceeds contextWindow',
+    async (compactionStrategy) => {
+      const root = mkdtempSync(join(tmpdir(), `fynvra-agy-${compactionStrategy}-guard-`));
+      tempDirs.push(root);
+      const agentDir = join(root, 'agent');
+      const cwd = join(root, 'workspace');
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(cwd, { recursive: true });
+
+      const secretFile = join(root, 'outside-secret.txt');
+      writeFileSync(secretFile, 'top-secret', 'utf8');
+      writeFileSync(join(cwd, 'sample.txt'), 'hello workspace', 'utf8');
+
+      const fakeBin = writeFakeAgyBinary(root, secretFile, 'usage-update');
+      setAgyWorkerConfig({
+        binaryPath: fakeBin,
+        models: [
+          {
+            id: 'gemini-4-neon',
+            name: 'Gemini 4 Neon',
+            thinkingLevels: ['low', 'high'],
+            defaultThinking: 'low',
+          },
+        ],
+      });
+
+      const runtime = await createWorkerModelRuntime(agentDir);
+      const registry = createModelRegistry(runtime);
+      const role: Role = {
+        id: 'developer',
+        name: 'Developer',
+        systemPrompt: 'Follow rules.',
+        tools: 'all',
+        approvalMode: 'full',
+        skillIds: [],
+        mcpServerIds: [],
+        builtin: false,
+      };
+
+      const factory = createPiSessionFactory({
+        agentDir,
+        resolveModel: (modelSpec) => registry.resolve(modelSpec),
+      });
+
+      const sessionFile = join(root, 'session.jsonl');
+      const session = await factory({
+        identity: { sessionId: `fynvra-sess-${compactionStrategy}-guard`, generation: 1 },
+        spec: {
+          role,
+          cwd,
+          sessionFile,
+          model: {
+            providerId: AGY_RUNTIME_PROVIDER_ID,
+            api: AGY_API_ID,
+            modelId: 'gemini-4-neon',
+            thinking: 'high',
+          },
+          skills: [],
+          mcpServers: [],
+          worker: false,
+          roles: [],
+          compactionStrategy,
+        },
+        host: null,
+        workerHost: null,
+        configHost: null,
+        approval: { request: async () => 'deny' },
+      });
+
+      const events: Array<{ type: string; [k: string]: unknown }> = [];
+      session.subscribe((event) => {
+        events.push(event as { type: string; [k: string]: unknown });
+      });
+
+      await session.prompt('Inspect files');
+      await Promise.resolve();
+      await session.dispose();
+
+      // 累计 inputTokens(104_000) + cachedInputTokens(920_000) 超过 AGY_CONTEXT_WINDOW 时，绝不触发压缩、报错或 Magic 回退警告
+      expect(events.some((e) => e.type === 'error')).toBe(false);
+      expect(events.some((e) => e.type === 'warning' && e.source === 'magic-context')).toBe(false);
+      expect(events.some((e) => e.type === 'compaction')).toBe(false);
+      expect(JSON.stringify(events)).not.toContain('Turn prefix summarization failed');
+
+      const lastContextEvent = events.findLast((e) => e.type === 'context_runtime') as
+        | {
+            snapshot?: {
+              effectiveStrategy?: string;
+              context?: {
+                tokens?: number | null;
+                contextWindow?: number;
+                compactionThresholdTokens?: number;
+              };
+            };
+          }
+        | undefined;
+      expect(lastContextEvent?.snapshot?.effectiveStrategy).toBe('off');
+      expect(lastContextEvent?.snapshot?.context?.tokens).toBe(42_500);
+      expect(lastContextEvent?.snapshot?.context?.contextWindow).toBe(1_048_576);
+      expect(lastContextEvent?.snapshot?.context?.compactionThresholdTokens).toBeUndefined();
+
+      const jsonlLines = readFileSync(sessionFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { type: string });
+      expect(jsonlLines.some((entry) => entry.type === 'compaction')).toBe(false);
+    }
+  );
 });

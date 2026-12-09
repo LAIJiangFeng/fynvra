@@ -10,6 +10,7 @@ import type {
   MemoryHost,
   ResolvedModel,
 } from '@fynvra/agent-runtime';
+import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { completeText, createPiSessionFactory, toMcpServerConfig } from './piSession';
@@ -638,5 +639,255 @@ describe('completeText', () => {
         signal
       )
     ).rejects.toThrow('aborted');
+  });
+});
+
+describe('createPiSessionFactory agy-acp compaction guard', () => {
+  it('skips Magic overflow detection for agy-acp and syncs compaction settings on model switch without setAutoCompactionEnabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-agy-guard-'));
+    dirs.push(dir);
+    const piListeners = new Set<(event: unknown) => void>();
+    const piSession = fakePiSession({
+      isIdle: true,
+      isStreaming: false,
+      isCompacting: false,
+      model: { id: 'claude-opus-5-5', provider: 'fynvra-a', api: 'anthropic-messages' },
+      setModel: vi.fn(async (nextModel: { id: string; provider: string; api: string }) => {
+        piSession.model = nextModel;
+      }),
+      setThinkingLevel: vi.fn(),
+      subscribe: (listener: (event: unknown) => void) => {
+        piListeners.add(listener);
+        return () => piListeners.delete(listener);
+      },
+    });
+    mocks.createRoleSession.mockResolvedValue({
+      session: piSession,
+      warnings: [],
+      dispose: vi.fn(),
+    });
+    const open = createPiSessionFactory({
+      agentDir: join(dir, 'agent'),
+      resolveModel: async (spec) =>
+        ({
+          model: {
+            id: spec.modelId,
+            provider: spec.providerId,
+            api: spec.api,
+            contextWindow: spec.api === AGY_API_ID ? 1_000_000 : 200_000,
+          },
+        }) as unknown as ResolvedModel,
+    });
+    const session = await open({
+      identity: { sessionId: 'agy-guard-switch', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          skillIds: [],
+          mcpServerIds: [],
+          tools: 'all',
+          approvalMode: 'auto-edits',
+        },
+        cwd: dir,
+        sessionFile: join(dir, 'agent', 'sessions', 'agy-guard.jsonl'),
+        model: { providerId: 'fynvra-a', api: 'anthropic-messages', modelId: 'claude-opus-5-5' },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'native',
+      },
+      host: null,
+      workerHost: null,
+    });
+
+    const events: Array<{
+      type: string;
+      snapshot?: { effectiveStrategy?: string };
+      source?: string;
+    }> = [];
+    session.subscribe((event) => {
+      events.push(
+        event as { type: string; snapshot?: { effectiveStrategy?: string }; source?: string }
+      );
+    });
+
+    expect(piSession.settingsManager.getCompactionEnabled()).toBe(true);
+    expect(events.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy).toBe(
+      'native'
+    );
+
+    // 切到 agy-acp：即使 fakePiSession 未实现 setAutoCompactionEnabled，也应通过 settingsManager 关闭自动压缩
+    await session.setModel({
+      providerId: AGY_RUNTIME_PROVIDER_ID,
+      api: AGY_API_ID,
+      modelId: 'gemini-4-neon',
+    });
+    expect(piSession.settingsManager.getCompactionEnabled()).toBe(false);
+    expect(events.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy).toBe(
+      'off'
+    );
+
+    // 切回普通模型：恢复 native 自动压缩
+    await session.setModel({
+      providerId: 'fynvra-a',
+      api: 'anthropic-messages',
+      modelId: 'claude-opus-5-5',
+    });
+    expect(piSession.settingsManager.getCompactionEnabled()).toBe(true);
+    expect(events.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy).toBe(
+      'native'
+    );
+
+    // 打开默认 magic-context 策略下的 agy-acp 会话并派发累计超窗的 message_end，不应发出 magic-context warning
+    const agyPiListeners = new Set<(event: unknown) => void>();
+    const agyPiSession = fakePiSession({
+      isIdle: true,
+      isStreaming: false,
+      isCompacting: false,
+      model: { id: 'gemini-4-neon', provider: AGY_RUNTIME_PROVIDER_ID, api: AGY_API_ID },
+      subscribe: (listener: (event: unknown) => void) => {
+        agyPiListeners.add(listener);
+        return () => agyPiListeners.delete(listener);
+      },
+    });
+    mocks.createRoleSession.mockResolvedValue({
+      session: agyPiSession,
+      warnings: [],
+      dispose: vi.fn(),
+    });
+    const agySession = await open({
+      identity: { sessionId: 'agy-guard-overflow', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          skillIds: [],
+          mcpServerIds: [],
+          tools: 'all',
+          approvalMode: 'auto-edits',
+        },
+        cwd: dir,
+        sessionFile: join(dir, 'agent', 'sessions', 'agy-overflow.jsonl'),
+        model: {
+          providerId: AGY_RUNTIME_PROVIDER_ID,
+          api: AGY_API_ID,
+          modelId: 'gemini-4-neon',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'magic-context',
+      },
+      host: null,
+      workerHost: null,
+    });
+    const agyEvents: Array<{ type: string; source?: string }> = [];
+    agySession.subscribe((event) => {
+      agyEvents.push(event as { type: string; source?: string });
+    });
+    for (const listener of agyPiListeners) {
+      listener({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          api: AGY_API_ID,
+          provider: AGY_RUNTIME_PROVIDER_ID,
+          model: 'gemini-4-neon',
+          content: [{ type: 'text', text: 'done' }],
+          stopReason: 'stop',
+          usage: {
+            input: 104_000,
+            output: 8_300,
+            cacheRead: 920_000,
+            cacheWrite: 0,
+            totalTokens: 42_500,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: Date.now(),
+        },
+      });
+    }
+    expect(agyEvents.some((e) => e.type === 'warning' && e.source === 'magic-context')).toBe(false);
+    expect(agyPiSession.settingsManager.getCompactionEnabled()).toBe(false);
+
+    // 启动期 magicFailed 回退的普通会话切到 agy-acp 时应关闭自动压缩，切回普通模型后应恢复开启
+    const fallbackPiSession = fakePiSession({
+      isIdle: true,
+      isStreaming: false,
+      isCompacting: false,
+      model: { id: 'claude-opus-5-5', provider: 'fynvra-a', api: 'anthropic-messages' },
+      setModel: vi.fn(async (nextModel: { id: string; provider: string; api: string }) => {
+        fallbackPiSession.model = nextModel;
+      }),
+      setThinkingLevel: vi.fn(),
+    });
+    mocks.createRoleSession.mockImplementationOnce(
+      async (opts: { extensions?: Array<unknown> }) => {
+        for (const ext of opts.extensions ?? []) {
+          const factory =
+            typeof ext === 'function'
+              ? ext
+              : (ext as { factory?: (pi: unknown) => unknown }).factory;
+          await factory?.({
+            on: () => () => {},
+            registerTool: () => {},
+            registerCommand: () => {},
+          });
+        }
+        return { session: fallbackPiSession, warnings: [], dispose: vi.fn() };
+      }
+    );
+    const fallbackSession = await open({
+      identity: { sessionId: 'agy-guard-fallback-switch', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          skillIds: [],
+          mcpServerIds: [],
+          tools: 'all',
+          approvalMode: 'auto-edits',
+        },
+        cwd: dir,
+        sessionFile: join(dir, 'agent', 'sessions', 'agy-fallback-switch.jsonl'),
+        model: { providerId: 'fynvra-a', api: 'anthropic-messages', modelId: 'claude-opus-5-5' },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'magic-context',
+      },
+      host: null,
+      workerHost: null,
+    });
+    const fbEvents: Array<{ type: string; snapshot?: { effectiveStrategy?: string } }> = [];
+    fallbackSession.subscribe((event) => {
+      fbEvents.push(event as { type: string; snapshot?: { effectiveStrategy?: string } });
+    });
+    expect(fallbackPiSession.settingsManager.getCompactionEnabled()).toBe(true);
+    expect(
+      fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
+    ).toBe('native');
+    await fallbackSession.setModel({
+      providerId: AGY_RUNTIME_PROVIDER_ID,
+      api: AGY_API_ID,
+      modelId: 'gemini-4-neon',
+    });
+    expect(fallbackPiSession.settingsManager.getCompactionEnabled()).toBe(false);
+    expect(
+      fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
+    ).toBe('off');
+    await fallbackSession.setModel({
+      providerId: 'fynvra-a',
+      api: 'anthropic-messages',
+      modelId: 'claude-opus-5-5',
+    });
+    expect(fallbackPiSession.settingsManager.getCompactionEnabled()).toBe(true);
+    expect(
+      fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
+    ).toBe('native');
   });
 });
