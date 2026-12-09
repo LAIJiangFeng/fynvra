@@ -1,4 +1,4 @@
-import { GitBranch, MessagesSquare, X } from 'lucide-react';
+import { GitBranch, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
@@ -13,6 +13,7 @@ import { useGeneralPreferencesStore } from '@/stores/settings';
 import { ApprovalBar } from './ApprovalBar';
 import { Composer } from './Composer';
 import { strategyLabel, strategyNotice } from './contextDisplay';
+import { FynvraMark } from './FynvraMark';
 import { NewSessionButton } from './NewSessionButton';
 import { RoleBadge, StatusDot, useSessionBranch } from './SessionBadges';
 import { Timeline } from './Timeline';
@@ -137,8 +138,9 @@ export function ChatPlaceholder({ workspaceId }: { workspaceId: string }) {
   const hasSessions = useSessionsStore((state) => selectSessionsOf(workspaceId)(state).length > 0);
   const t = useT();
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-      <MessagesSquare className="size-10 text-muted-foreground/60" />
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <FynvraMark />
+      <p className="font-semibold text-base text-foreground tracking-tight">Fynvra</p>
       <p className="text-muted-foreground text-sm">
         {t(hasSessions ? 'sessions.pickOrCreate' : 'sessions.none')}
       </p>

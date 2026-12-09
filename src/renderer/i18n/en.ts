@@ -404,6 +404,16 @@ export const en: MessagesShape<typeof zhCN> = {
     contextNotEstimatedYet: 'Not yet estimated',
     contextAwaitingEstimate: 'Awaiting estimate',
     startHint: 'Send a message to start',
+    welcome: {
+      taglineOrchestrator: 'Parallel multi-agent worktree workbench',
+      taglineDirect: 'Local AI coding workspace',
+      tips: {
+        assignRole: 'Assign role',
+        workflowsAndCommands: 'Workflows & commands',
+        commands: 'Run commands',
+        switchApproval: 'Approval mode',
+      },
+    },
     scrollToBottom: 'Scroll to bottom',
     messageNav: 'Message navigation',
     filterYourMessages: 'Filter your messages',

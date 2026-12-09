@@ -384,6 +384,16 @@ export const zhCN = {
     contextNotEstimatedYet: '尚未估算',
     contextAwaitingEstimate: '等待重新估算',
     startHint: '发送第一条消息开始对话',
+    welcome: {
+      taglineOrchestrator: '多智能体并行 Worktree 工作台',
+      taglineDirect: '本地 AI 编码工作区',
+      tips: {
+        assignRole: '指定角色',
+        workflowsAndCommands: '工作流与命令',
+        commands: '调用命令',
+        switchApproval: '切换权限',
+      },
+    },
     scrollToBottom: '回到底部',
     messageNav: '消息导航',
     filterYourMessages: '筛选你的消息',

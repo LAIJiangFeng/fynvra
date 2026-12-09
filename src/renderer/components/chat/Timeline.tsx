@@ -1,5 +1,5 @@
 import { type SessionStatus, splitChatFiles } from '@shared/types/chat';
-import { ArrowDown, ChevronRight, LoaderCircle, MessagesSquare } from 'lucide-react';
+import { ArrowDown, ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type Components, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,7 @@ import {
   type TimelineRow,
 } from '@/stores/sessions/timeline';
 import { useGeneralPreferencesStore } from '@/stores/settings';
+import { EmptySessionState } from './EmptySessionState';
 import { GenerationProgress } from './GenerationProgress';
 import { MessageItem } from './MessageItem';
 import {
@@ -233,18 +234,7 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   }, [sentId]);
 
   if (rows.length === 0 && !busy && !error && !recoveryBlocked) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted-foreground text-sm">
-        {loading ? (
-          <LoaderCircle className="size-6 animate-spin" />
-        ) : (
-          <>
-            <MessagesSquare className="size-10 text-muted-foreground/60" />
-            {t('chat.startHint')}
-          </>
-        )}
-      </div>
-    );
+    return <EmptySessionState sessionId={sessionId} loading={loading} />;
   }
 
   return (
