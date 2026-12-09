@@ -171,6 +171,13 @@ export interface Preferences {
   agentShell?: ShellPreference;
   /** 新终端使用的 shell；缺省沿用系统默认。 */
   terminalShell?: ShellPreference;
+  /** 是否启用内置 Google Antigravity CLI (`agy acp`) 服务；缺省启用 */
+  agyEnabled?: boolean;
+  /**
+   * 自定义 `agy` 可执行文件路径（绝对路径）。只能由 Main 文件框经 `agy:pick-binary` 写入，
+   * `settings:update` 不接受这个字段（Renderer 不传路径）。
+   */
+  agyBinaryPath?: string;
   /**
    * worktree 根目录（绝对路径）：新建的 worktree 放在 `<worktreesRoot>/<仓库目录名>/<workspaceId>/<slug>`。
    * 未设置时放在仓库同级的 `<仓库目录名>-worktrees` 下。只经 `settings:pick-worktrees-root` 修改
@@ -351,6 +358,11 @@ export function languageOf(preferences: Pick<Preferences, 'language'>): Language
 /** 生效的左栏开合：没写过（或写的不是布尔值）时展开 */
 export function sidebarOpenOf(preferences: Pick<Preferences, 'sidebarOpen'>): boolean {
   return preferences.sidebarOpen ?? true;
+}
+
+/** 生效的 agy CLI 启用状态：未配置时默认启用 */
+export function agyEnabledOf(preferences: Pick<Preferences, 'agyEnabled'>): boolean {
+  return preferences.agyEnabled ?? true;
 }
 
 // --- sessions ---
@@ -590,6 +602,8 @@ export function parsePreferences(raw: unknown): Preferences {
   const terminalShell = parseShellPreference(record?.terminalShell);
   const worktreesRoot =
     typeof record?.worktreesRoot === 'string' ? record.worktreesRoot.trim() : '';
+  const agyBinaryPath =
+    typeof record?.agyBinaryPath === 'string' ? record.agyBinaryPath.trim() : '';
   const lastModelByWorkspace = parseLastModels(record?.lastModelByWorkspace);
   const notifications = parseNotificationPreferences(record?.notifications);
   const watchdog = parseWatchdogPreferences(record?.watchdog);
@@ -620,6 +634,8 @@ export function parsePreferences(raw: unknown): Preferences {
     ...(shellPath ? { shellPath } : {}),
     ...(agentShell ? { agentShell } : {}),
     ...(terminalShell ? { terminalShell } : {}),
+    ...(typeof record?.agyEnabled === 'boolean' ? { agyEnabled: record.agyEnabled } : {}),
+    ...(looksAbsolute(agyBinaryPath) ? { agyBinaryPath } : {}),
     ...(looksAbsolute(worktreesRoot) ? { worktreesRoot } : {}),
     ...(lastModelByWorkspace ? { lastModelByWorkspace } : {}),
     ...(notifications ? { notifications } : {}),
@@ -724,6 +740,7 @@ export function parsePreferencesPatch(raw: unknown): Partial<Preferences> | null
         break;
       case 'webFetchAllowLoopback':
       case 'confirmDangerousActions':
+      case 'agyEnabled':
         if (typeof value !== 'boolean') return null;
         patch[key] = value;
         break;

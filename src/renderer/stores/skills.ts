@@ -4,6 +4,7 @@ import type { SkillEntry } from '@shared/types/llm';
 import { create } from 'zustand';
 import type {
   SkillAddResult,
+  SkillReadResult,
   SkillScanResult,
   SkillToggleResult,
 } from '../../preload/domains/skills';
@@ -13,6 +14,7 @@ export interface SkillsState {
   loaded: boolean;
   error: string | null;
   refresh(): Promise<void>;
+  read(id: string): Promise<SkillReadResult>;
   /** 无参：Main 弹目录选择框；传 candidateIds：登记扫描结果 */
   add(input?: { candidateIds: string[] }): Promise<SkillAddResult>;
   remove(id: string): Promise<IpcResult>;
@@ -43,6 +45,8 @@ export const useSkillsStore = create<SkillsState>()((set, get) => ({
         : { loaded: true, error: result.error }
     );
   },
+
+  read: (id) => safely(() => api.read(id)),
 
   async add(input) {
     let result: SkillAddResult;

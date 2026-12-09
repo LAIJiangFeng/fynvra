@@ -1,7 +1,13 @@
 import type { CompactionState, ContextRuntimeSnapshot } from '@fynvra/core';
 import { describe, expect, it } from 'vitest';
 import { translatorOf } from '../../i18n';
-import { compactionFailure, contextLabel, strategyLabel, strategyNotice } from './contextDisplay';
+import {
+  compactionFailure,
+  contextLabel,
+  contextMeter,
+  strategyLabel,
+  strategyNotice,
+} from './contextDisplay';
 
 const runtime: ContextRuntimeSnapshot = {
   configuredStrategy: 'magic-context',
@@ -136,5 +142,83 @@ describe('runtime strategy and current-context copy', () => {
     ).toBe('safe bounded message');
     expect(compactionFailure({ ...failed, phase: 'failed' }, t)).toBe(t('chat.compactionTimeout'));
     expect(compactionFailure({ ...failed, phase: 'succeeded' }, t)).toBeUndefined();
+  });
+});
+
+describe('contextMeter', () => {
+  it('按一位小数格式化容量，并在真实窗口下返回 461.6k/1M 与估算说明', () => {
+    const t = translatorOf('zh-CN');
+    const meter = contextMeter(
+      {
+        ...runtime,
+        context: {
+          tokens: 461_600,
+          contextWindow: 1_000_000,
+          source: 'sdk',
+          windowSource: 'catalog',
+        },
+      },
+      t
+    );
+    expect(meter.valueText).toBe('461.6k/1M');
+    expect(meter.ratio).toBeCloseTo(0.4616, 4);
+    expect(meter.nearThreshold).toBe(false);
+    expect(meter.caption).toBe(t('chat.contextEstimatedFromLastResponse'));
+  });
+
+  it('到达压缩阈值时标记 nearThreshold；兜底估算窗口不显示假分母', () => {
+    const t = translatorOf('zh-CN');
+    const near = contextMeter(
+      {
+        ...runtime,
+        context: {
+          tokens: 112_000,
+          contextWindow: 128_000,
+          source: 'sdk',
+          compactionThresholdTokens: 112_000,
+        },
+      },
+      t
+    );
+    expect(near.nearThreshold).toBe(true);
+    expect(near.valueText).toBe('112k/128k');
+    expect(near.caption).toContain(t('chat.contextNearThreshold'));
+
+    const estimated = contextMeter(
+      {
+        ...runtime,
+        context: {
+          tokens: 41_000,
+          contextWindow: 128_000,
+          source: 'sdk',
+          windowSource: 'estimated',
+        },
+      },
+      t
+    );
+    expect(estimated.valueText).toBe('41k');
+    expect(estimated.valueText).not.toContain('128k');
+    expect(estimated.caption).toBe(t('chat.contextWindowEstimatedHint', { window: '128k' }));
+  });
+
+  it('支持空快照与压缩后等待重估状态', () => {
+    const t = translatorOf('en');
+    expect(contextMeter(undefined, t)).toMatchObject({
+      ratio: 0,
+      valueText: '—',
+      caption: t('chat.contextNotEstimatedYet'),
+      nearThreshold: false,
+    });
+    expect(
+      contextMeter(
+        { ...runtime, context: { ...runtime.context, tokens: null, source: 'unknown' } },
+        t
+      )
+    ).toMatchObject({
+      ratio: 0,
+      valueText: '—/128k',
+      caption: t('chat.contextAwaitingEstimate'),
+      nearThreshold: false,
+    });
   });
 });

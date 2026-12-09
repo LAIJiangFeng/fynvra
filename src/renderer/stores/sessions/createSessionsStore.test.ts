@@ -2197,6 +2197,93 @@ describe('createSessionsStore · queue while running', () => {
     expect(api.steer).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'third' });
     expect(isHanded(store)).toEqual([true]);
   });
+
+  it('原地编辑已交出的一条：先撤回并暂停交出，保存后保留原排队顺序并重新按序交出', async () => {
+    const { store, api } = await running();
+    await store.getState().send('second');
+    await store.getState().send('third');
+    await store.getState().send('fourth');
+    api.takeBackQueued.mockResolvedValueOnce({ ok: true, texts: ['second', 'third', 'fourth'] });
+    const [, third] = selectQueueOf('s1')(store.getState());
+
+    expect(await store.getState().startEditingQueued('s1', third?.id ?? '')).toBe(true);
+    expect(store.getState().editingQueuedBySession.s1).toBe(third?.id);
+    expect(isHanded(store)).toEqual([false, false, false]);
+
+    // 编辑期间新发送的排队消息也不提前交出，立即发送同样阻塞
+    await store.getState().send('fifth');
+    expect(isHanded(store)).toEqual([false, false, false, false]);
+    expect(api.steer).toHaveBeenCalledTimes(3);
+    expect(await store.getState().steer('s1')).toBe(false);
+
+    expect(
+      await store.getState().updateQueued('s1', third?.id ?? '', {
+        text: 'third-edited',
+        images: [SHOT],
+        files: [],
+      })
+    ).toBe(true);
+    expect(store.getState().editingQueuedBySession.s1).toBeUndefined();
+    expect(texts(store)).toEqual(['second', 'third-edited', 'fourth', 'fifth']);
+
+    await settle();
+    expect(api.steer.mock.calls.slice(3)).toEqual([
+      [{ sessionId: 's1', text: 'second' }],
+      [{ sessionId: 's1', text: 'third-edited', images: [SHOT] }],
+      [{ sessionId: 's1', text: 'fourth' }],
+      [{ sessionId: 's1', text: 'fifth' }],
+    ]);
+    expect(isHanded(store)).toEqual([true, true, true, true]);
+  });
+
+  it('取消排队消息编辑恢复队列；编辑期间回合结算后保存会按顺序立即发出队首', async () => {
+    const { store, api, emitEvent } = await running();
+    await store.getState().send('second');
+    await store.getState().send('third');
+    api.takeBackQueued.mockResolvedValueOnce({ ok: true, texts: ['second', 'third'] });
+    const [second, third] = selectQueueOf('s1')(store.getState());
+
+    expect(await store.getState().startEditingQueued('s1', second?.id ?? '')).toBe(true);
+    store.getState().cancelEditingQueued('s1');
+    await settle();
+    expect(store.getState().editingQueuedBySession.s1).toBeUndefined();
+    expect(texts(store)).toEqual(['second', 'third']);
+    expect(isHanded(store)).toEqual([true, true]);
+
+    api.takeBackQueued.mockResolvedValueOnce({ ok: true, texts: ['second', 'third'] });
+    expect(await store.getState().startEditingQueued('s1', third?.id ?? '')).toBe(true);
+    emitEvent(2, { type: 'agent_settled', aborted: false });
+    await settle();
+    expect(api.prompt).toHaveBeenCalledTimes(1);
+
+    expect(
+      await store.getState().updateQueued('s1', third?.id ?? '', {
+        text: 'third-updated',
+        images: [],
+        files: [],
+      })
+    ).toBe(true);
+    await settle();
+    expect(api.prompt).toHaveBeenCalledTimes(2);
+    expect(api.prompt).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'second' });
+    expect(texts(store)).toEqual(['third-updated']);
+  });
+
+  it('删除正在编辑的排队消息：清除编辑态并立即恢复其余排队消息发送', async () => {
+    const { store, api } = await running();
+    await store.getState().send('second');
+    await store.getState().send('third');
+    api.takeBackQueued.mockResolvedValueOnce({ ok: true, texts: ['second', 'third'] });
+    const [second] = selectQueueOf('s1')(store.getState());
+
+    expect(await store.getState().startEditingQueued('s1', second?.id ?? '')).toBe(true);
+    await store.getState().removeQueued('s1', second?.id ?? '');
+    await settle();
+    expect(store.getState().editingQueuedBySession.s1).toBeUndefined();
+    expect(texts(store)).toEqual(['third']);
+    expect(api.steer).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'third' });
+    expect(isHanded(store)).toEqual([true]);
+  });
 });
 
 describe('createSessionsStore · slash command settlement', () => {

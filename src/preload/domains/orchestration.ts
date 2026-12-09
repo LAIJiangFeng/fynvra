@@ -25,7 +25,7 @@ export interface OrchestrationApi {
       stat: string;
       diff: string;
       /** worker worktree 相对 HEAD 的工作区改动；worktree 已删除时 available 为 false */
-      uncommitted: { available: boolean; files: string[]; diff: string };
+      uncommitted: { available: boolean; files: string[]; diff: string; untrackedFiles?: string[] };
       /** base..branch 的提交，新的在前 */
       commits: { sha: string; subject: string; author: string; date: string }[];
     }>

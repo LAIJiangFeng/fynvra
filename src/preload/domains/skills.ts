@@ -28,7 +28,20 @@ export interface SkillScanSource {
   error?: string;
 }
 
+export interface SkillDetail {
+  id: string;
+  name: string;
+  description?: string;
+  /** 仅供展示 */
+  path: string;
+  /** 去掉 YAML frontmatter 后的 Markdown 提示词正文 */
+  body: string;
+  /** SKILL.md 完整原文 */
+  raw: string;
+}
+
 export type SkillListResult = IpcResult<{ skills: SkillEntry[] }>;
+export type SkillReadResult = IpcResult<{ detail: SkillDetail }>;
 export type SkillAddResult =
   | { ok: true; skills: SkillEntry[]; skipped: string[] }
   | { ok: false; code: 'canceled' | 'invalid' | 'failed'; error: string };
@@ -40,6 +53,7 @@ export type SkillScanResult = IpcResult<{
 
 export interface SkillsApi {
   list(): Promise<SkillListResult>;
+  read(id: string): Promise<SkillReadResult>;
   /** 无参：Main 弹目录选择框并校验 SKILL.md；传 candidateIds：登记 scan 找到的技能。不传路径 */
   add(input?: { candidateIds: string[] }): Promise<SkillAddResult>;
   /** 只从注册表移除，不动磁盘上的目录 */
@@ -56,6 +70,7 @@ type Subscribe = (channel: string, listener: (...args: unknown[]) => void) => ()
 export function createSkillsApi(ipc: Invoker, subscribe: Subscribe): SkillsApi {
   return {
     list: () => ipc.invoke(IPC_CHANNELS.SKILLS_LIST),
+    read: (id) => ipc.invoke(IPC_CHANNELS.SKILLS_READ, id),
     add: (input) =>
       input ? ipc.invoke(IPC_CHANNELS.SKILLS_ADD, input) : ipc.invoke(IPC_CHANNELS.SKILLS_ADD),
     remove: (id) => ipc.invoke(IPC_CHANNELS.SKILLS_REMOVE, id),

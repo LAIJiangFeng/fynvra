@@ -1,16 +1,11 @@
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { APPROVAL_MODES, type ApprovalMode, isApprovalMode } from '@fynvra/core';
-import {
-  Check,
-  ChevronsUpDown,
-  type LucideIcon,
-  ShieldCheck,
-  ShieldHalf,
-  ShieldOff,
-} from 'lucide-react';
+import { Check, Lock, type LucideIcon, ShieldCheck, ShieldHalf, ShieldOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { selectSessionOf, useSessionsStore } from '@/stores/sessions';
@@ -25,7 +20,13 @@ const MODE_ICON: Record<ApprovalMode, LucideIcon> = {
 const MODE_TONE: Record<ApprovalMode, string> = {
   supervised: '',
   'auto-edits': 'text-sky-700 dark:text-sky-300',
-  full: 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  full: 'text-amber-700 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-300',
+};
+
+const OPTION_ICON_TONE: Record<ApprovalMode, string> = {
+  supervised: 'text-muted-foreground',
+  'auto-edits': 'text-sky-600 dark:text-sky-400',
+  full: 'text-amber-600 dark:text-amber-400',
 };
 
 /** 切换后闪一下（ring）的时长 */
@@ -46,8 +47,8 @@ function useFlash(value: unknown): boolean {
 }
 
 /**
- * 输入框左下角、模型胶囊旁的审批胶囊：全程审批 / 自动接受编辑 / 完全放行。
- * 点开是三项单选列表，每项只有名称与档位 id；输入框里 Shift+Tab 循环切换（见 Composer），快捷键只放在悬停提示里。
+ * 输入框左下角权限图标：点击弹出紧凑档位切换浮窗；
+ * 普通会话可在三档之间切换，受规则把关的渠道/受限会话也会弹出浮窗说明当前锁定原因。
  * 运行中也能切，下一次需要审批的工具调用起生效。
  */
 export function ApprovalModePicker({ sessionId }: { sessionId: string }) {
@@ -58,73 +59,135 @@ export function ApprovalModePicker({ sessionId }: { sessionId: string }) {
   const flashing = useFlash(mode);
   const t = useT();
   if (!mode) return null;
-  // 档位会话从不弹审批：只显示固定文案，不可切换（记录里的 supervised 只是兜底）
-  if (profile !== undefined) {
-    return (
-      <span
-        title={t('approval.ruleGatedHint')}
-        className="flex shrink-0 items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-muted-foreground text-xs"
-      >
-        <ShieldCheck aria-hidden className="size-3.5 shrink-0" />
-        <span>{t('approval.ruleGated')}</span>
-      </span>
-    );
-  }
-  const Icon = MODE_ICON[mode];
+
+  const ruleGated = profile !== undefined;
+  const Icon = ruleGated ? ShieldCheck : MODE_ICON[mode];
+  const triggerLabel = ruleGated ? t('approval.ruleGated') : t(`approval.modes.${mode}`);
+  const tooltipText = ruleGated
+    ? `${t('approval.ruleGated')} · ${t(`approval.profileBadge.${profile}`)}`
+    : `${t(`approval.modes.${mode}`)} · ${t('approval.cycleHint')}`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title={t('approval.cycleHint')}
-            data-flash={flashing ? '' : undefined}
-            className={cn(
-              'flex shrink-0 items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-muted-foreground text-xs outline-none transition-[color,background-color,box-shadow] hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[flash]:ring-2 data-[flash]:ring-primary/60 data-[popup-open]:bg-accent data-[popup-open]:text-accent-foreground',
-              MODE_TONE[mode]
-            )}
-          />
-        }
-      >
-        <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span>{t(`approval.modes.${mode}`)}</span>
-        <ChevronsUpDown aria-hidden className="size-3 shrink-0 opacity-60" />
-      </PopoverTrigger>
-      <PopoverContent side="top" className="w-64 p-1">
-        <RadioGroup
-          aria-label={t('approval.title')}
-          value={mode}
-          onValueChange={(next) => {
-            if (!isApprovalMode(next)) return;
-            void setApprovalMode(sessionId, next);
-            setOpen(false);
-          }}
-          className="grid gap-0.5"
-        >
-          {APPROVAL_MODES.map((option) => {
-            const OptionIcon = MODE_ICON[option];
-            return (
-              <Radio.Root
-                key={option}
-                value={option}
-                className="flex cursor-default select-none items-center gap-2.5 rounded-sm px-2 py-1.5 outline-none hover:bg-accent focus-visible:bg-accent data-[checked]:bg-accent/60"
-              >
-                <OptionIcon aria-hidden className="size-4 shrink-0" />
-                <span className="flex min-w-0 flex-1 items-baseline gap-1.5 font-medium text-sm">
-                  {t(`approval.modes.${option}`)}
-                  <span className="font-mono font-normal text-muted-foreground text-xs">
-                    {option}
-                  </span>
-                </span>
-                <Check
-                  aria-hidden
-                  className={cn('size-4 shrink-0', option === mode ? 'opacity-100' : 'opacity-0')}
+      <Tooltip disabled={open}>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={triggerLabel}
+                  data-flash={!ruleGated && flashing ? '' : undefined}
+                  className={cn(
+                    'flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-[color,background-color,box-shadow] hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[flash]:ring-2 data-[flash]:ring-primary/60 data-[popup-open]:bg-accent data-[popup-open]:text-accent-foreground',
+                    !ruleGated && MODE_TONE[mode]
+                  )}
                 />
-              </Radio.Root>
-            );
-          })}
-        </RadioGroup>
+              }
+            />
+          }
+        >
+          <Icon aria-hidden className="size-4 shrink-0" />
+        </TooltipTrigger>
+        <TooltipContent>{tooltipText}</TooltipContent>
+      </Tooltip>
+
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-72 rounded-xl border border-border/80 bg-popover p-1.5 text-popover-foreground shadow-xl dark:border-white/10 dark:bg-[#141518]"
+      >
+        <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-1.5">
+          <span className="font-medium text-[11px] text-muted-foreground">
+            {t('approval.title')}
+          </span>
+          {ruleGated ? (
+            <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+              {t(`approval.profileBadge.${profile}`)}
+            </Badge>
+          ) : (
+            <span className="font-mono text-[10px] text-muted-foreground/75">Shift+Tab</span>
+          )}
+        </div>
+
+        {ruleGated ? (
+          <div>
+            <div className="flex items-start gap-2.5 rounded-lg bg-accent/60 px-2.5 py-2 dark:bg-white/[0.06]">
+              <Lock aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-foreground text-xs">{t('approval.ruleGated')}</p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                  {t('approval.ruleGatedHint')}
+                </p>
+              </div>
+              <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-foreground" />
+            </div>
+            <div className="my-1 border-t border-border/60" />
+            <div className="grid gap-0.5 select-none opacity-40">
+              {APPROVAL_MODES.map((option) => {
+                const OptionIcon = MODE_ICON[option];
+                return (
+                  <div key={option} className="flex items-start gap-2.5 rounded-lg px-2.5 py-1.5">
+                    <OptionIcon
+                      aria-hidden
+                      className={cn('mt-0.5 size-4 shrink-0', OPTION_ICON_TONE[option])}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-xs">{t(`approval.modes.${option}`)}</p>
+                      <p className="text-[11px] text-muted-foreground leading-snug">
+                        {t(`approval.modeHints.${option}`)}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <RadioGroup
+            aria-label={t('approval.title')}
+            value={mode}
+            onValueChange={(next) => {
+              if (!isApprovalMode(next)) return;
+              void setApprovalMode(sessionId, next);
+              setOpen(false);
+            }}
+            className="grid gap-0.5"
+          >
+            {APPROVAL_MODES.map((option) => {
+              const OptionIcon = MODE_ICON[option];
+              const selected = option === mode;
+              return (
+                <Radio.Root
+                  key={option}
+                  value={option}
+                  className="flex cursor-pointer select-none items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent data-[checked]:bg-accent/70 dark:hover:bg-white/[0.05] dark:data-[checked]:bg-white/[0.08]"
+                >
+                  <OptionIcon
+                    aria-hidden
+                    className={cn('mt-0.5 size-4 shrink-0', OPTION_ICON_TONE[option])}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-foreground text-xs">
+                      {t(`approval.modes.${option}`)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                      {t(`approval.modeHints.${option}`)}
+                    </p>
+                  </div>
+                  <Check
+                    aria-hidden
+                    className={cn(
+                      'mt-0.5 size-4 shrink-0 text-foreground',
+                      selected ? 'opacity-100' : 'opacity-0'
+                    )}
+                  />
+                </Radio.Root>
+              );
+            })}
+          </RadioGroup>
+        )}
       </PopoverContent>
     </Popover>
   );

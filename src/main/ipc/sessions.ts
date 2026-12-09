@@ -38,6 +38,7 @@ import { forkAgentWorker } from '../services/agentHost/electronWorker';
 import { writeMagicContextConfig } from '../services/agentHost/magicContextHost';
 import { createRoleResourceResolver } from '../services/agentHost/roleResources';
 import { createShellPathResolver } from '../services/agentHost/shell';
+import { getAgyService } from '../services/agyProbe';
 import { channelReportHost } from '../services/channels/instance';
 import { savedNetworkProxy } from '../services/commandNetwork';
 import { createConfigHost } from '../services/configHost/configHost';
@@ -70,7 +71,7 @@ import { getOrchestrationRegistry } from './orchestration';
 import { getPluginRegistry, installPlugin, setPluginEnabled } from './plugins';
 import { getModelLimitsProber, getProviderStore } from './providers';
 import { getRoleStore } from './roles';
-import { getSettingsFile, onConfirmDangerousActionsChanged } from './settings';
+import { getSettingsFile, onAgyEnabledChanged, onConfirmDangerousActionsChanged } from './settings';
 import { getSkillRegistry } from './skills';
 import { getWorkflowRegistry } from './workflows';
 import { getWorkspaceService } from './workspaces';
@@ -99,6 +100,7 @@ export function getAgentHost(): AgentHostService {
     const host = createAppAgentHost();
     agentHost = host;
     onConfirmDangerousActionsChanged((enabled) => host.setConfirmDangerousActions(enabled));
+    onAgyEnabledChanged(() => host.syncAgyConfig());
   }
   return agentHost;
 }
@@ -155,7 +157,8 @@ function createAppAgentHost(): AgentHostService {
     attachments: getSessionAttachments(),
     workspaces: getWorkspaceService(),
     roles: getRoleStore(),
-    models: createModelResolver(),
+    models: createModelResolver({ agy: getAgyService() }),
+    agy: getAgyService(),
     // 脱敏视图：model-options 不带 key；reasoning 标记也从这里取
     providers: { list: async () => (await getProviderStore().list()).map(toProviderView) },
     modelLimits: getModelLimitsProber(),

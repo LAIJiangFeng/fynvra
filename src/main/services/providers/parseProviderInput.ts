@@ -1,3 +1,4 @@
+import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { asRecord } from '@shared/guards';
 import { isProviderApi } from '@shared/modelCatalog';
 import type { ModelEntry } from '@shared/types/llm';
@@ -45,6 +46,7 @@ function readUpsert(raw: unknown): ProviderUpsertInput {
 
   const { id, name, api, enabled } = record;
   check(id === undefined || isRegistryId(id), translate('providers.invalidId'));
+  check(id !== AGY_PROVIDER_ID, translate('agy.reservedId'));
   check(typeof name === 'string' && name.trim() !== '', translate('validation.nameEmpty'));
   check(
     name.trim().length <= MAX_NAME_LENGTH,

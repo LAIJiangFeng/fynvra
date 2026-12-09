@@ -114,6 +114,11 @@ export interface SupervisorOptions {
   describeModels?: (queries: ModelQuery[]) => Promise<ModelThinkingCapability[]>;
   /** complete-text：独立的无工具文本补全，返回模型文本；失败抛错，signal 到时中止 */
   completeText?: (input: CompleteTextInput, signal: AbortSignal) => Promise<string>;
+  onAgyConfig?: (config: {
+    binaryPath?: string;
+    models: import('@shared/agy/types').AgyModelEntry[];
+  }) => void;
+  onShutdown?: () => Promise<void>;
   hostCalls?: HostInvokerOptions;
   /** 审批等待上限，默认 10 分钟，超时按 deny。 */
   approvalTimeoutMs?: number;
@@ -160,6 +165,8 @@ export class SessionSupervisor {
   readonly #open: OpenSession;
   readonly #describeModels: SupervisorOptions['describeModels'];
   readonly #completeText: SupervisorOptions['completeText'];
+  readonly #onAgyConfig: SupervisorOptions['onAgyConfig'];
+  readonly #onShutdown: SupervisorOptions['onShutdown'];
   readonly #invoker: HostInvoker;
   readonly #approvals = new ApprovalBroker();
   readonly #approvalTimeoutMs: number;
@@ -173,6 +180,8 @@ export class SessionSupervisor {
     this.#open = options.openSession;
     this.#describeModels = options.describeModels;
     this.#completeText = options.completeText;
+    this.#onAgyConfig = options.onAgyConfig;
+    this.#onShutdown = options.onShutdown;
     this.#invoker = createHostInvoker(options.post, options.hostCalls);
     const timeout = options.approvalTimeoutMs;
     this.#approvalTimeoutMs =
@@ -261,6 +270,12 @@ export class SessionSupervisor {
       case 'complete-text':
         void this.#complete(command);
         return;
+      case 'set-agy-config':
+        this.#onAgyConfig?.({
+          ...(command.binaryPath ? { binaryPath: command.binaryPath } : {}),
+          models: command.models,
+        });
+        return;
       case 'shutdown':
         void this.shutdown();
         return;
@@ -274,6 +289,7 @@ export class SessionSupervisor {
       this.#sessions.clear();
       this.#invoker.cancelAll('the agent worker is shutting down');
       await Promise.allSettled(sessions.map((managed) => this.#close(managed)));
+      await this.#onShutdown?.().catch(() => undefined);
     })();
     return this.#shutdown;
   }

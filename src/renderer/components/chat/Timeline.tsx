@@ -29,6 +29,9 @@ import {
   runningActivityOf,
   sameRunningActivity,
 } from './runningSilence';
+import { TurnChangesSummary } from './TurnChangesSummary';
+import { UserMessageNavigator } from './UserMessageNavigator';
+import { buildUserNavEntries, resolveActiveUserEntry, type UserNavEntry } from './userMessageNav';
 
 interface TimelineContext {
   sessionId: string;
@@ -61,22 +64,27 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
   const t = useT();
 
+  const last = messages.at(-1);
+  const busy = isBusy(status);
+
   // 内容没变的行沿用上次的对象，流式输出时只重画变了的行
   const committedRows = useRef<TimelineRow[]>([]);
   const rows = useMemo(
     () =>
       reuseRows(
         committedRows.current,
-        buildTimelineRows(messages, { compactReadonlyTools, foldHistoryTurns, openTurns })
+        buildTimelineRows(messages, {
+          compactReadonlyTools,
+          foldHistoryTurns,
+          openTurns,
+          lastTurnActive: busy,
+        })
       ),
-    [messages, compactReadonlyTools, foldHistoryTurns, openTurns]
+    [messages, compactReadonlyTools, foldHistoryTurns, openTurns, busy]
   );
   useEffect(() => {
     committedRows.current = rows;
   }, [rows]);
-
-  const last = messages.at(-1);
-  const busy = isBusy(status);
   const [silentActivity, setSilentActivity] = useState<RunningActivity>();
   useLayoutEffect(() => {
     const silence = createRunningSilence(() => {
@@ -106,11 +114,16 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   );
   // 最后一条提问之后的行是正在跑的这一轮：文件修改卡片按设置自动展开
   const liveFrom = useMemo(() => rows.findLastIndex((row) => row.kind === 'user'), [rows]);
+  const userNavEntries = useMemo(() => buildUserNavEntries(rows, t), [rows, t]);
 
   const virtuoso = useRef<VirtuosoHandle>(null);
   const follow = useRef(true);
   const detachScroll = useRef<(() => void) | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  const [visibleStartIndex, setVisibleStartIndex] = useState(0);
+  const [pinnedMessageId, setPinnedMessageId] = useState<string | null>(null);
+  const programmaticScrollUntil = useRef(0);
+  const pendingJumpMessageId = useRef<string | null>(null);
 
   // 滚动位置变小只可能是用户往上翻（滚轮、拖滚动条、键盘）：停止跟随
   const scrollerRef = useCallback((element: HTMLElement | Window | null) => {
@@ -119,7 +132,11 @@ export function Timeline({ sessionId }: { sessionId: string }) {
     if (!(element instanceof HTMLElement)) return;
     let lastTop = element.scrollTop;
     const onScroll = () => {
-      if (element.scrollTop < lastTop - 4) follow.current = false;
+      const delta = element.scrollTop - lastTop;
+      if (delta < -4) follow.current = false;
+      if (Math.abs(delta) > 4 && performance.now() > programmaticScrollUntil.current) {
+        setPinnedMessageId(null);
+      }
       lastTop = element.scrollTop;
     };
     element.addEventListener('scroll', onScroll, { passive: true });
@@ -137,6 +154,59 @@ export function Timeline({ sessionId }: { sessionId: string }) {
       return next;
     });
   }, []);
+
+  const lastUserId = userNavEntries.at(-1)?.messageId;
+  const prevLastUserId = useRef(lastUserId);
+  useEffect(() => {
+    if (prevLastUserId.current !== lastUserId) {
+      prevLastUserId.current = lastUserId;
+      setPinnedMessageId(null);
+    }
+  }, [lastUserId]);
+
+  useLayoutEffect(() => {
+    const pendingId = pendingJumpMessageId.current;
+    if (!pendingId) return;
+    const target = userNavEntries.find((entry) => entry.messageId === pendingId);
+    if (!target || target.folded) return;
+    pendingJumpMessageId.current = null;
+    programmaticScrollUntil.current = performance.now() + 700;
+    virtuoso.current?.scrollToIndex({
+      index: target.targetRowIndex,
+      align: 'start',
+      behavior: 'smooth',
+    });
+  }, [userNavEntries]);
+
+  const jumpToUserEntry = useCallback(
+    (entry: UserNavEntry) => {
+      follow.current = false;
+      programmaticScrollUntil.current = performance.now() + 700;
+      setPinnedMessageId(entry.messageId);
+      if (entry.folded) {
+        pendingJumpMessageId.current = entry.messageId;
+        toggleTurn(entry.messageId, true);
+        return;
+      }
+      pendingJumpMessageId.current = null;
+      virtuoso.current?.scrollToIndex({
+        index: entry.targetRowIndex,
+        align: 'start',
+        behavior: 'smooth',
+      });
+    },
+    [toggleTurn]
+  );
+
+  const activeUserEntry = useMemo(
+    () =>
+      resolveActiveUserEntry(userNavEntries, {
+        startIndex: visibleStartIndex,
+        atBottom,
+        pinnedMessageId,
+      }),
+    [userNavEntries, visibleStartIndex, atBottom, pinnedMessageId]
+  );
 
   // 最后一条消息长高（流式正文、思考、工具状态）或页脚状态变化：跟随时贴底。
   // 布局阶段调用，赶在 Virtuoso 量到新高度之前登记
@@ -178,7 +248,7 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   }
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative min-h-0 flex-1 px-2">
       <Virtuoso
         ref={virtuoso}
         className="h-full"
@@ -198,8 +268,14 @@ export function Timeline({ sessionId }: { sessionId: string }) {
           if (bottom) follow.current = true;
           setAtBottom(bottom);
         }}
+        rangeChanged={({ startIndex }) => setVisibleStartIndex(startIndex)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         scrollerRef={scrollerRef}
+      />
+      <UserMessageNavigator
+        entries={userNavEntries}
+        activeMessageId={activeUserEntry?.messageId}
+        onSelect={jumpToUserEntry}
       />
       {!atBottom && (
         <Button
@@ -208,6 +284,7 @@ export function Timeline({ sessionId }: { sessionId: string }) {
           aria-label={t('chat.scrollToBottom')}
           className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md"
           onClick={() => {
+            setPinnedMessageId(null);
             follow.current = true;
             virtuoso.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
           }}
@@ -231,6 +308,9 @@ const TimelineRowView = memo(function TimelineRowView({
 }) {
   if (row.kind === 'turn') {
     return <TurnHeader message={row.message} open={row.open} onToggle={onToggleTurn} />;
+  }
+  if (row.kind === 'turn-changes') {
+    return <TurnChangesSummary changes={row.changes} />;
   }
   return (
     <MessageItem

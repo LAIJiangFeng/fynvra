@@ -13,11 +13,14 @@ import type {
   OpenOutsideResult,
   RenameEntryRequest,
   ResolveResult,
+  WorkspaceGitStatusRequest,
+  WorkspaceGitStatusResult,
 } from '@shared/types/files';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 
 export interface FilesApi {
   list(input: DirectoryRequest): Promise<DirectoryResult>;
+  gitStatus(input: WorkspaceGitStatusRequest): Promise<WorkspaceGitStatusResult>;
   read(input: FileRequest): Promise<FileResult>;
   write(input: FileWriteRequest): Promise<FileWriteResult>;
   create(input: CreateEntryRequest): Promise<EntryResult>;
@@ -44,6 +47,10 @@ export function createFilesApi(ipc: {
         workspaceId,
         ...(directoryId !== undefined ? { directoryId } : {}),
       }) as Promise<DirectoryResult>,
+    gitStatus: ({ workspaceId }) =>
+      ipc.invoke(IPC_CHANNELS.FILES_GIT_STATUS, {
+        workspaceId,
+      }) as Promise<WorkspaceGitStatusResult>,
     read: ({ workspaceId, fileId }) =>
       ipc.invoke(IPC_CHANNELS.FILES_READ, { workspaceId, fileId }) as Promise<FileResult>,
     write: ({ workspaceId, fileId, version, text }) =>

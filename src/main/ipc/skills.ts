@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'ele
 import type {
   SkillAddResult,
   SkillListResult,
+  SkillReadResult,
   SkillScanResult,
   SkillToggleResult,
 } from '../../preload/domains/skills';
@@ -16,7 +17,7 @@ import {
   resolveSkillCandidate,
   scanLocalSkills,
 } from '../services/skills/scanSkills';
-import { readSkillManifest } from '../services/skills/skillManifest';
+import { readSkillDetail, readSkillManifest } from '../services/skills/skillManifest';
 import {
   createSkillRegistry,
   type SkillRegistry,
@@ -42,6 +43,32 @@ export function registerSkillHandlers(): void {
       return { ok: false, error: translate('skills.readFailed', { error: errorMessage(error) }) };
     }
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.SKILLS_READ,
+    async (_event, rawId: unknown): Promise<SkillReadResult> => {
+      if (!isRegistryId(rawId)) return { ok: false, error: translate('skills.invalidId') };
+      try {
+        const skill = (await getSkillRegistry().list()).find((entry) => entry.id === rawId);
+        if (!skill) return { ok: false, error: translate('skills.notFound') };
+        const loaded = await readSkillDetail(skill.path);
+        if (!loaded.ok) return loaded;
+        return {
+          ok: true,
+          detail: {
+            id: skill.id,
+            name: loaded.detail.name,
+            ...(loaded.detail.description ? { description: loaded.detail.description } : {}),
+            path: skill.path,
+            body: loaded.detail.body,
+            raw: loaded.detail.raw,
+          },
+        };
+      } catch (error) {
+        return { ok: false, error: translate('skills.readFailed', { error: errorMessage(error) }) };
+      }
+    }
+  );
 
   // 无参：Main 弹目录选择框；{ candidateIds }：登记 skills:scan 的结果。两种方式都不接收路径
   ipcMain.handle(IPC_CHANNELS.SKILLS_ADD, async (event, raw: unknown): Promise<SkillAddResult> => {

@@ -170,16 +170,13 @@ export function NewSessionButton({
             )}
           </div>
           {found && found.model.thinkingLevels.length > 0 && (
-            <div className="grid gap-1.5">
-              <span className="flex items-center gap-1.5 font-medium text-sm">
-                {t('thinking.title')}
-                <ThinkingSourceBadge source={found.model.source} />
-              </span>
+            <div className="flex items-center gap-2">
               <ThinkingLevelPicker
                 levels={found.model.thinkingLevels}
                 value={model?.thinking}
                 onChange={(level) => setPicked(chooseModel(found, level, model?.fastMode))}
               />
+              <ThinkingSourceBadge source={found.model.source} />
             </div>
           )}
           {found && fastAvailable && (

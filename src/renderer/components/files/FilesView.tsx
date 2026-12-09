@@ -10,8 +10,14 @@ import {
 } from '@/components/files/FileTreeContextMenu';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
+import {
+  FILE_GIT_STATUS_MARK,
+  resolveEntryGitLineStat,
+  resolveEntryGitStatus,
+} from '@/lib/fileGitStatus';
 import { cn } from '@/lib/utils';
 import { type FilesStore, ROOT_DIRECTORY_ID } from '@/stores/files';
+import { FileTypeIcon } from './FileTypeIcon';
 
 /** 右键菜单的目标：条目为 null 时是目录空白处（在根目录新建）。 */
 interface MenuTarget {
@@ -403,12 +409,7 @@ function NewEntryRow({
         style={{ paddingLeft: 10 + depth * 14 }}
       >
         <span className="w-3 shrink-0" />
-        <Icon
-          className={cn(
-            'size-3.5 shrink-0',
-            directory ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
-          )}
-        />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           ref={input}
           aria-label={label}
@@ -477,9 +478,18 @@ function FileRow({
   const t = useT();
   const expanded = store((state) => state.expanded.includes(entry.id));
   const selected = store((state) => state.selectedId === entry.id);
+  const gitStatus = store((state) =>
+    resolveEntryGitStatus(state.gitStatusIndex, entry.relativePath, entry.kind)
+  );
+  const lineStat = store((state) =>
+    entry.kind === 'file'
+      ? resolveEntryGitLineStat(state.gitStatusIndex, entry.relativePath)
+      : undefined
+  );
+  const gitMark = gitStatus ? FILE_GIT_STATUS_MARK[gitStatus] : undefined;
+  const hasLineStat = Boolean(lineStat && (lineStat.added > 0 || lineStat.removed > 0));
   const directory = entry.kind === 'directory';
   const linked = entry.kind === 'symlink';
-  const Icon = directory ? (expanded ? FolderOpen : Folder) : linked ? Link : File;
   return (
     <li>
       <button
@@ -488,7 +498,13 @@ function FileRow({
         data-entry-id={entry.id}
         aria-expanded={directory ? expanded : undefined}
         aria-current={selected ? 'true' : undefined}
-        title={linked ? t('files.symlink') : entry.relativePath}
+        title={
+          linked
+            ? t('files.symlink')
+            : gitStatus
+              ? `${entry.relativePath} • ${t(`orchestration.fileStatus.${gitStatus}`)}`
+              : entry.relativePath
+        }
         style={{ paddingLeft: 10 + depth * 14 }}
         className={cn(
           'flex h-7 w-full items-center gap-1.5 pr-3 text-left text-xs outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50',
@@ -519,13 +535,48 @@ function FileRow({
         ) : (
           <span className="w-3 shrink-0" />
         )}
-        <Icon
+        {directory ? (
+          expanded ? (
+            <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+          )
+        ) : linked ? (
+          <Link className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <FileTypeIcon name={entry.name} />
+        )}
+        <span
           className={cn(
-            'size-3.5 shrink-0',
-            directory ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+            'min-w-0 flex-1 truncate',
+            gitMark?.className,
+            gitStatus === 'deleted' && 'line-through'
           )}
-        />
-        <span className="truncate">{entry.name}</span>
+        >
+          {entry.name}
+        </span>
+        {hasLineStat && lineStat && (
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 pl-1 font-mono text-[11px] tabular-nums">
+            {lineStat.added > 0 && (
+              <span className="text-emerald-600 dark:text-emerald-400">+{lineStat.added}</span>
+            )}
+            {lineStat.removed > 0 && (
+              <span className="text-red-600 dark:text-red-400">-{lineStat.removed}</span>
+            )}
+          </span>
+        )}
+        {gitMark && gitStatus && (
+          <span
+            className={cn(
+              'w-3 shrink-0 text-center font-mono text-[11px] font-semibold',
+              !hasLineStat && 'ml-auto pl-1',
+              gitMark.className
+            )}
+          >
+            <span aria-hidden>{gitMark.letter}</span>
+            <span className="sr-only">{t(`orchestration.fileStatus.${gitStatus}`)}</span>
+          </span>
+        )}
       </button>
       {directory && expanded && (
         <DirectoryEntries

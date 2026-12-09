@@ -15,66 +15,71 @@ import {
   UsageWorkspaces,
 } from './UsageBreakdowns';
 import { UsageDailyChart } from './UsageDailyChart';
+import { UsageIntensityCard } from './UsageIntensityCard';
 import { formatChange, formatCompact, formatCost, formatDuration } from './usageFormat';
 
-function UsageHero({ summary }: { summary: UsageSummary }) {
+function UsageKpiGrid({ summary }: { summary: UsageSummary }) {
   const t = useT();
   const { current, previous } = summary;
   return (
-    <section className="min-w-0 rounded-xl border bg-card p-5">
-      <p className="text-muted-foreground text-xs">{t('settings.usage.overview')}</p>
-      <div className="mt-4 flex flex-wrap gap-x-10 gap-y-5">
-        {(['cost', 'totalTokens'] as const).map((key) => {
-          const format = key === 'cost' ? formatCost : formatCompact;
-          return (
-            <div key={key}>
-              <p className="text-muted-foreground text-xs">{t(`settings.usage.${key}`)}</p>
-              <p
-                className={cn(
-                  'mt-1 font-semibold text-4xl tabular-nums tracking-tight',
-                  key === 'cost' && 'text-emerald-600 dark:text-emerald-400'
-                )}
-                title={String(current.totals[key])}
-              >
-                {format(current.totals[key])}
-              </p>
-              <p
-                className="mt-2 text-[11px] text-muted-foreground"
-                title={t('settings.usage.previousValue', { value: format(previous.totals[key]) })}
-              >
-                <span className="font-medium text-foreground tabular-nums">
-                  {formatChange(current.totals[key], previous.totals[key])}
-                </span>{' '}
-                {t('settings.usage.vsPrevious')}
-              </p>
-            </div>
-          );
-        })}
-      </div>
-      <dl className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t pt-4 text-xs">
-        {(['activeMs', 'sessions', 'messages'] as const).map((key) => (
-          <div key={key} className="flex gap-2">
-            <dt className="text-muted-foreground">{t(`settings.usage.${key}`)}</dt>
-            <dd className="tabular-nums">
-              {key === 'activeMs'
-                ? formatDuration(current.totals[key])
-                : formatCompact(current.totals[key])}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      {current.totals.messages === 0 && (
-        <p className="mt-3 text-muted-foreground text-xs">{t('settings.usage.empty')}</p>
-      )}
-    </section>
+    <div className="grid grid-cols-2 gap-3.5 @min-[48rem]:grid-cols-4">
+      {(['cost', 'totalTokens'] as const).map((key) => {
+        const format = key === 'cost' ? formatCost : formatCompact;
+        return (
+          <section
+            key={key}
+            className="flex h-full min-w-0 flex-col justify-between rounded-xl border bg-card p-4"
+          >
+            <p className="text-muted-foreground text-xs">{t(`settings.usage.${key}`)}</p>
+            <p
+              className={cn(
+                'mt-2 font-semibold text-3xl tabular-nums tracking-tight',
+                key === 'cost' && 'text-emerald-600 dark:text-emerald-400'
+              )}
+              title={String(current.totals[key])}
+            >
+              {format(current.totals[key])}
+            </p>
+            <p
+              className="mt-2.5 truncate text-[11px] text-muted-foreground"
+              title={t('settings.usage.previousValue', { value: format(previous.totals[key]) })}
+            >
+              <span className="font-medium text-foreground tabular-nums">
+                {formatChange(current.totals[key], previous.totals[key])}
+              </span>{' '}
+              {t('settings.usage.vsPrevious')}
+            </p>
+          </section>
+        );
+      })}
+
+      <section className="flex h-full min-w-0 flex-col justify-between rounded-xl border bg-card p-4">
+        <p className="text-muted-foreground text-xs">{t('settings.usage.sessions')}</p>
+        <p className="mt-2 font-semibold text-3xl tabular-nums tracking-tight">
+          {formatCompact(current.totals.sessions)}
+        </p>
+        <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground tabular-nums">
+          <span>
+            {t('settings.usage.activeMs')} {formatDuration(current.totals.activeMs)}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {t('settings.usage.messages')} {formatCompact(current.totals.messages)}
+          </span>
+        </p>
+      </section>
+
+      <UsageCache rate={summary.cacheHitRate} />
+    </div>
   );
 }
 
 export function UsageSettings() {
   const t = useT();
-  const [request, setRequest] = useState<{ range: UsageRange }>({ range: '7d' });
+  const [request, setRequest] = useState<{ range: UsageRange }>({ range: 'today' });
   const { range } = request;
   const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [historySummary, setHistorySummary] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,12 +87,20 @@ export function UsageSettings() {
     let canceled = false;
     setLoading(true);
     setError(null);
-    void getUsageApi()
-      .summary(request)
-      .then((result) => {
+    const api = getUsageApi();
+    const fetchCurrent = api.summary(request);
+    const fetchHistory =
+      request.range === '90d' ? Promise.resolve(null) : api.summary({ range: '90d' });
+    void Promise.all([fetchCurrent, fetchHistory])
+      .then(([currentResult, historyResult]) => {
         if (canceled) return;
-        if (result.ok) setSummary(result.summary);
-        else setError(result.error);
+        if (currentResult.ok) {
+          setSummary(currentResult.summary);
+          if (request.range === '90d') setHistorySummary(currentResult.summary);
+          else if (historyResult?.ok) setHistorySummary(historyResult.summary);
+        } else {
+          setError(currentResult.error);
+        }
       })
       .catch(() => {
         if (!canceled) setError(t('common.loadFailed'));
@@ -101,40 +114,48 @@ export function UsageSettings() {
   }, [request, t]);
 
   const visible = summary?.range === range ? summary : null;
+  const historyDays = visible ? (historySummary ?? visible).current.daily : [];
+
   return (
-    <div className="@container grid gap-5" aria-busy={loading}>
-      <div className="flex items-start justify-between gap-4">
-        <p className="max-w-xl text-muted-foreground text-sm leading-relaxed">
-          {t('settings.usage.subtitle')}
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={loading}
-          onClick={() => setRequest({ range })}
-        >
-          <RefreshCw className={cn(loading && 'animate-spin')} />
-          {t('settings.usage.refresh')}
-        </Button>
-      </div>
-      <fieldset className="flex flex-wrap gap-2" aria-label={t('settings.usage.range')}>
-        {USAGE_RANGES.map((value) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={range === value}
-            onClick={() => setRequest({ range: value })}
-            className={cn(
-              'rounded-full border px-4 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              range === value
-                ? 'border-foreground bg-foreground text-background'
-                : 'text-muted-foreground hover:bg-muted'
-            )}
+    <div className="@container grid gap-4" aria-busy={loading}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-muted-foreground text-xs">{t('settings.usage.subtitle')}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <fieldset
+            className="flex rounded-full border bg-muted/40 p-0.5"
+            aria-label={t('settings.usage.range')}
           >
-            {t(`settings.usage.ranges.${value}`)}
-          </button>
-        ))}
-      </fieldset>
+            {USAGE_RANGES.map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={range === value}
+                onClick={() => setRequest({ range: value })}
+                className={cn(
+                  'rounded-full px-3 py-1 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                  range === value
+                    ? 'bg-foreground font-medium text-background'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {t(`settings.usage.ranges.${value}`)}
+              </button>
+            ))}
+          </fieldset>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={() => setRequest({ range })}
+          >
+            <RefreshCw className={cn(loading && 'animate-spin')} />
+            {t('settings.usage.refresh')}
+          </Button>
+        </div>
+      </div>
+
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
       {!visible && loading && (
         <p role="status" className="text-muted-foreground text-sm">
@@ -143,22 +164,18 @@ export function UsageSettings() {
       )}
       {visible && (
         <>
-          <div className="grid items-start gap-4 @min-[48rem]:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
-            <div className="grid min-w-0 gap-4">
-              <UsageHero summary={visible} />
-              <UsageDailyChart
-                days={visible.current.daily}
-                today={visible.current.daily.at(-1)?.date ?? ''}
-              />
-            </div>
-            <div className="grid min-w-0 gap-4">
-              <UsageRoles roles={visible.byRole} />
-              <UsageCache rate={visible.cacheHitRate} />
-            </div>
+          <UsageKpiGrid summary={visible} />
+          <div className="grid gap-3.5 @min-[48rem]:grid-cols-2">
+            <UsageDailyChart
+              days={visible.current.daily}
+              today={visible.current.daily.at(-1)?.date ?? ''}
+            />
+            <UsageIntensityCard days={historyDays} />
           </div>
           <UsageActivityStrip hourly={visible.hourly} />
-          <div className="grid items-start gap-4 @min-[48rem]:grid-cols-2">
+          <div className="grid gap-3.5 @min-[48rem]:grid-cols-2">
             <UsageModels models={visible.byModel} />
+            <UsageRoles roles={visible.byRole} />
             <UsageOrchestrationCard stats={visible.orchestration} />
             <UsageWorkspaces workspaces={visible.byWorkspace} />
           </div>

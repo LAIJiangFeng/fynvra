@@ -208,6 +208,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     manifestReadFailed: 'Failed to read SKILL.md: {error}',
     sameName: '{name}: a skill with this name is registered',
     sameDir: '{name}: this folder is registered as "{other}"',
+    tooLarge: 'SKILL.md is too large to show (over 512 KB)',
   },
   mcp: {
     readFailed: 'Failed to read MCP servers: {error}',
@@ -423,5 +424,20 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     duplicate: 'A memory with the same content already exists',
     limit: 'This project has reached the limit of 500 memories',
     secrets: 'Cannot read known secrets, project memory writes are paused',
+  },
+  agy: {
+    disabled: 'Google Antigravity CLI (agy) is disabled in Settings',
+    notInstalled:
+      'No usable agy executable was found; install Antigravity CLI or pick its path in Settings',
+    tooOld: 'Local agy version ({version}) is too old; upgrade to {min} or newer',
+    signedOut: 'agy is not signed in; run agy in a terminal to log in, then detect again',
+    modelsEmpty: 'No agy models detected yet; run Detect in Settings → Providers',
+    modelMissing: 'agy does not provide model {model}',
+    profileForbidden:
+      'Restricted channel sessions (triage / duty) cannot use local agy CLI; select an API provider instead',
+    pickBinary: 'Choose agy executable',
+    executableFilter: 'Executable',
+    invalidBinary: 'The selected file is not a valid regular executable file',
+    reservedId: 'agy-cli is a reserved built-in provider id',
   },
 };

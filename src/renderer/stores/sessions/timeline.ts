@@ -1,6 +1,16 @@
-import { asRecord } from '@shared/guards';
 import type { ChatToolCall } from '@shared/types/chat';
+import {
+  extractTurnChanges,
+  type FileChange,
+  fileChangeOf,
+  isTurnChangesEmpty,
+  sameTurnChanges,
+  type TextEdit,
+  type TurnChangesDescriptor,
+} from '../../lib/turnChanges';
 import type { TimelineMessage } from './reducer';
+
+export { type FileChange, fileChangeOf, type TextEdit };
 
 // 时间线怎么画（纯函数）：消息投影 → 一行一行；按「通用 → 时间线」的偏好折叠只读工具与历史轮次
 
@@ -27,13 +37,17 @@ export type TimelineRow =
   /** `message` 带正文 / 思考；它之后只有工具调用的消息并进 `tools` */
   | { kind: 'assistant'; key: string; message: TimelineMessage; tools: ToolItem[] }
   /** 折起来的历史轮次：一行提问 + 时间；`open` 时后面接着整轮内容 */
-  | { kind: 'turn'; key: string; message: TimelineMessage; open: boolean };
+  | { kind: 'turn'; key: string; message: TimelineMessage; open: boolean }
+  /** 已结算轮次末尾的改动文件汇总卡 */
+  | { kind: 'turn-changes'; key: string; changes: TurnChangesDescriptor };
 
 export interface TimelineRowOptions {
   compactReadonlyTools: boolean;
   foldHistoryTurns: boolean;
   /** 用户手动展开的历史轮次（按提问消息 id） */
   openTurns: ReadonlySet<string>;
+  /** 最后一轮仍在运行（流式或等待审批）时暂不生成轮末改动汇总 */
+  lastTurnActive?: boolean;
 }
 
 function groupTools(calls: readonly ChatToolCall[], compact: boolean): ToolItem[] {
@@ -88,9 +102,24 @@ export function buildTimelineRows(
   }
   const rows: TimelineRow[] = [];
   turns.forEach(({ question, replies }, index) => {
+    const isLastTurn = index === turns.length - 1;
+    const turnStreaming = replies.some(
+      (message) => message.streaming || message.toolCalls.some((call) => call.status === 'running')
+    );
+    const settled = !isLastTurn || (!options.lastTurnActive && !turnStreaming);
+    const changes = settled && replies.length > 0 ? extractTurnChanges(replies) : null;
     const body: TimelineRow[] = [
       ...(question ? [{ kind: 'user' as const, key: question.id, message: question }] : []),
       ...assistantRows(replies, options.compactReadonlyTools),
+      ...(changes && !isTurnChangesEmpty(changes)
+        ? [
+            {
+              kind: 'turn-changes' as const,
+              key: `changes-${question?.id ?? replies[0]?.id ?? index}`,
+              changes,
+            },
+          ]
+        : []),
     ];
     const folds = options.foldHistoryTurns && question && index < turns.length - 1;
     if (!folds) {
@@ -120,7 +149,11 @@ function sameTools(a: readonly ToolItem[], b: readonly ToolItem[]): boolean {
 }
 
 function sameRow(a: TimelineRow, b: TimelineRow): boolean {
-  if (a.kind !== b.kind || a.message !== b.message) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'turn-changes') {
+    return b.kind === 'turn-changes' && sameTurnChanges(a.changes, b.changes);
+  }
+  if (b.kind === 'turn-changes' || a.message !== b.message) return false;
   if (a.kind === 'turn') return b.kind === 'turn' && a.open === b.open;
   if (a.kind === 'assistant') return b.kind === 'assistant' && sameTools(a.tools, b.tools);
   return true;
@@ -157,52 +190,6 @@ export function thinkingExpanded(
   autoExpand: boolean
 ): boolean {
   return userToggled ?? (autoExpand && streaming);
-}
-
-export interface TextEdit {
-  oldText: string;
-  newText: string;
-}
-
-/** 文件修改工具要展示的内容：edit 的改动，write 写入的全文 */
-export type FileChange =
-  | { kind: 'edit'; path: string; edits: TextEdit[] }
-  | { kind: 'write'; path: string; content: string };
-
-function textEditOf(raw: unknown): TextEdit | null {
-  const record = asRecord(raw);
-  const { oldText, newText } = record ?? {};
-  return typeof oldText === 'string' && typeof newText === 'string' ? { oldText, newText } : null;
-}
-
-/**
- * pi 的 edit 参数是 `{ path, edits: [{ oldText, newText }] }`；有的模型把 edits 写成单个对象或 JSON 字符串，
- * 旧格式是顶层 oldText / newText（pi 执行前同样会规整）。读不懂时返回 null，卡片照常显示参数。
- * write_doc（计划模式写 Markdown 文档）参数同 write，按 write 展示。
- */
-export function fileChangeOf(name: string, args: unknown): FileChange | null {
-  const record = asRecord(args);
-  const path = typeof record?.path === 'string' ? record.path : '';
-  if (name === 'write' || name === 'write_doc') {
-    return typeof record?.content === 'string'
-      ? { kind: 'write', path, content: record.content }
-      : null;
-  }
-  if (name !== 'edit' || !record) return null;
-  let raw: unknown = record.edits;
-  if (typeof raw === 'string') {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  }
-  const entries = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
-  const edits = [...entries, record].map(textEditOf);
-  // 顶层的 oldText / newText 排在 edits 之后；edits 里有读不懂的一条就整体按读不懂处理
-  if (edits.slice(0, entries.length).some((edit) => edit === null)) return null;
-  const valid = edits.filter((edit): edit is TextEdit => edit !== null);
-  return valid.length > 0 ? { kind: 'edit', path, edits: valid } : null;
 }
 
 export interface DiffLine {

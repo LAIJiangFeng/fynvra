@@ -103,6 +103,7 @@ export interface UncommittedChanges {
   available: boolean;
   files: string[];
   diff: string;
+  untrackedFiles?: string[];
 }
 
 /** 面板「提交」：`base..head` 的一条提交，新的在前。 */
@@ -179,6 +180,12 @@ export async function worktreeUncommitted(
         const text = await untrackedPatch(worktreePath, path);
         diff += diff === '' || diff.endsWith('\n') ? text : `\n${text}`;
       }
+      return {
+        available: true,
+        files,
+        diff,
+        ...(added.length > 0 ? { untrackedFiles: added } : {}),
+      };
     }
     return { available: true, files, diff };
   } catch {

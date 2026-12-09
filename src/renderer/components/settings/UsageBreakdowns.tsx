@@ -19,7 +19,12 @@ function Card({
   className?: string;
 }) {
   return (
-    <section className={cn('min-w-0 rounded-xl border bg-card p-5', className)}>
+    <section
+      className={cn(
+        'flex h-full min-h-40 min-w-0 flex-col rounded-xl border bg-card p-5',
+        className
+      )}
+    >
       <h3 className="font-medium text-sm">{title}</h3>
       {children}
     </section>
@@ -27,7 +32,11 @@ function Card({
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="py-6 text-muted-foreground text-sm">{children}</p>;
+  return (
+    <p className="flex flex-1 items-center justify-center py-6 text-center text-muted-foreground text-xs">
+      {children}
+    </p>
+  );
 }
 
 function roleColor(roleId: string | null) {
@@ -89,24 +98,28 @@ export function UsageRoles({ roles }: { roles: UsageRole[] }) {
 
 export function UsageCache({ rate }: { rate: number | null }) {
   const t = useT();
+  const hint = t(rate === null ? 'settings.usage.emptyCache' : 'settings.usage.cacheHint');
   return (
-    <Card title={t('settings.usage.cacheHitRate')}>
-      <div className="mt-3 flex items-baseline justify-between gap-2">
-        <span className="font-semibold text-2xl tabular-nums">
+    <section className="flex h-full min-w-0 flex-col justify-between rounded-xl border bg-card p-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-muted-foreground text-xs">{t('settings.usage.cacheHitRate')}</p>
+        <span className="text-[11px] text-muted-foreground">{t('settings.usage.cacheRead')}</span>
+      </div>
+      <div className="mt-2">
+        <p className="font-semibold text-3xl tabular-nums tracking-tight">
           {rate === null ? '—' : formatPercent(rate)}
-        </span>
-        <span className="text-muted-foreground text-xs">{t('settings.usage.cacheRead')}</span>
+        </p>
+        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+          <div
+            className="h-full rounded-full bg-violet-500/70"
+            style={{ width: `${(rate ?? 0) * 100}%` }}
+          />
+        </div>
       </div>
-      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <div
-          className="h-full rounded-full bg-violet-500/70"
-          style={{ width: `${(rate ?? 0) * 100}%` }}
-        />
-      </div>
-      <p className="mt-3 text-[11px] text-muted-foreground leading-relaxed">
-        {t(rate === null ? 'settings.usage.emptyCache' : 'settings.usage.cacheHint')}
+      <p className="mt-2.5 truncate text-[11px] text-muted-foreground" title={hint}>
+        {hint}
       </p>
-    </Card>
+    </section>
   );
 }
 
@@ -220,11 +233,11 @@ export function UsageWorkspaces({ workspaces }: { workspaces: UsageWorkspace[] }
   const t = useT();
   const maximum = Math.max(1, ...workspaces.map((workspace) => workspace.totalTokens));
   return (
-    <Card title={t('settings.usage.byWorkspace')} className="@min-[48rem]:col-span-2">
+    <Card title={t('settings.usage.byWorkspace')}>
       {workspaces.length === 0 ? (
         <Empty>{t('settings.usage.emptyWorkspaces')}</Empty>
       ) : (
-        <ul className="mt-4 grid gap-x-8 gap-y-4 @min-[48rem]:grid-cols-2">
+        <ul className="mt-4 space-y-3.5">
           {workspaces.map((workspace) => (
             <li key={workspace.workspaceId ?? ''} className="min-w-0">
               <div className="flex justify-between gap-3 text-xs">

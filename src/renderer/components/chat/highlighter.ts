@@ -63,6 +63,15 @@ const ALIASES: Record<string, string> = {
   ts: 'typescript',
   mts: 'typescript',
   cts: 'typescript',
+  cc: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  hh: 'cpp',
+  h: 'c',
+  kts: 'kotlin',
+  mdx: 'markdown',
+  psm1: 'powershell',
+  psd1: 'powershell',
   yml: 'yaml',
   patch: 'diff',
   svg: 'xml',
@@ -108,6 +117,25 @@ export function resolveLanguage(lang: string): string | null {
   const id = lang.trim().toLowerCase();
   const resolved = ALIASES[id] ?? id;
   return resolved in LANGUAGES ? resolved : null;
+}
+
+const FILENAME_LANGUAGES: Record<string, string> = {
+  dockerfile: 'dockerfile',
+  '.bashrc': 'bash',
+  '.zshrc': 'bash',
+  '.bash_profile': 'bash',
+  '.profile': 'bash',
+};
+
+/** 从文件路径推断 Shiki 支持的语言 ID；不支持则返回 null */
+export function languageFromPath(filePath: string): string | null {
+  const base = filePath.split(/[/\\]/).pop()?.trim().toLowerCase() ?? '';
+  if (!base) return null;
+  if (base in FILENAME_LANGUAGES) return FILENAME_LANGUAGES[base];
+  if (base.startsWith('dockerfile.')) return 'dockerfile';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return resolveLanguage(base.slice(dot + 1));
 }
 
 function cacheKey(code: string, language: string): string {

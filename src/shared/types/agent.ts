@@ -10,6 +10,8 @@ import {
   type SessionProfile,
   type ThinkingLevel,
 } from '@fynvra/core';
+import { parseAgyModelEntries } from '../agy/catalog';
+import type { AgyModelEntry } from '../agy/types';
 import { asRecord, isNonEmptyString } from '../guards';
 import { parseResolvedNetworkProxy, type ResolvedNetworkProxy } from '../networkProxy';
 import {
@@ -364,6 +366,8 @@ export type AgentCommand =
       maxTokens: number;
       timeoutMs: number;
     }
+  /** 同步本机 `agy` 可执行文件路径与可用模型清单（进程级，不带 identity） */
+  | { type: 'set-agy-config'; binaryPath?: string; models: AgyModelEntry[] }
   /** 关闭全部会话后退出进程（进程级，不带 identity） */
   | { type: 'shutdown' };
 
@@ -475,6 +479,17 @@ export function parseAgentCommand(raw: unknown): AgentCommand | null {
   const record = asRecord(raw);
   if (!record) return null;
   if (record.type === 'shutdown') return { type: 'shutdown' };
+  if (record.type === 'set-agy-config') {
+    const { binaryPath, models } = record;
+    if (!isOptional(binaryPath, isNonEmptyString) || !Array.isArray(models)) return null;
+    const parsedModels = parseAgyModelEntries(models);
+    if (parsedModels.length !== models.length) return null;
+    return {
+      type: 'set-agy-config',
+      ...(binaryPath !== undefined ? { binaryPath: binaryPath as string } : {}),
+      models: parsedModels,
+    };
+  }
   if (record.type === 'describe-models') {
     const models = parseList(record.models, parseModelQuery);
     return isNonEmptyString(record.requestId) && models

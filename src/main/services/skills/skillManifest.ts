@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { errorMessage } from '@shared/guards';
 import { translate } from '../../i18n';
@@ -8,8 +8,17 @@ export interface SkillManifest {
   description?: string;
 }
 
+export interface SkillFileDetail {
+  name: string;
+  description?: string;
+  body: string;
+  raw: string;
+}
+
 /** Agent Skills 规范里 description 的上限；超出部分截掉，skills.json 保持小巧。 */
 const MAX_DESCRIPTION_LENGTH = 1024;
+/** 详情查看允许读取的 SKILL.md 上限 */
+export const MAX_SKILL_FILE_BYTES = 512 * 1024;
 
 /** 读 `<dir>/SKILL.md` 的 frontmatter：name 缺省用目录名。没有 SKILL.md 时返回错误。 */
 export async function readSkillManifest(
@@ -34,6 +43,67 @@ export async function readSkillManifest(
     manifest: {
       name: name ?? basename(dir),
       ...(description ? { description: description.slice(0, MAX_DESCRIPTION_LENGTH) } : {}),
+    },
+  };
+}
+
+/** 剥离 YAML frontmatter 后返回技能提示词正文 */
+export function splitSkillFrontmatterBody(text: string): string {
+  const stripped = text.replace(/^\uFEFF/, '');
+  const lines = stripped.split(/\r?\n/);
+  if (lines[0]?.trimEnd() !== '---') return stripped.trim();
+  const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
+  if (end <= 0) return stripped.trim();
+  return lines
+    .slice(end + 1)
+    .join('\n')
+    .trim();
+}
+
+/** 读取 `<dir>/SKILL.md` 的完整描述与正文（不截断 description） */
+export async function readSkillDetail(
+  dir: string
+): Promise<{ ok: true; detail: SkillFileDetail } | { ok: false; error: string }> {
+  const file = join(dir, 'SKILL.md');
+  let size: number;
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) {
+      return { ok: false, error: translate('skills.noManifest', { dir }) };
+    }
+    size = info.size;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return {
+      ok: false,
+      error:
+        code === 'ENOENT' || code === 'ENOTDIR'
+          ? translate('skills.noManifest', { dir })
+          : translate('skills.manifestReadFailed', { error: errorMessage(error) }),
+    };
+  }
+  if (size > MAX_SKILL_FILE_BYTES) {
+    return { ok: false, error: translate('skills.tooLarge') };
+  }
+  let rawText: string;
+  try {
+    rawText = await readFile(file, 'utf8');
+  } catch (error) {
+    return {
+      ok: false,
+      error: translate('skills.manifestReadFailed', { error: errorMessage(error) }),
+    };
+  }
+  const raw = rawText.replace(/^\uFEFF/, '');
+  const { name, description } = parseSkillFrontmatter(raw);
+  const body = splitSkillFrontmatterBody(raw);
+  return {
+    ok: true,
+    detail: {
+      name: name ?? basename(dir),
+      ...(description ? { description } : {}),
+      body,
+      raw,
     },
   };
 }

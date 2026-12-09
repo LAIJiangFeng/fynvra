@@ -146,4 +146,37 @@ describe('skills IPC', () => {
       error: '技能不存在',
     });
   });
+
+  it('read 只按合法 id 读取 SKILL.md 的完整描述与正文', async () => {
+    expect(await invoke(IPC_CHANNELS.SKILLS_READ, null)).toMatchObject({ ok: false });
+    expect(await invoke(IPC_CHANNELS.SKILLS_READ, '../x')).toMatchObject({ ok: false });
+    expect(await invoke(IPC_CHANNELS.SKILLS_READ, 'missing')).toEqual({
+      ok: false,
+      error: '技能不存在',
+    });
+
+    const promptDir = join(mocks.base, 'prompt-skill');
+    mkdirSync(promptDir, { recursive: true });
+    writeFileSync(
+      join(promptDir, 'SKILL.md'),
+      '---\nname: prompt-skill\ndescription: full desc\n---\n\n# Instructions\nRun step 1.'
+    );
+    pick(promptDir);
+    expect(await invoke(IPC_CHANNELS.SKILLS_ADD)).toMatchObject({
+      ok: true,
+      skills: [{ id: 'prompt-skill' }],
+    });
+
+    expect(await invoke(IPC_CHANNELS.SKILLS_READ, 'prompt-skill')).toEqual({
+      ok: true,
+      detail: {
+        id: 'prompt-skill',
+        name: 'prompt-skill',
+        description: 'full desc',
+        path: promptDir,
+        body: '# Instructions\nRun step 1.',
+        raw: '---\nname: prompt-skill\ndescription: full desc\n---\n\n# Instructions\nRun step 1.',
+      },
+    });
+  });
 });

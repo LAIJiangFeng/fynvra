@@ -20,6 +20,8 @@ import {
   summarizeWorkflow,
   WORKER_ROLE_ID,
 } from '@fynvra/core';
+import { AGY_API_ID, AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
+import type { AgyModelEntry } from '@shared/agy/types';
 import { asRecord, errorMessage } from '@shared/guards';
 import type { Locale } from '@shared/i18n';
 import { supportsFastMode } from '@shared/modelFast';
@@ -182,6 +184,12 @@ export interface AgentHostDeps {
   resolveWebFetchAllowLoopback?(): boolean;
   /** 保护底线在 full 档是否仍要人确认（生产为 preferences.confirmDangerousActions）；缺省关闭 */
   resolveConfirmDangerousActions?(): boolean;
+  /** Built-in local Antigravity CLI state (`agy-cli`). */
+  agy?: {
+    enabled(): boolean;
+    binaryPath(): string | undefined;
+    offeredModels(): readonly AgyModelEntry[];
+  };
   /**
    * 插件可见的模型服务（生产为 providers.json 里已启用、有 key、有模型的服务，带 key 明文）；
    * 只在角色挂了插件时读取并下发。缺省不下发
@@ -294,6 +302,8 @@ export interface AgentHostService extends AgentHost {
   /** 模型是否支持该思考档位（不支持推理的模型只接受 off）；渠道 API 指定档位前校验用 */
   checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<IpcResult<object>>;
   start(): void;
+  /** Push updated `agy` CLI configuration to the running worker (no-op when worker is stopped). */
+  syncAgyConfig(): void;
   /** 关闭 worker（先让它关闭全部会话）并落盘注册表 */
   shutdown(timeoutMs: number): Promise<void>;
   list(workspaceId: string): SessionSummary[];
@@ -566,12 +576,26 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   const client = createWorkerClient({
     fork: deps.fork,
     onEvent: (event) => handleEvent(event),
-    onStarted: () => respawnSessions(),
+    onStarted: () => {
+      syncAgyConfig();
+      respawnSessions();
+    },
     onCrash: ({ code, reason, willRestart }) =>
       handleCrash(reason ? `${code}, ${reason}` : String(code), willRestart),
     log,
     ...deps.workerOptions,
   });
+
+  function syncAgyConfig(): void {
+    if (!deps.agy) return;
+    if (client.state !== 'starting' && client.state !== 'ready') return;
+    const binaryPath = deps.agy.binaryPath();
+    send({
+      type: 'set-agy-config',
+      ...(binaryPath ? { binaryPath } : {}),
+      models: [...deps.agy.offeredModels()],
+    });
+  }
 
   function liveOf(sessionId: string): LiveSession {
     let state = live.get(sessionId);
@@ -784,6 +808,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (!role) return fail(translate('agent.roleNotFound', { id: stored.roleId }));
       const resolved = await deps.models.resolve(stored.model ?? modelRefOf(role));
       if (!resolved.ok) return resolved;
+      if (profile !== undefined && resolved.model.api === AGY_API_ID) {
+        return fail(translate('agy.profileForbidden'));
+      }
       const model = withReasoning(resolved.model, await reasoningOf(resolved.ref));
       // 档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读
       const resources: RoleResources = profile
@@ -949,9 +976,18 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     } catch (error) {
       return fail(translate('providers.readFailed', { error: errorMessage(error) }));
     }
-    const options = views
-      .filter((view) => view.enabled && view.hasApiKey)
-      .flatMap((view) => view.models.map((entry) => ({ providerId: view.id, modelId: entry.id })));
+    const options = [
+      ...views
+        .filter((view) => view.enabled && view.hasApiKey)
+        .flatMap((view) =>
+          view.models.map((entry) => ({ providerId: view.id, modelId: entry.id }))
+        ),
+      ...(deps.agy?.enabled()
+        ? deps.agy
+            .offeredModels()
+            .map((entry) => ({ providerId: AGY_PROVIDER_ID, modelId: entry.id }))
+        : []),
+    ];
     const key = wanted.trim().toLowerCase();
     const matches = options.filter(
       (option) =>
@@ -977,6 +1013,25 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
 
   /** 派发时指定的思考档位必须在模型支持的档位里（不支持推理的模型只接受 off） */
   async function checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<Result> {
+    const name = qualifiedModelId(ref);
+    if (ref.providerId === AGY_PROVIDER_ID) {
+      if (!deps.agy?.enabled()) {
+        return fail(`cannot check thinking levels of ${name}: agy provider is disabled`);
+      }
+      const entry = deps.agy.offeredModels().find((candidate) => candidate.id === ref.modelId);
+      if (!entry) {
+        return fail(`cannot check thinking levels of ${name}: it is not in the configured models`);
+      }
+      const levels = entry.thinkingLevels;
+      if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) {
+        return { ok: true };
+      }
+      return fail(
+        levels.length > 0
+          ? `model ${name} does not support thinking "${thinking}"; supported: ${levels.join(', ')}`
+          : `model ${name} does not support thinking levels; omit thinking`
+      );
+    }
     let views: readonly ModelProviderView[];
     try {
       views = await providerViews();
@@ -985,7 +1040,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
     const view = views.find((candidate) => candidate.id === ref.providerId);
     const entry = view?.models.find((candidate) => candidate.id === ref.modelId);
-    const name = qualifiedModelId(ref);
     if (!view || !entry) {
       return fail(`cannot check thinking levels of ${name}: it is not in the configured models`);
     }
@@ -1069,7 +1123,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         providerId: input.model.providerId,
         modelId: input.model.modelId,
       });
-      if (resolved.ok) return resolved;
+      if (resolved.ok && resolved.model.api !== AGY_API_ID) return resolved;
       log(
         'warn',
         `text completion: model ${qualifiedModelId(input.model)} unavailable, falling back to the session model`
@@ -1078,7 +1132,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const stored = input.sessionId !== undefined ? deps.store.get(input.sessionId) : undefined;
     if (stored?.model) {
       const resolved = await deps.models.resolve(stored.model);
-      if (resolved.ok) return resolved;
+      if (resolved.ok && resolved.model.api !== AGY_API_ID) return resolved;
+      if (resolved.ok && resolved.model.api === AGY_API_ID) {
+        return fail('agy-acp does not support stateless text completion');
+      }
     }
     return fail('no model is available for text completion');
   }
@@ -1193,7 +1250,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
    * pi 目录里有的不探测：目录值不写进设置，随 pi 目录更新
    */
   function probeModelLimits(ref: ModelRef): void {
-    if (!deps.modelLimits) return;
+    if (!deps.modelLimits || ref.providerId === AGY_PROVIDER_ID) return;
     void deps.modelLimits
       .ensure(ref.providerId, ref.modelId)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -1203,7 +1260,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** worker 已按端点报的最大输出静默重发：写回设置（与 learn 同一口径：只降不升、不超过窗口），再推给活会话 */
   function learnMaxOutput(state: LiveSession, maxOutput: number): void {
     const ref = state.modelRef;
-    if (!deps.modelLimits || !ref) return;
+    if (!deps.modelLimits || !ref || ref.providerId === AGY_PROVIDER_ID) return;
     void deps.modelLimits
       .learnMaxOutput(ref.providerId, ref.modelId, maxOutput)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -1213,7 +1270,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 模型请求因上下文超限或 max_tokens 超范围失败：从报错里学服务端的真实上限，写回后推给活会话 */
   function learnModelLimits(state: LiveSession, message: string): void {
     const ref = state.modelRef;
-    if (!deps.modelLimits || !ref) return;
+    if (!deps.modelLimits || !ref || ref.providerId === AGY_PROVIDER_ID) return;
     void deps.modelLimits
       .learn(ref.providerId, ref.modelId, message)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -1972,6 +2029,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (isBusy(stored)) return fail(translate('agent.switchWhileRunning'));
     const resolved = await deps.models.resolve(bareRef(model));
     if (!resolved.ok) return resolved;
+    if (stored.profile !== undefined && resolved.model.api === AGY_API_ID) {
+      return fail(translate('agy.profileForbidden'));
+    }
     const reasoning = await reasoningOf(resolved.ref);
     const current = deps.store.get(sessionId);
     if (!current) return fail(translate('common.sessionNotFound'));
@@ -2088,7 +2148,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const described = await describeModels(queries);
     if (!described.ok) return described;
     let index = 0;
-    const providers = usable.map((view) => ({
+    const providers: ModelOptions['providers'] = usable.map((view) => ({
       providerId: view.id,
       name: view.name,
       api: view.api,
@@ -2098,6 +2158,21 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ...(described.models[index++] ?? { thinkingLevels: [] }),
       })),
     }));
+    const agyModels = deps.agy?.enabled() ? deps.agy.offeredModels() : [];
+    if (agyModels.length > 0) {
+      providers.push({
+        providerId: AGY_PROVIDER_ID,
+        name: AGY_PROVIDER_NAME,
+        api: AGY_API_ID,
+        models: agyModels.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          thinkingLevels: [...entry.thinkingLevels],
+          ...(entry.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
+          source: 'catalog' as const,
+        })),
+      });
+    }
     const lastUsed = workspaceId ? deps.lastModels?.get(workspaceId) : undefined;
     return { ok: true, providers, ...(lastUsed ? { lastUsed } : {}) };
   }
@@ -2196,6 +2271,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const requested = model ?? modelRefOf(role);
     const resolved = await deps.models.resolve(requested && bareRef(requested));
     if (!resolved.ok) return resolved;
+    if (resolved.model.api === AGY_API_ID) return fail(translate('agy.profileForbidden'));
     return {
       ok: true,
       model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
@@ -2232,6 +2308,12 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       }
       const resolved = await deps.models.resolve(requested && bareRef(requested));
       if (!resolved.ok) return resolved;
+      if (
+        (parent === undefined || parent.profile === 'restricted') &&
+        resolved.model.api === AGY_API_ID
+      ) {
+        return fail(translate('agy.profileForbidden'));
+      }
       if (input.thinking !== undefined) {
         const supported = await checkThinking(resolved.ref, input.thinking);
         if (!supported.ok) return supported;
@@ -2377,6 +2459,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     start() {
       client.start();
     },
+    syncAgyConfig,
     async shutdown(timeoutMs) {
       for (const stored of deps.store.all()) {
         const state = live.get(stored.id);

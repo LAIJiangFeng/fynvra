@@ -26,6 +26,7 @@ describe('preload bridge', () => {
     expect(mocks.exposeInMainWorld).toHaveBeenCalledTimes(1);
     expect(mocks.exposeInMainWorld.mock.calls[0]?.[0]).toBe('fynvra');
     expect(Object.keys(api).sort()).toEqual([
+      'agy',
       'appDialog',
       'appPlugins',
       'files',
@@ -193,6 +194,7 @@ describe('preload bridge', () => {
       'copy',
       'create',
       'duplicate',
+      'gitStatus',
       'list',
       'openHtml',
       'openOutside',
@@ -203,6 +205,10 @@ describe('preload bridge', () => {
       'reveal',
       'write',
     ]);
+    await api.files.gitStatus({ workspaceId: 'ws-1' });
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.FILES_GIT_STATUS, {
+      workspaceId: 'ws-1',
+    });
     await api.files.list({ workspaceId: 'ws-1' });
     expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.FILES_LIST, {
       workspaceId: 'ws-1',

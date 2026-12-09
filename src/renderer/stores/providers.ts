@@ -116,4 +116,7 @@ export const useProvidersStore = create<ProvidersState>()((set, get) => ({
 api.onChanged(() => {
   void useProvidersStore.getState().refresh();
 });
+window.fynvra.agy?.onChanged(() => {
+  void useProvidersStore.getState().refresh();
+});
 void useProvidersStore.getState().refresh();

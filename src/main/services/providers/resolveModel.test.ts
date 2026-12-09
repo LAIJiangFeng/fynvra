@@ -160,4 +160,51 @@ describe('createModelResolver', () => {
     const broken = { list: () => Promise.reject(new Error('EACCES')) };
     expect(await createModelResolver(broken).resolve(undefined)).toMatchObject({ ok: false });
   });
+
+  it('支持 agy-cli 解析及无可用 API 服务时的默认兜底', async () => {
+    const agyModels = [
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        thinkingLevels: ['low', 'high'] as ThinkingLevel[],
+        defaultThinking: 'low' as ThinkingLevel,
+      },
+    ];
+    let enabled = true;
+    const resolver = createModelResolver({
+      providers: source([]),
+      agy: { enabled: () => enabled, offeredModels: () => agyModels },
+    });
+
+    const agyRef: NonNullable<Role['model']> = {
+      providerId: 'agy-cli',
+      modelId: 'gemini-4-neon',
+      thinking: 'high',
+    };
+    expect(await resolver.resolve(agyRef)).toEqual({
+      ok: true,
+      model: {
+        providerId: 'fynvra-agy-cli',
+        api: 'agy-acp',
+        modelId: 'gemini-4-neon',
+        contextWindow: 1_000_000,
+        maxOutput: 64_000,
+        thinking: 'high',
+      },
+      ref: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
+    });
+
+    // Empty HTTP providers falls back to the first agy model.
+    expect(await resolver.resolve(undefined)).toMatchObject({
+      ok: true,
+      model: { providerId: 'fynvra-agy-cli', api: 'agy-acp', modelId: 'gemini-4-neon' },
+      ref: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
+    });
+
+    enabled = false;
+    expect(await resolver.resolve(undefined)).toMatchObject({ ok: false });
+    expect(
+      await resolver.resolve({ providerId: 'agy-cli', modelId: 'gemini-4-neon' })
+    ).toMatchObject({ ok: false });
+  });
 });

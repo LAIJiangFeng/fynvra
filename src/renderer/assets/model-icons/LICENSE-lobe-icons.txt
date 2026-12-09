@@ -1,4 +1,4 @@
-License for zai.svg, from https://github.com/lobehub/lobe-icons
+License for zai.svg, openrouter.svg, moonshot.svg, minimax.svg, siliconcloud.svg, volcengine.svg, ollama.svg and groq.svg, from https://github.com/lobehub/lobe-icons
 Original license: https://github.com/lobehub/lobe-icons/blob/master/LICENSE
 Other icons retain their source and license notices in their SVG comments.
 Brand names and logos remain trademarks of their respective owners.

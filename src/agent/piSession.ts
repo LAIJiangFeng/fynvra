@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 import { getSupportedThinkingLevels, isContextOverflow, type Message } from '@earendil-works/pi-ai';
-import { type AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
+import { type AgentSession, loadSkills, SessionManager } from '@earendil-works/pi-coding-agent';
 import {
   type ApprovalGate,
   createRoleSession,
@@ -9,6 +9,7 @@ import {
   subscribeNormalized,
 } from '@fynvra/agent-runtime';
 import type { MagicContextFallbackReason, Role } from '@fynvra/core';
+import { AGY_API_ID } from '@shared/agy/constants';
 import { supportsFastMode, withFastServiceTier } from '@shared/modelFast';
 import { commandEnvironment } from '@shared/networkProxy';
 import type {
@@ -19,6 +20,8 @@ import type {
 } from '@shared/types/agent';
 import { normalizeReplySuggestion, splitChatFiles } from '@shared/types/chat';
 import { compactionStrategyOf, compactionTimeoutMsOf } from '@shared/types/settings';
+import { closeAgySession } from './agy/registry';
+import { attachAgyBridgeToSession } from './agy/sessionBridge';
 import { createCompactionChainExtension } from './compaction/methods';
 import { createContextRecovery } from './contextRecovery';
 import { createMagicContextCompaction } from './magicContext';
@@ -134,7 +137,8 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       getModel: () => activeModel,
       getSessionManager: () => sessionManager,
       active: () =>
-        strategy === 'native' || magicFailed || recoveryGate?.manualCompacting() === true,
+        activeModel.model?.api !== AGY_API_ID &&
+        (strategy === 'native' || magicFailed || recoveryGate?.manualCompacting() === true),
       log: logContext,
     });
     // Snapcompact re-attaches archived frames whatever the strategy: older entries may carry them.
@@ -143,6 +147,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     );
     magic?.attach(sessionManager.getSessionId());
     let gate: ApprovalGate | undefined;
+    let currentApprovalMode = spec.role.approvalMode;
     // 计划模式的实时开关：spawn 时按 spec 初始化，运行中由 set-plan-mode 改写；createRoleSession 每次 run / dispatch_task 读取
     let planMode = spec.planMode === true;
     // 「危险操作需要确认」：spawn 时按 spec，运行中由 set-confirm-dangerous-actions 改写；审批门每次工具调用读取
@@ -215,6 +220,28 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       throw error;
     }
     const { session } = created;
+    const loadedSkills =
+      !spec.profile && spec.skills.length > 0
+        ? loadSkills({
+            cwd: spec.cwd,
+            agentDir: options.agentDir,
+            skillPaths: spec.skills,
+            includeDefaults: false,
+          }).skills
+        : [];
+    const agyBridge = !spec.profile
+      ? attachAgyBridgeToSession({
+          session,
+          sessionId: identity.sessionId,
+          agentDir: options.agentDir,
+          spec,
+          skills: loadedSkills,
+          getApprovalMode: () => currentApprovalMode,
+          getPlanMode: () => planMode,
+          getConfirmDangerousActions: () => confirmDangerousActions,
+          requestApproval: approval?.request ?? (async () => 'deny'),
+        })
+      : undefined;
     const recovery = createContextRecovery({
       session,
       strategy,
@@ -310,11 +337,16 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         // Fast 与模型 / 档位独立：下一次请求起按新切换的值；不支持的协议在请求时也不会带字段
         setFastMode(next.fastMode === true);
         activeModel = resolved;
+        agyBridge?.onModelChanged(resolved.model?.api);
+        if (resolved.model?.api !== AGY_API_ID) {
+          void closeAgySession(identity.sessionId);
+        }
         options.onModelSelected?.(identity.sessionId, resolved);
         recovery.publish();
       },
       setApprovalMode: (mode) => {
         if (!gate) throw new Error('this session has no approval gate to switch');
+        currentApprovalMode = mode;
         gate.setMode(mode);
       },
       setPlanMode: (enabled) => {
@@ -328,7 +360,10 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         return recovery.abort();
       },
       isIdle: () => recovery.isIdle(),
-      suggestReply: ({ signal }) => suggestReply(session, activeModel, signal),
+      suggestReply: ({ signal }) =>
+        activeModel.model?.api === AGY_API_ID
+          ? Promise.resolve('')
+          : suggestReply(session, activeModel, signal),
       dispose: async () => {
         // Invalidate before waiting for Pi: background historian/ctx work must
         // not publish while session_shutdown is draining.
@@ -338,6 +373,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           if (!session.isIdle) await withTimeout(session.abort(), ABORT_BEFORE_DISPOSE_MS);
           await created.dispose();
         } finally {
+          await agyBridge?.dispose();
           unsubscribeMagicOverflow?.();
           subscription.unsubscribe();
         }
@@ -422,6 +458,9 @@ export async function completeText(
   input: Omit<CompleteTextInput, 'model'>,
   signal: AbortSignal
 ): Promise<string> {
+  if (model.model.api === AGY_API_ID) {
+    throw new Error('agy-acp does not support stateless text completion');
+  }
   const { thinking } = input;
   if (thinking !== undefined && !getSupportedThinkingLevels(model.model).includes(thinking)) {
     throw new Error(`text completion model does not support thinking ${thinking}`);

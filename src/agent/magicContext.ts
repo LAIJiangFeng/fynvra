@@ -5,6 +5,7 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, InlineExtension } from '@earendil-works/pi-coding-agent';
 import type { ResolvedModel } from '@fynvra/agent-runtime';
 import type { MagicContextFallbackReason } from '@fynvra/core';
+import { AGY_API_ID } from '@shared/agy/constants';
 import { errorMessage } from '@shared/guards';
 
 /**
@@ -176,7 +177,8 @@ export function createMagicContextCompaction(
     hidden: true,
     factory: async (pi) => {
       // Magic owns context while healthy. Once suspended, the session's fallback chain compacts.
-      const ownsCompaction = () => runner?.suspended !== true;
+      const ownsCompaction = () =>
+        getModel().model.api !== AGY_API_ID && runner?.suspended !== true;
       pi.on('session_before_compact', async () =>
         ownsCompaction() ? { cancel: true } : undefined
       );
@@ -217,7 +219,13 @@ export function createMagicContextCompaction(
                 event,
                 event === 'session_before_compact'
                   ? (...args: unknown[]) => (ownsCompaction() ? handler(...args) : undefined)
-                  : handler
+                  : event === 'context' ||
+                      event === 'before_agent_start' ||
+                      event === 'agent_end' ||
+                      event === 'turn_end'
+                    ? (...args: unknown[]) =>
+                        getModel().model.api === AGY_API_ID ? undefined : handler(...args)
+                    : handler
               );
           }
           const value = Reflect.get(pi, property, pi);
@@ -598,6 +606,9 @@ async function runMagicSubagent(options: MagicSubagentOptions): Promise<MagicSub
       'spawn_failed',
       `Fynvra does not run Magic Context "${options.agent}" subagents out of process.`
     );
+  }
+  if (runner.getModel().model.api === AGY_API_ID) {
+    return fail(startedAt, 'spawn_failed', 'Magic Context historian is disabled for agy-acp.');
   }
   if (runner.suspended) {
     return fail(

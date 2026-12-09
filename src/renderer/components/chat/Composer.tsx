@@ -11,7 +11,21 @@ import {
   nextApprovalMode,
   splitChatFiles,
 } from '@shared/types/chat';
-import { CircleStop, ListPlus, Paperclip, SendHorizontal, Undo2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronUp,
+  CircleStop,
+  CornerDownRight,
+  FileText,
+  Image as ImageIcon,
+  ListPlus,
+  ListStart,
+  Paperclip,
+  Pencil,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -37,6 +51,7 @@ import {
   useChordLabel,
   useComposerHints,
 } from '@/lib/keybindings';
+import { cn } from '@/lib/utils';
 import {
   type FileRejection,
   type ImageRejection,
@@ -58,6 +73,7 @@ import {
 import { useWorkflowsStore } from '@/stores/workflows';
 import { ApprovalModePicker } from './ApprovalModePicker';
 import { ChatFileCard } from './ChatFileCard';
+import { ContextUsageRing } from './ContextUsageRing';
 import { caretOnLineEdge } from './caretLine';
 import { type ChatFileRejection, readChatFile } from './chatFiles';
 import { ImagePreview } from './ImagePreview';
@@ -209,6 +225,42 @@ function fileProblem(problem: ChatFileRejection | FileRejection, name: string, t
   }
 }
 
+async function readPickedImages(
+  files: { file: File; mimeType: ChatImageMimeType }[],
+  unsupported: boolean,
+  addImages: (images: ChatImage[]) => ImageRejection | undefined,
+  t: T
+): Promise<string | undefined> {
+  let problem: ImageRejection | 'unsupported' | undefined = unsupported ? 'unsupported' : undefined;
+  // 明显超过单张上限的不读进内存
+  const fitting = files.filter(({ file }) => file.size <= MAX_CHAT_IMAGE_BYTES);
+  if (fitting.length < files.length) problem = 'size';
+  const read = await Promise.all(
+    fitting.map(async ({ file, mimeType }): Promise<ChatImage | null> => {
+      const data = await readBase64(file);
+      return data ? { data, mimeType } : null;
+    })
+  );
+  const pasted = read.filter((image) => image !== null);
+  if (pasted.length < read.length) problem ??= 'invalid';
+  problem = addImages(pasted) ?? problem;
+  return problem ? imageProblem(problem, t) : undefined;
+}
+
+async function readPickedDocuments(
+  picked: File[],
+  addOneFile: (file: ChatFile) => Promise<FileRejection | undefined>,
+  t: T
+): Promise<string | undefined> {
+  const read = await Promise.all(picked.map((file) => readChatFile(file)));
+  let hint: string | undefined;
+  for (const [index, result] of read.entries()) {
+    const problem = result.ok ? await addOneFile(result.file) : result.reason;
+    if (problem && hint === undefined) hint = fileProblem(problem, picked[index]?.name ?? '', t);
+  }
+  return hint;
+}
+
 /**
  * 输入框：多行，Enter 发送、Shift+Enter 换行；运行中显示「停止」。草稿按会话存在 store。
  * 左下角是附件按钮、模型胶囊与审批胶囊；Shift+Tab 循环切换审批档位。
@@ -242,7 +294,14 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const send = useSessionsStore((state) => state.send);
   const steer = useSessionsStore((state) => state.steer);
   const removeQueued = useSessionsStore((state) => state.removeQueued);
-  const recallQueued = useSessionsStore((state) => state.recallQueued);
+  const editingQueuedId = useSessionsStore(
+    (state) => state.editingQueuedBySession[sessionId] ?? null
+  );
+  const startEditingQueued = useSessionsStore((state) => state.startEditingQueued);
+  const cancelEditingQueued = useSessionsStore((state) => state.cancelEditingQueued);
+  const updateQueued = useSessionsStore((state) => state.updateQueued);
+  const prepareQueuedImages = useSessionsStore((state) => state.prepareQueuedImages);
+  const prepareQueuedFiles = useSessionsStore((state) => state.prepareQueuedFiles);
   const recallAllQueued = useSessionsStore((state) => state.recallAllQueued);
   const queue = useSessionsStore(selectQueueOf(sessionId));
   const compacting = useSessionsStore(selectCompactingOf(sessionId));
@@ -416,29 +475,20 @@ export function Composer({ sessionId }: { sessionId: string }) {
     files: { file: File; mimeType: ChatImageMimeType }[],
     unsupported: boolean
   ): Promise<string | undefined> => {
-    let problem: ImageRejection | 'unsupported' | undefined = unsupported
-      ? 'unsupported'
-      : undefined;
-    // 明显超过单张上限的不读进内存
-    const fitting = files.filter(({ file }) => file.size <= MAX_CHAT_IMAGE_BYTES);
-    if (fitting.length < files.length) problem = 'size';
-    const read = await Promise.all(
-      fitting.map(async ({ file, mimeType }): Promise<ChatImage | null> => {
-        const data = await readBase64(file);
-        return data ? { data, mimeType } : null;
-      })
-    );
-    const pasted = read.filter((image) => image !== null);
-    if (pasted.length < read.length) problem ??= 'invalid';
     const previousImages = useSessionsStore.getState().draftImages[sessionId];
-    problem = attachImages(sessionId, pasted) ?? problem;
+    const hint = await readPickedImages(
+      files,
+      unsupported,
+      (pasted) => attachImages(sessionId, pasted),
+      t
+    );
     const state = useSessionsStore.getState();
     // 只在确实加了图片时结束浏览；读文件期间可能已经切到别的会话。
     if (state.activeSessionId === sessionId && state.draftImages[sessionId] !== previousImages) {
       history.current = null;
       setBrowsing(false);
     }
-    return problem ? imageProblem(problem, t) : undefined;
+    return hint;
   };
 
   /** 读出文档的纯文本加进草稿；读不出、太大、超过个数的不加，带文件名给出第一个问题 */
@@ -449,13 +499,8 @@ export function Composer({ sessionId }: { sessionId: string }) {
     const previousFiles = useSessionsStore.getState().draftFiles[sessionId];
     let hint: string | undefined;
     try {
-      const read = await Promise.all(picked.map((file) => readChatFile(file)));
       // 逐个加，提示里才知道是哪个文件没放下；超过内联上限的由 store 存副本（仍算在「正在读取」里）
-      for (const [index, result] of read.entries()) {
-        const problem = result.ok ? await attachFiles(sessionId, [result.file]) : result.reason;
-        if (problem && hint === undefined)
-          hint = fileProblem(problem, picked[index]?.name ?? '', t);
-      }
+      hint = await readPickedDocuments(picked, (file) => attachFiles(sessionId, [file]), t);
     } finally {
       reading(-1);
     }
@@ -529,22 +574,35 @@ export function Composer({ sessionId }: { sessionId: string }) {
     [sessionId, removeQueued]
   );
 
-  const recallForEditing = useCallback(
-    async (id: string) => {
-      if (useSessionsStore.getState().activeSessionId !== sessionId) return;
-      const result = await recallQueued(sessionId, id);
-      if (result === 'draft-exists') {
-        setComposerHint({ text: t('chat.recallQueuedDraftExists') });
-        return;
-      }
-      if (result !== 'recalled') return;
-      history.current = null;
-      pendingCaret.current = { sessionId, caret: 'end', focus: true };
-      setBrowsing(false);
-      setComposerHint(null);
+  const startEditQueued = useCallback(
+    (id: string) => {
+      void startEditingQueued(sessionId, id);
     },
-    [sessionId, recallQueued, t]
+    [sessionId, startEditingQueued]
   );
+  const cancelEditQueued = useCallback(() => {
+    cancelEditingQueued(sessionId);
+    input.current?.focus();
+  }, [sessionId, cancelEditingQueued]);
+  const saveEditQueued = useCallback(
+    async (id: string, next: { text: string; images: ChatImage[]; files: ChatFile[] }) => {
+      const ok = await updateQueued(sessionId, id, next);
+      if (ok) input.current?.focus();
+      return ok;
+    },
+    [sessionId, updateQueued]
+  );
+  const prepareEditImages = useCallback(
+    (existing: readonly ChatImage[], incoming: readonly ChatImage[]) =>
+      prepareQueuedImages(existing, incoming),
+    [prepareQueuedImages]
+  );
+  const prepareEditFiles = useCallback(
+    (existing: readonly ChatFile[], incoming: readonly ChatFile[]) =>
+      prepareQueuedFiles(sessionId, existing, incoming),
+    [sessionId, prepareQueuedFiles]
+  );
+  const showQueuedHint = useCallback((text: string) => setComposerHint({ text }), []);
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pastedFiles = Array.from(event.clipboardData.files);
@@ -728,177 +786,210 @@ export function Composer({ sessionId }: { sessionId: string }) {
     [sessionId, setDraft, setDraftImages, setDraftFiles]
   );
 
+  const hasQueue = queue.length > 0;
+
   return (
-    <div className="shrink-0 px-4 pb-3">
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: 拖放只是鼠标快捷方式，键盘用附件按钮 */}
+    <div className="shrink-0 px-4 pb-6">
       <div
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        className="mx-auto max-w-3xl rounded-xl border bg-background shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30"
+        className={cn(
+          'mx-auto max-w-3xl',
+          hasQueue && 'rounded-2xl border bg-muted/45 p-1.5 dark:bg-card/70'
+        )}
       >
-        <QueuedMessages
-          queue={queue}
-          steerLabel={steerLabel}
-          blocked={recoveryBlocked}
-          compacting={compacting}
-          onSendNow={sendQueuedNow}
-          onRecall={recallForEditing}
-          onRemove={dropQueued}
-        />
-        <DraftAttachments
-          images={images}
-          files={files}
-          onRemoveImage={removeImage}
-          onRemoveFile={removeFile}
-        />
-        {(readingFiles[sessionId] ?? 0) > 0 && (
-          <p role="status" className="px-4 pt-2 text-muted-foreground text-xs">
-            {t('chat.readingFiles')}
-          </p>
+        {hasQueue && (
+          <QueuedMessages
+            queue={queue}
+            editingQueuedId={editingQueuedId}
+            steerLabel={steerLabel}
+            blocked={recoveryBlocked}
+            compacting={compacting}
+            onSendNow={sendQueuedNow}
+            onStartEdit={startEditQueued}
+            onSaveEdit={saveEditQueued}
+            onCancelEdit={cancelEditQueued}
+            onRemove={dropQueued}
+            onPrepareImages={prepareEditImages}
+            onPrepareFiles={prepareEditFiles}
+            onHint={showQueuedHint}
+          />
         )}
-        {composerHint && (
-          <p role="status" className="px-4 pt-2 text-destructive text-xs">
-            {composerHint.text}
-          </p>
-        )}
-        <div className="relative">
-          {mentionOpen && mentionKindOpen && (
-            <MentionMenu
-              id={mentionListId}
-              kind={mentionKindOpen}
-              options={mentionMatches}
-              activeIndex={activeMention}
-              onPick={pickMention}
-              onHover={setMentionIndex}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: 拖放只是鼠标快捷方式，键盘用附件按钮 */}
+        <div
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          className={cn(
+            'rounded-xl border bg-background shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
+            hasQueue ? 'dark:bg-background/90' : 'dark:bg-input/30'
+          )}
+        >
+          <DraftAttachments
+            images={images}
+            files={files}
+            onRemoveImage={removeImage}
+            onRemoveFile={removeFile}
+          />
+          {(readingFiles[sessionId] ?? 0) > 0 && (
+            <p role="status" className="px-4 pt-2 text-muted-foreground text-xs">
+              {t('chat.readingFiles')}
+            </p>
+          )}
+          {composerHint && (
+            <p role="status" className="px-4 pt-2 text-destructive text-xs">
+              {composerHint.text}
+            </p>
+          )}
+          <div className="relative">
+            {mentionOpen && mentionKindOpen && (
+              <MentionMenu
+                id={mentionListId}
+                kind={mentionKindOpen}
+                options={mentionMatches}
+                activeIndex={activeMention}
+                onPick={pickMention}
+                onHover={setMentionIndex}
+              />
+            )}
+            {orchestrator && (
+              <MentionHighlight textarea={input} draft={draft} targets={mentionOptions} />
+            )}
+            <ReplySuggestionGhost
+              textarea={input}
+              draft={draft}
+              suffix={ghostSuffix}
+              visible={ghostVisible}
             />
-          )}
-          {orchestrator && (
-            <MentionHighlight textarea={input} draft={draft} targets={mentionOptions} />
-          )}
-          <ReplySuggestionGhost
-            textarea={input}
-            draft={draft}
-            suffix={ghostSuffix}
-            visible={ghostVisible}
-          />
-          <Textarea
-            ref={input}
-            value={draft}
-            rows={1}
-            aria-label={t('chat.message')}
-            aria-keyshortcuts={hints.ariaKeyShortcuts}
-            aria-autocomplete={orchestrator ? 'list' : undefined}
-            aria-controls={mentionListOpen ? mentionListId : undefined}
-            aria-activedescendant={
-              mentionListOpen ? `${mentionListId}-${activeMention}` : undefined
-            }
-            title={hints.title}
-            placeholder={ghostVisible ? '' : placeholder}
-            className="field-sizing-content relative z-10 max-h-60 break-all min-h-21 resize-none border-0 bg-transparent px-4 py-3 shadow-none focus-visible:ring-0 dark:bg-transparent"
-            onChange={(event) => {
-              // 翻到的内容一经编辑就成为新的草稿，不再处于浏览状态
-              history.current = null;
-              setBrowsing(false);
-              setDraft(sessionId, event.target.value);
-              setSelection({
-                start: event.target.selectionStart,
-                end: event.target.selectionEnd,
-              });
-            }}
-            onSelect={(event) =>
-              setSelection({
-                start: event.currentTarget.selectionStart,
-                end: event.currentTarget.selectionEnd,
-              })
-            }
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onCompositionStart={() => {
-              composing.current = true;
-            }}
-            onCompositionEnd={() => {
-              composing.current = false;
-            }}
-          />
-        </div>
-        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {ghostVisible && suggestion
-            ? t('chat.replySuggestionHint', { suggestion: suggestion.text })
-            : ''}
-        </p>
-        <div className="flex items-center justify-between gap-2 px-2 pb-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <input
-              ref={filePicker}
-              type="file"
-              multiple
-              hidden
+            <Textarea
+              ref={input}
+              value={draft}
+              rows={1}
+              aria-label={t('chat.message')}
+              aria-keyshortcuts={hints.ariaKeyShortcuts}
+              aria-autocomplete={orchestrator ? 'list' : undefined}
+              aria-controls={mentionListOpen ? mentionListId : undefined}
+              aria-activedescendant={
+                mentionListOpen ? `${mentionListId}-${activeMention}` : undefined
+              }
+              title={hints.title}
+              placeholder={ghostVisible ? '' : placeholder}
+              className="field-sizing-content relative z-10 max-h-60 break-all min-h-21 resize-none border-0 bg-transparent px-4 py-3 shadow-none focus-visible:ring-0 dark:bg-transparent"
               onChange={(event) => {
-                const picked = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = '';
-                if (picked.length === 0) return;
-                ingest(picked);
-                input.current?.focus();
+                // 翻到的内容一经编辑就成为新的草稿，不再处于浏览状态
+                history.current = null;
+                setBrowsing(false);
+                setDraft(sessionId, event.target.value);
+                setSelection({
+                  start: event.target.selectionStart,
+                  end: event.target.selectionEnd,
+                });
+              }}
+              onSelect={(event) =>
+                setSelection({
+                  start: event.currentTarget.selectionStart,
+                  end: event.currentTarget.selectionEnd,
+                })
+              }
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onKeyDown={onKeyDown}
+              onPaste={onPaste}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={() => {
+                composing.current = false;
               }}
             />
-            <Tooltip>
-              <TooltipTrigger
-                render={<Button variant="ghost" size="icon-sm" />}
-                aria-label={t('chat.attachFiles')}
-                onClick={() => filePicker.current?.click()}
-              >
-                <Paperclip />
-              </TooltipTrigger>
-              <TooltipContent>{t('chat.attachFiles')}</TooltipContent>
-            </Tooltip>
-            <ModelPicker sessionId={sessionId} />
-            <ApprovalModePicker sessionId={sessionId} />
-            <PlanModeToggle sessionId={sessionId} />
-            {busy && (
-              <span className="shrink-0 text-muted-foreground text-xs">
-                {t(
-                  compacting
-                    ? 'chat.compacting'
-                    : recovering
-                      ? 'chat.compactionRecovering'
-                      : `sessions.status.${status}`
-                )}
-              </span>
-            )}
-            {busy && (
-              <span className="truncate text-muted-foreground text-xs">
-                {t(recoveryBlocked ? 'chat.compactionQueueHint' : 'chat.queueHint', {
-                  queue: sendLabel,
-                  steer: steerLabel,
-                })}
-              </span>
-            )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {busy && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={stopping}
-                onClick={() => void abort()}
-              >
-                <CircleStop />
-                {t(stopping ? 'chat.stopping' : 'chat.stop')}
-              </Button>
-            )}
-            {busy || recoveryBlocked ? (
-              <Button size="sm" variant="outline" disabled={!canSend} onClick={submit}>
-                <ListPlus />
-                {t('chat.queue')}
-              </Button>
-            ) : (
-              <Button size="sm" disabled={!canSend} onClick={submit}>
-                <SendHorizontal />
-                {t('chat.send')}
-              </Button>
-            )}
+          <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {ghostVisible && suggestion
+              ? t('chat.replySuggestionHint', { suggestion: suggestion.text })
+              : ''}
+          </p>
+          <div className="flex items-center justify-between gap-2 px-2 pb-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <input
+                ref={filePicker}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const picked = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  if (picked.length === 0) return;
+                  ingest(picked);
+                  input.current?.focus();
+                }}
+              />
+              <Tooltip>
+                <TooltipTrigger
+                  render={<Button variant="ghost" size="icon-sm" />}
+                  aria-label={t('chat.attachFiles')}
+                  onClick={() => filePicker.current?.click()}
+                >
+                  <Paperclip />
+                </TooltipTrigger>
+                <TooltipContent>{t('chat.attachFiles')}</TooltipContent>
+              </Tooltip>
+              <ApprovalModePicker sessionId={sessionId} />
+              <PlanModeToggle sessionId={sessionId} />
+              {busy && (
+                <span className="shrink-0 text-muted-foreground text-xs">
+                  {t(
+                    compacting
+                      ? 'chat.compacting'
+                      : recovering
+                        ? 'chat.compactionRecovering'
+                        : `sessions.status.${status}`
+                  )}
+                </span>
+              )}
+              {busy && (
+                <span className="truncate text-muted-foreground text-xs">
+                  {t(recoveryBlocked ? 'chat.compactionQueueHint' : 'chat.queueHint', {
+                    queue: sendLabel,
+                    steer: steerLabel,
+                  })}
+                </span>
+              )}
+            </div>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <ModelPicker sessionId={sessionId} />
+              <ContextUsageRing sessionId={sessionId} />
+              {busy && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={stopping}
+                  onClick={() => void abort()}
+                >
+                  <CircleStop />
+                  {t(stopping ? 'chat.stopping' : 'chat.stop')}
+                </Button>
+              )}
+              {busy || recoveryBlocked ? (
+                <Button size="sm" variant="outline" disabled={!canSend} onClick={submit}>
+                  <ListPlus />
+                  {t('chat.queue')}
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-sm"
+                        className="rounded-lg"
+                        aria-label={t('chat.send')}
+                        disabled={!canSend}
+                        onClick={submit}
+                      />
+                    }
+                  >
+                    <Send className="-translate-x-[0.5px] size-4 translate-y-[0.5px]" />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('chat.send')}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -915,17 +1006,19 @@ const DraftAttachments = memo(function DraftAttachments({
   files,
   onRemoveImage: onRemove,
   onRemoveFile,
+  className = 'px-3 pt-3',
 }: {
   images: ChatImage[];
   files: ChatFile[];
   onRemoveImage: (index: number) => void;
   onRemoveFile: (index: number) => void;
+  className?: string;
 }) {
   const t = useT();
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   if (images.length === 0 && files.length === 0) return null;
   return (
-    <div className="flex flex-wrap gap-2 px-3 pt-3">
+    <div className={cn('flex flex-wrap gap-2', className)}>
       {images.map((image, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 草稿图片没有 id，同一张图也可能粘贴两次；移除按位置
         <div key={index} className="relative size-16 shrink-0">
@@ -973,98 +1066,408 @@ const DraftAttachments = memo(function DraftAttachments({
 });
 
 /**
- * Messages queued while the session runs, oldest first: text preview, image / file count, send now (steer),
- * recall to edit and remove. They are not in the timeline until they are actually sent
+ * Messages queued while the session runs, oldest first: text preview, image / file count,
+ * in-place editing (keeping original FIFO order), remove and send now (steer).
  */
 const QueuedMessages = memo(function QueuedMessages({
   queue,
+  editingQueuedId,
   steerLabel,
   blocked,
   compacting,
   onSendNow,
-  onRecall,
+  onStartEdit,
+  onSaveEdit,
+  onCancelEdit,
   onRemove,
+  onPrepareImages,
+  onPrepareFiles,
+  onHint,
 }: {
   queue: QueuedMessage[];
+  editingQueuedId: string | null;
   steerLabel: string;
   blocked: boolean;
   compacting: boolean;
   /** 作用于整个队列 */
   onSendNow: () => void;
-  onRecall: (id: string) => void;
+  onStartEdit: (id: string) => void;
+  onSaveEdit: (
+    id: string,
+    input: { text: string; images: ChatImage[]; files: ChatFile[] }
+  ) => Promise<boolean>;
+  onCancelEdit: () => void;
   onRemove: (id: string) => void;
+  onPrepareImages: (
+    existing: readonly ChatImage[],
+    incoming: readonly ChatImage[]
+  ) => { images: ChatImage[]; rejected?: ImageRejection };
+  onPrepareFiles: (
+    existing: readonly ChatFile[],
+    incoming: readonly ChatFile[]
+  ) => Promise<{ files: ChatFile[]; rejected?: FileRejection }>;
+  onHint: (text: string) => void;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(true);
+  useEffect(() => {
+    if (editingQueuedId) setOpen(true);
+  }, [editingQueuedId]);
+
   if (queue.length === 0) return null;
+  const editing = editingQueuedId !== null;
   const buttonClass =
     'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50';
   return (
-    <ul className="flex flex-col gap-1 px-3 pt-3">
-      {blocked && (
-        <li role="status" className="pb-1 text-muted-foreground text-xs">
-          {t(compacting ? 'chat.queuedForCompaction' : 'chat.queuedForRecovery')}
-        </li>
+    <div className="px-1.5 pt-0.5">
+      <div className="flex items-center justify-between gap-2 px-1 py-1 text-xs">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((current) => !current)}
+          className="flex items-center gap-1 rounded px-1 py-0.5 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <span>{t('chat.queuedTitle')}</span>
+          {(queue.length > 1 || !open) && <span className="tabular-nums">({queue.length})</span>}
+          <ChevronUp
+            aria-hidden="true"
+            className={cn('size-3.5 shrink-0 transition-transform', !open && 'rotate-180')}
+          />
+        </button>
+        {blocked && (
+          <span role="status" className="min-w-0 truncate text-muted-foreground">
+            {t(compacting ? 'chat.queuedForCompaction' : 'chat.queuedForRecovery')}
+          </span>
+        )}
+      </div>
+      {open && editing && (
+        <p role="status" className="px-2 pb-1 text-[11px] text-muted-foreground">
+          {t('chat.finishEditingQueuedHint')}
+        </p>
       )}
-      {queue.map((item) => {
-        const preview = item.text.trim().split(/\r?\n/)[0] ?? '';
-        return (
-          <li
-            key={item.id}
-            className={`flex items-center gap-2 rounded-md border bg-muted/40 py-1 pr-1 pl-3 text-xs ${
-              item.handed !== undefined ? 'text-muted-foreground' : ''
-            }`}
-          >
-            <span className="min-w-0 flex-1 truncate">
-              {preview || (
-                <span className="text-muted-foreground">{t('chat.queuedAttachmentsOnly')}</span>
-              )}
-            </span>
-            {item.images.length > 0 && (
-              <span className="shrink-0 text-muted-foreground">
-                {t('chat.queuedImages', { count: item.images.length })}
-              </span>
-            )}
-            {item.files.length > 0 && (
-              <span className="shrink-0 text-muted-foreground">
-                {t('chat.queuedFiles', { count: item.files.length })}
-              </span>
-            )}
-            {item.handed !== undefined && (
-              <span className="min-w-0 shrink truncate text-muted-foreground">
-                {t('chat.queuedHanded')}
-              </span>
-            )}
-            <button
-              type="button"
-              aria-label={t('chat.sendNow', { chord: steerLabel })}
-              title={t('chat.sendNow', { chord: steerLabel })}
-              onClick={onSendNow}
-              disabled={blocked}
-              className={`${buttonClass} disabled:pointer-events-none disabled:opacity-40`}
-            >
-              <SendHorizontal className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('chat.recallQueued')}
-              title={t('chat.recallQueued')}
-              onClick={() => onRecall(item.id)}
-              className={buttonClass}
-            >
-              <Undo2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('chat.removeQueued')}
-              title={t('chat.removeQueued')}
-              onClick={() => onRemove(item.id)}
-              className={buttonClass}
-            >
-              <X className="size-3.5" />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+      {open && (
+        <ul
+          className={cn(
+            'mt-0.5 flex flex-col gap-1 overflow-y-auto pb-1.5',
+            editing ? 'max-h-96' : 'max-h-40'
+          )}
+        >
+          {queue.map((item) => {
+            if (item.id === editingQueuedId) {
+              return (
+                <li key={item.id}>
+                  <QueuedMessageEditor
+                    key={item.id}
+                    item={item}
+                    onSave={onSaveEdit}
+                    onCancel={onCancelEdit}
+                    onPrepareImages={onPrepareImages}
+                    onPrepareFiles={onPrepareFiles}
+                    onHint={onHint}
+                  />
+                </li>
+              );
+            }
+            const preview = item.text.trim().split(/\r?\n/)[0] ?? '';
+            return (
+              <li
+                key={item.id}
+                className={cn(
+                  'flex items-center gap-2 rounded-lg bg-background/80 px-2.5 py-1.5 text-xs dark:bg-muted/45',
+                  item.handed !== undefined && 'text-muted-foreground'
+                )}
+              >
+                <ListStart aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">
+                  {preview || (
+                    <span className="text-muted-foreground">{t('chat.queuedAttachmentsOnly')}</span>
+                  )}
+                </span>
+                {item.images.length > 0 && (
+                  <span
+                    className="flex shrink-0 items-center gap-1 text-muted-foreground tabular-nums"
+                    title={t('chat.queuedImages', { count: item.images.length })}
+                  >
+                    <ImageIcon className="size-3.5" aria-hidden="true" />
+                    <span aria-hidden="true">{item.images.length}</span>
+                    <span className="sr-only">
+                      {t('chat.queuedImages', { count: item.images.length })}
+                    </span>
+                  </span>
+                )}
+                {item.files.length > 0 && (
+                  <span
+                    className="flex shrink-0 items-center gap-1 text-muted-foreground tabular-nums"
+                    title={t('chat.queuedFiles', { count: item.files.length })}
+                  >
+                    <FileText className="size-3.5" aria-hidden="true" />
+                    <span aria-hidden="true">{item.files.length}</span>
+                    <span className="sr-only">
+                      {t('chat.queuedFiles', { count: item.files.length })}
+                    </span>
+                  </span>
+                )}
+                {item.handed !== undefined && (
+                  <span className="min-w-0 shrink truncate text-muted-foreground">
+                    {t('chat.queuedHanded')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  aria-label={t('chat.editQueued')}
+                  title={t('chat.editQueued')}
+                  onClick={() => onStartEdit(item.id)}
+                  className={buttonClass}
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('chat.removeQueued')}
+                  title={t('chat.removeQueued')}
+                  onClick={() => onRemove(item.id)}
+                  className={buttonClass}
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('chat.sendNow', { chord: steerLabel })}
+                  title={t('chat.sendNow', { chord: steerLabel })}
+                  onClick={onSendNow}
+                  disabled={blocked || editing}
+                  className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <CornerDownRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('chat.sendNowShort')}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 });
+
+/** 排队消息原地编辑器：保持原有队列位置不变，直接改文字、图片或文件附件并保存 */
+function QueuedMessageEditor({
+  item,
+  onSave,
+  onCancel,
+  onPrepareImages,
+  onPrepareFiles,
+  onHint,
+}: {
+  item: QueuedMessage;
+  onSave: (
+    id: string,
+    input: { text: string; images: ChatImage[]; files: ChatFile[] }
+  ) => Promise<boolean>;
+  onCancel: () => void;
+  onPrepareImages: (
+    existing: readonly ChatImage[],
+    incoming: readonly ChatImage[]
+  ) => { images: ChatImage[]; rejected?: ImageRejection };
+  onPrepareFiles: (
+    existing: readonly ChatFile[],
+    incoming: readonly ChatFile[]
+  ) => Promise<{ files: ChatFile[]; rejected?: FileRejection }>;
+  onHint: (text: string) => void;
+}) {
+  const t = useT();
+  const [editText, setEditText] = useState(item.text);
+  const [editImages, setEditImages] = useState<ChatImage[]>(() => item.images);
+  const [editFiles, setEditFiles] = useState<ChatFile[]>(() => item.files);
+  const [saving, setSaving] = useState(false);
+  const imagesRef = useRef(editImages);
+  imagesRef.current = editImages;
+  const filesRef = useRef(editFiles);
+  filesRef.current = editFiles;
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 需要随内容变化重新量高度
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [editText]);
+
+  const ingestFiles = (picked: File[]) => {
+    const supported = supportedImages(picked);
+    const isImage = (file: File) => file.type.startsWith('image/');
+    const badImages = picked.some((file) => isImage(file) && !isChatImageMimeType(file.type));
+    const documents = picked.filter((file) => !isImage(file));
+
+    void Promise.all([
+      supported.length > 0 || badImages
+        ? readPickedImages(
+            supported,
+            badImages,
+            (incoming) => {
+              const res = onPrepareImages(imagesRef.current, incoming);
+              imagesRef.current = res.images;
+              setEditImages(res.images);
+              return res.rejected;
+            },
+            t
+          )
+        : undefined,
+      documents.length > 0
+        ? readPickedDocuments(
+            documents,
+            async (file) => {
+              const res = await onPrepareFiles(filesRef.current, [file]);
+              filesRef.current = res.files;
+              setEditFiles(res.files);
+              return res.rejected;
+            },
+            t
+          )
+        : undefined,
+    ]).then(([imageHint, fileHint]) => {
+      const hint = imageHint ?? fileHint;
+      if (hint) onHint(hint);
+    });
+  };
+
+  const canSave = editText.trim().length > 0 || editImages.length > 0 || editFiles.length > 0;
+
+  const handleSave = async () => {
+    if (!canSave || saving) return;
+    setSaving(true);
+    const ok = await onSave(item.id, {
+      text: editText,
+      images: editImages,
+      files: editFiles,
+    });
+    if (!ok) setSaving(false);
+  };
+
+  return (
+    <div className="rounded-xl border border-foreground/15 bg-background p-2.5 dark:bg-card">
+      <div className="mb-1.5 flex items-center gap-1.5 text-muted-foreground text-xs">
+        <Pencil aria-hidden="true" className="size-3 shrink-0" />
+        <span>{t('chat.editingQueuedMessage')}</span>
+      </div>
+      <div className="rounded-lg border bg-background/80 transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/50 dark:bg-input/25">
+        <DraftAttachments
+          className="px-2.5 pt-2.5"
+          images={editImages}
+          files={editFiles}
+          onRemoveImage={(index) =>
+            setEditImages((prev) => prev.filter((_image, at) => at !== index))
+          }
+          onRemoveFile={(index) => setEditFiles((prev) => prev.filter((_file, at) => at !== index))}
+        />
+        <textarea
+          ref={textareaRef}
+          rows={2}
+          value={editText}
+          aria-label={t('chat.editingQueuedMessage')}
+          placeholder={t('chat.placeholder')}
+          onChange={(event) => setEditText(event.currentTarget.value)}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={() => {
+            composing.current = false;
+          }}
+          onPaste={(event) => {
+            const pastedFiles = Array.from(event.clipboardData.files);
+            const pasted = supportedImages(pastedFiles);
+            const documents = pastedFiles.some((file) => !file.type.startsWith('image/'));
+            if (pasted.length === 0 && !documents) {
+              if (pastedFiles.length > 0) onHint(imageProblem('unsupported', t));
+              return;
+            }
+            event.preventDefault();
+            ingestFiles(pastedFiles);
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.nativeEvent.isComposing ||
+              composing.current ||
+              event.nativeEvent.keyCode === 229
+            ) {
+              return;
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              onCancel();
+              return;
+            }
+            if (matchAction(event, 'newline')) {
+              insertNewline(event);
+              return;
+            }
+            if (!matchAction(event, 'send')) return;
+            event.preventDefault();
+            void handleSave();
+          }}
+          className="max-h-40 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 text-sm outline-none placeholder:text-muted-foreground"
+        />
+        <div className="flex items-center justify-between gap-2 px-2 pb-1.5">
+          <div className="flex items-center gap-1">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                const picked = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = '';
+                if (picked.length === 0) return;
+                ingestFiles(picked);
+                textareaRef.current?.focus();
+              }}
+            />
+            <Tooltip>
+              <TooltipTrigger
+                render={<Button variant="ghost" size="icon-xs" className="rounded-lg" />}
+                aria-label={t('chat.attachFiles')}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('chat.attachFiles')}</TooltipContent>
+            </Tooltip>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={<Button variant="ghost" size="icon-xs" className="rounded-lg" />}
+                aria-label={t('common.cancel')}
+                onClick={onCancel}
+              >
+                <X className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('common.cancel')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={<Button size="icon-xs" className="rounded-lg" />}
+                aria-label={t('common.save')}
+                disabled={!canSave || saving}
+                onClick={() => void handleSave()}
+              >
+                <Check className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('common.save')}</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

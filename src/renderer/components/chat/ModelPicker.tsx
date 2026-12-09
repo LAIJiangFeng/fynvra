@@ -1,6 +1,5 @@
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
-import { isThinkingLevel, type ThinkingLevel } from '@fynvra/core';
+import { Slider } from '@base-ui/react/slider';
+import type { ThinkingLevel } from '@fynvra/core';
 import { supportsFastMode } from '@shared/modelFast';
 import {
   describeThinkingSource,
@@ -8,7 +7,7 @@ import {
   type SessionModelRef,
   type ThinkingSource,
 } from '@shared/types/chat';
-import { Check, ChevronsUpDown, Cpu, Search, Zap } from 'lucide-react';
+import { Check, ChevronDown, Search, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -22,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
@@ -120,32 +120,39 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
         openPicker(sessionId);
       }}
     >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title={t(busy ? 'model.busy' : 'model.switch')}
-            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-muted-foreground text-xs outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[popup-open]:bg-accent data-[popup-open]:text-accent-foreground"
-          />
-        }
-      >
-        <Cpu aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">
-          {label
-            ? [label.provider, label.model, label.thinking].filter(Boolean).join(' · ')
-            : t('model.pick')}
-        </span>
-        {fastMode && (
-          <span
-            title={t('model.fastHint')}
-            className="flex shrink-0 items-center gap-0.5 font-medium text-amber-700 dark:text-amber-300"
-          >
-            <Zap aria-hidden className="size-3" />
-            {t('model.fast')}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-2 text-[13px] text-muted-foreground leading-none outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[popup-open]:text-foreground"
+                />
+              }
+            />
+          }
+        >
+          <span className="min-w-0 truncate">
+            {label ? (
+              <>
+                <span className="font-medium text-foreground/90">{label.model}</span>
+                {label.thinking && <span className="ml-1.5">{label.thinking}</span>}
+              </>
+            ) : (
+              t('model.pick')
+            )}
           </span>
-        )}
-        <ChevronsUpDown aria-hidden className="size-3 shrink-0 opacity-60" />
-      </PopoverTrigger>
+          {fastMode && (
+            <span className="flex shrink-0 items-center gap-0.5 font-medium text-amber-700 dark:text-amber-300">
+              <Zap aria-hidden className="size-3" />
+              {t('model.fast')}
+            </span>
+          )}
+          <ChevronDown aria-hidden className="size-3.5 shrink-0 translate-y-[0.5px] opacity-70" />
+        </TooltipTrigger>
+        <TooltipContent>{t(busy ? 'model.busy' : 'model.switch')}</TooltipContent>
+      </Tooltip>
       <PopoverContent side="top" className="flex w-80 flex-col" initialFocus={search}>
         <div className="flex shrink-0 items-center gap-2 border-b px-3">
           <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -216,14 +223,13 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
         </div>
         {current && current.model.thinkingLevels.length > 0 && (
           <div className="flex shrink-0 items-center gap-2 border-t px-3 py-2">
-            <span className="shrink-0 text-muted-foreground text-xs">{t('thinking.title')}</span>
-            <ThinkingSourceBadge source={current.model.source} />
             <ThinkingLevelPicker
               levels={current.model.thinkingLevels}
               value={thinking}
               disabled={busy}
               onChange={(level) => pick(chooseModel(current, level, fastMode))}
             />
+            <ThinkingSourceBadge source={current.model.source} />
           </div>
         )}
         {fastAvailable && (
@@ -270,7 +276,10 @@ export function ThinkingSourceBadge({ source }: { source: ThinkingSource | undef
   ) : null;
 }
 
-/** 思考档位：只渲染这个模型自己的可选档位（sessions:model-options 给的 thinkingLevels），官方等级名，悬停显示几个字的说明 */
+/**
+ * 思考档位：只含这个模型自己的可选档位（sessions:model-options 给的 thinkingLevels）的拖动条，
+ * 左侧只显示当前（拖动中）档位的名字，松手才提交；悬停名字显示几个字的说明。
+ */
 export function ThinkingLevelPicker({
   levels,
   value,
@@ -283,27 +292,103 @@ export function ThinkingLevelPicker({
   onChange: (level: ThinkingLevel) => void;
 }) {
   const t = useT();
+  const choices = thinkingChoices(levels, t);
+  const committed = Math.max(
+    0,
+    choices.findIndex((choice) => choice.value === value)
+  );
+  const last = choices.length - 1;
+  // 拖动中的连续位置（0..last，可带小数，填充跟手）；松手吸附到整档，提交生效前用 pending 撑住，避免回弹
+  const [dragPos, setDragPos] = useState<number | null>(null);
+  const [pending, setPending] = useState<number | null>(null);
+  const position = dragPos ?? pending ?? committed;
+  const index = Math.min(last, Math.max(0, Math.round(position)));
+  const shown = choices[index];
+
+  useEffect(() => {
+    if (pending === null) return;
+    if (pending === committed) {
+      setPending(null);
+      return;
+    }
+    // 提交失败时 value 不会变：过一会儿回到真实档位
+    const timer = setTimeout(() => setPending(null), 1500);
+    return () => clearTimeout(timer);
+  }, [pending, committed]);
+
+  const commit = (target: number) => {
+    const next = Math.min(last, Math.max(0, target));
+    setDragPos(null);
+    setPending(next);
+    const choice = choices[next];
+    if (choice && next !== committed) onChange(choice.value);
+  };
+  const ratio = last > 0 ? position / last : 0;
+
   return (
-    <RadioGroup
-      aria-label={t('thinking.title')}
-      value={value ?? ''}
-      disabled={disabled}
-      onValueChange={(next) => {
-        if (isThinkingLevel(next)) onChange(next);
-      }}
-      className="flex min-w-0 flex-wrap gap-1"
-    >
-      {thinkingChoices(levels, t).map((choice) => (
-        <Radio.Root
-          key={choice.value}
-          value={choice.value}
-          title={choice.hint}
-          className="cursor-default select-none rounded-md border px-2 py-0.5 text-xs outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[checked]:border-primary data-[checked]:bg-primary data-[checked]:text-primary-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+    <div className="flex min-w-0 flex-1 items-center gap-3">
+      <span title={shown?.hint} className="min-w-12 shrink-0 select-none font-medium text-xs">
+        {shown?.label}
+      </span>
+      {last > 0 && (
+        <Slider.Root
+          min={0}
+          max={last}
+          step={0.01}
+          value={position}
+          disabled={disabled}
+          thumbAlignment="center"
+          onValueChange={(next, details) => {
+            // 方向键一次走一档；拖动和点击则连续跟手
+            if (details.reason === 'keyboard') {
+              commit(Math.round(position) + (next > position ? 1 : -1));
+              return;
+            }
+            setDragPos(next);
+          }}
+          onValueCommitted={(next, details) => {
+            if (details.reason === 'keyboard') return;
+            commit(Math.round(next));
+          }}
+          className="min-w-0 flex-1"
         >
-          {choice.label}
-        </Radio.Root>
-      ))}
-    </RadioGroup>
+          <Slider.Control className="relative flex h-8 w-full cursor-pointer touch-none items-center px-3 select-none data-[disabled]:cursor-default data-[disabled]:opacity-50">
+            <span
+              aria-hidden
+              className="absolute inset-x-0 top-1/2 h-4 -translate-y-1/2 overflow-hidden rounded-full bg-muted"
+            >
+              <span
+                className={cn(
+                  'absolute inset-y-0 left-0 rounded-full bg-foreground/80',
+                  dragPos === null && 'transition-[width] duration-200 ease-out'
+                )}
+                style={{ width: `calc(12px + (100% - 24px) * ${ratio})` }}
+              />
+            </span>
+            <Slider.Track className="relative h-full w-full">
+              {choices.map((choice, at) => (
+                <span
+                  key={choice.value}
+                  aria-hidden
+                  style={{ left: `${(at / last) * 100}%` }}
+                  className={cn(
+                    'absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full',
+                    at <= position ? 'bg-background/50' : 'bg-muted-foreground/50'
+                  )}
+                />
+              ))}
+              <Slider.Thumb
+                aria-label={t('thinking.title')}
+                className={cn(
+                  'size-6 min-h-6 min-w-6 shrink-0 rounded-full border-2 border-foreground/70 bg-background shadow-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                  dragPos === null && 'transition-[inset-inline-start,left] duration-200 ease-out'
+                )}
+              />
+            </Slider.Track>
+          </Slider.Control>
+        </Slider.Root>
+      )}
+    </div>
   );
 }
 

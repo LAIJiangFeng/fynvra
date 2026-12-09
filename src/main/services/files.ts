@@ -10,6 +10,8 @@ import {
   type EntryRefRequest,
   type EntryResult,
   type FileError,
+  type FileGitLineStat,
+  type FileGitStatus,
   type FilePreview,
   type FileRequest,
   type FileResult,
@@ -21,13 +23,17 @@ import {
   parseEntryRefRequest,
   parseFileRequest,
   parseRenameEntryRequest,
+  parseWorkspaceGitStatusRequest,
   parseWriteRequest,
   type RenameEntryRequest,
   type ResolveResult,
   type WorkspaceFileEntry,
+  type WorkspaceGitStatusRequest,
+  type WorkspaceGitStatusResult,
 } from '@shared/types/files';
 import type { Workspace } from '@shared/types/workspace';
 import WordExtractor from 'word-extractor';
+import { runGit as defaultRunGit, type GitRunner } from './gitRepository';
 
 export const MAX_TEXT_BYTES = 256 * 1024;
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -36,6 +42,176 @@ export const MAX_READONLY_TEXT_BYTES = 10 * 1024 * 1024;
 /** PDF / Word 只读预览的上限；仅在扩展名匹配时放宽有界读取。 */
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 export const MAX_DIRECTORY_ENTRIES = 2000;
+const MAX_GIT_STATUS_ENTRIES = 10_000;
+const MAX_UNTRACKED_STAT_FILES = 200;
+
+const GIT_STATUS_ARGS = [
+  '--no-optional-locks',
+  '-c',
+  'core.quotepath=false',
+  '-c',
+  'core.fsmonitor=false',
+  'status',
+  '--porcelain=v1',
+  '-z',
+  '-uall',
+];
+
+const GIT_DIFF_NUMSTAT_HEAD_ARGS = [
+  '--no-optional-locks',
+  '-c',
+  'core.quotepath=false',
+  'diff',
+  '--numstat',
+  '-z',
+  'HEAD',
+];
+
+const GIT_DIFF_NUMSTAT_CACHED_ARGS = [
+  '--no-optional-locks',
+  '-c',
+  'core.quotepath=false',
+  'diff',
+  '--numstat',
+  '-z',
+  '--cached',
+];
+
+function isValidRelativeStatusPath(path: string): boolean {
+  if (!path || path.startsWith('/') || path.includes('\0')) return false;
+  return !path.split('/').some((part) => !part || part === '.' || part === '..');
+}
+
+function classifyPorcelainXY(x: string, y: string): FileGitStatus | null {
+  if (x === '!' && y === '!') return null;
+  if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')) {
+    return 'conflicted';
+  }
+  if (y === 'D' || (x === 'D' && y === ' ')) return 'deleted';
+  if (y === 'M' || y === 'T') return 'modified';
+  if (x === 'R') return 'renamed';
+  if (x === 'C') return 'copied';
+  if (x === 'A' || y === 'A') return 'added';
+  if (x === 'M' || x === 'T') return 'modified';
+  return 'modified';
+}
+
+/** 解析 `git status --porcelain=v1 -z -unormal` 输出，分离文件路径状态与未跟踪目录前缀 */
+export function parsePorcelainGitStatus(stdout: string): {
+  files: Record<string, FileGitStatus>;
+  untrackedDirs: string[];
+} {
+  const files: Record<string, FileGitStatus> = {};
+  const untrackedDirs: string[] = [];
+  if (!stdout) return { files, untrackedDirs };
+
+  const tokens = stdout.split('\0');
+  let count = 0;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4 || token[2] !== ' ') continue;
+    const x = token[0];
+    const y = token[1];
+    const rawPath = token.slice(3);
+    // R / C 在 -z 输出中紧跟一条旧路径，消费掉以免被误解析为状态行
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      i += 1;
+    }
+    if (count >= MAX_GIT_STATUS_ENTRIES) break;
+
+    const normPath = rawPath.replace(/\\/g, '/');
+    if (x === '?' && y === '?') {
+      if (normPath.endsWith('/')) {
+        const dirPath = normPath.slice(0, -1);
+        if (isValidRelativeStatusPath(dirPath)) {
+          untrackedDirs.push(dirPath);
+          count += 1;
+        }
+      } else if (isValidRelativeStatusPath(normPath)) {
+        files[normPath] = 'untracked';
+        count += 1;
+      }
+      continue;
+    }
+
+    const status = classifyPorcelainXY(x, y);
+    if (status && isValidRelativeStatusPath(normPath)) {
+      files[normPath] = status;
+      count += 1;
+    }
+  }
+
+  return { files, untrackedDirs };
+}
+
+/** 解析 `git diff --numstat -z` 输出，跳过二进制条目并保留有效相对路径 */
+export function parseGitNumstatZ(stdout: string): Record<string, FileGitLineStat> {
+  const stats: Record<string, FileGitLineStat> = {};
+  if (!stdout) return stats;
+
+  const tokens = stdout.split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) continue;
+    const firstTab = token.indexOf('\t');
+    if (firstTab < 0) continue;
+    const secondTab = token.indexOf('\t', firstTab + 1);
+    if (secondTab < 0) continue;
+
+    const addedStr = token.slice(0, firstTab);
+    const removedStr = token.slice(firstTab + 1, secondTab);
+    const rest = token.slice(secondTab + 1);
+    let rawPath = rest;
+    if (rest === '') {
+      const newPath = tokens[i + 2];
+      i += 2;
+      rawPath = newPath ?? '';
+    }
+    if (addedStr === '-' || removedStr === '-') continue;
+    const added = Number.parseInt(addedStr, 10);
+    const removed = Number.parseInt(removedStr, 10);
+    if (!Number.isFinite(added) || !Number.isFinite(removed) || added < 0 || removed < 0) {
+      continue;
+    }
+    const normPath = rawPath.replace(/\\/g, '/');
+    if (isValidRelativeStatusPath(normPath)) {
+      stats[normPath] = { added, removed };
+    }
+  }
+  return stats;
+}
+
+async function countUntrackedTextLines(root: string, relPath: string): Promise<number | null> {
+  try {
+    const full = await checkedPath(root, relPath);
+    const handle = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > MAX_TEXT_BYTES) return null;
+      if (info.size === 0) return 0;
+      const buf = Buffer.alloc(info.size);
+      let offset = 0;
+      while (offset < buf.length) {
+        const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      const slice = offset === buf.length ? buf : buf.subarray(0, offset);
+      if (slice.length === 0) return 0;
+      if (slice.includes(0)) return null;
+      let newlines = 0;
+      for (let i = 0; i < slice.length; i += 1) {
+        if (slice[i] === 0x0a) newlines += 1;
+      }
+      return newlines + (slice[slice.length - 1] === 0x0a ? 0 : 1);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
 
 interface WorkspaceFiles {
   root: string;
@@ -255,11 +431,14 @@ export function createFilesService({
   getWorkspace,
   shell = noopShell,
   convertDoc,
+  runGit = defaultRunGit,
 }: {
   getWorkspace(id: string): Workspace | undefined;
   shell?: FilesShell;
   /** 可选：.doc 预览先转换为 .docx；不传时只提取文字。 */
   convertDoc?: ConvertDoc;
+  /** 可选：测试注入用 */
+  runGit?: GitRunner;
 }) {
   const workspaces = new Map<string, WorkspaceFiles>();
   const writes = new Map<string, Promise<unknown>>();
@@ -658,6 +837,54 @@ export function createFilesService({
         } finally {
           if (writes.get(key) === pending) writes.delete(key);
         }
+      } catch (error) {
+        return failure(error);
+      }
+    },
+
+    async gitStatus(raw: WorkspaceGitStatusRequest): Promise<WorkspaceGitStatusResult> {
+      const input = parseWorkspaceGitStatusRequest(raw);
+      if (!input) return { ok: false, error: 'invalidRequest' };
+      try {
+        const registered = getWorkspace(input.workspaceId);
+        if (!registered) throw new FileAccessError('workspaceNotFound');
+        if (registered.vcs === 'none') return { ok: true, files: {}, untrackedDirs: [] };
+        const files = await workspace(input.workspaceId);
+        const res = await runGit(GIT_STATUS_ARGS, files.root, { maxBuffer: 8 * 1024 * 1024 });
+        if (!res.ok) return { ok: true, files: {}, untrackedDirs: [] };
+        const parsed = parsePorcelainGitStatus(res.stdout);
+        const entries = Object.entries(parsed.files);
+        if (entries.length === 0) return { ok: true, ...parsed };
+
+        const stats: Record<string, FileGitLineStat> = {};
+        if (entries.some(([, status]) => status !== 'untracked')) {
+          let diffRes = await runGit(GIT_DIFF_NUMSTAT_HEAD_ARGS, files.root, {
+            maxBuffer: 8 * 1024 * 1024,
+          });
+          if (!diffRes.ok) {
+            diffRes = await runGit(GIT_DIFF_NUMSTAT_CACHED_ARGS, files.root, {
+              maxBuffer: 8 * 1024 * 1024,
+            });
+          }
+          if (diffRes.ok) {
+            Object.assign(stats, parseGitNumstatZ(diffRes.stdout));
+          }
+        }
+
+        const untrackedPaths = entries
+          .filter(([, status]) => status === 'untracked')
+          .map(([path]) => path)
+          .slice(0, MAX_UNTRACKED_STAT_FILES);
+        for (const relPath of untrackedPaths) {
+          const lines = await countUntrackedTextLines(files.root, relPath);
+          if (lines !== null) stats[relPath] = { added: lines, removed: 0 };
+        }
+
+        return {
+          ok: true,
+          ...parsed,
+          ...(Object.keys(stats).length > 0 ? { stats } : {}),
+        };
       } catch (error) {
         return failure(error);
       }

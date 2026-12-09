@@ -2,12 +2,22 @@ import type { Dispatch, Task, TaskWorkflow } from '@fynvra/core';
 import {
   ArrowLeft,
   ChevronRight,
+  CircleCheck,
+  CircleX,
+  FileCode2,
+  FileText,
   GitBranch,
   GitCompareArrows,
   GitPullRequest,
+  History,
+  Link2,
   Loader2,
+  type LucideIcon,
+  MessagesSquare,
+  Terminal,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { FileTypeIcon } from '@/components/files/FileTypeIcon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -18,7 +28,6 @@ import { dispatchesOf, latestDispatchOf, messagesOf } from '@/stores/orchestrati
 import { CompactMarkdown } from './CompactMarkdown';
 import {
   RoleBadge,
-  SectionTitle,
   StatusBadge,
   StatusDot,
   WorkflowProgress,
@@ -99,6 +108,22 @@ export function TaskDrawer({
     revealOutput();
   }, [focusSeq]);
 
+  const attemptAside = latest ? (
+    latest.settledAt === undefined ? (
+      <Badge className="border-transparent bg-sky-500/15 px-1.5 py-0 text-[10px] text-sky-700 dark:text-sky-300">
+        {t('orchestration.running')}
+      </Badge>
+    ) : latest.outcome === 'failed' ? (
+      <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+        {t('orchestration.outcome.failed')}
+      </Badge>
+    ) : (
+      <Badge className="border-transparent bg-emerald-500/15 px-1.5 py-0 text-[10px] text-emerald-700 dark:text-emerald-300">
+        {t('orchestration.outcome.succeeded')}
+      </Badge>
+    )
+  ) : undefined;
+
   return (
     <div
       ref={containerRef}
@@ -115,23 +140,43 @@ export function TaskDrawer({
         }
       }}
     >
-      <header className="flex shrink-0 items-start gap-1.5 border-b px-2 py-2">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={t('orchestration.backToTasks')}
-          title={t('orchestration.backToTasksHint')}
-          onClick={onClose}
-        >
-          <ArrowLeft />
-        </Button>
-        <div className="min-w-0 flex-1">
-          <h2 className="font-medium text-sm leading-snug">{task.title}</h2>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      <header className="shrink-0 border-b border-border/80 bg-background/40 px-3.5 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t('orchestration.backToTasks')}
+              title={t('orchestration.backToTasksHint')}
+              onClick={onClose}
+            >
+              <ArrowLeft />
+            </Button>
             <StatusBadge status={task.status} />
             <RoleBadge roleId={task.roleId} />
+          </div>
+          {reviewable && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              onClick={() => onReview(latest.id)}
+            >
+              <GitCompareArrows />
+              {t('orchestration.viewChanges')}
+            </Button>
+          )}
+        </div>
+
+        <h2 className="mt-2 font-semibold text-foreground text-sm leading-snug">{task.title}</h2>
+
+        {((latest && !inPlace) || task.pullRequest) && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
             {latest && !inPlace && (
-              <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <span
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 font-mono"
+                title={latest.branch}
+              >
                 <GitBranch className="size-3 shrink-0" />
                 <span className="truncate">{latest.branch}</span>
               </span>
@@ -142,36 +187,36 @@ export function TaskDrawer({
                 target="_blank"
                 rel="noreferrer"
                 title={t('orchestration.openPullRequest', { url: task.pullRequest.url })}
-                className="flex items-center gap-1 text-[11px] text-sky-700 hover:underline dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 px-1.5 py-0.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
               >
                 <GitPullRequest className="size-3 shrink-0" />
                 {pullRequestLabel(task.pullRequest.url, t('orchestration.pullRequest'))}
               </a>
             )}
           </div>
-          {task.workflow && <WorkflowProgress workflow={task.workflow} className="mt-1.5" />}
-        </div>
-        {reviewable && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 shrink-0 px-2 text-xs"
-            onClick={() => onReview(latest.id)}
-          >
-            <GitCompareArrows />
-            {t('orchestration.viewChanges')}
-          </Button>
         )}
+
+        {task.workflow && <WorkflowProgress workflow={task.workflow} className="mt-2" />}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
         {latest && latest.settledAt !== undefined && latest.summary?.trim() && (
           <ResultCard dispatch={latest} attempt={dispatches.length} />
         )}
+
+        {latest?.filesModified && latest.filesModified.length > 0 && (
+          <ChangedFilesCard
+            files={latest.filesModified}
+            onReview={reviewable ? () => onReview(latest.id) : undefined}
+          />
+        )}
+
         <BriefSection spec={task.spec} />
+
         {task.dependsOn.length > 0 && (
           <DependencySection view={view} task={task} onOpenTask={onOpenTask} />
         )}
+
         {task.workflow && (
           <WorkflowRunGraph
             workflow={task.workflow}
@@ -183,11 +228,16 @@ export function TaskDrawer({
             }}
           />
         )}
+
         {task.workflow && <WorkflowHistory workflow={task.workflow} />}
-        <section aria-label={t('orchestration.attempts')}>
-          <SectionTitle>
-            {t('orchestration.attemptsCount', { count: dispatches.length })}
-          </SectionTitle>
+
+        <FoldCard
+          icon={History}
+          label={t('orchestration.attempts')}
+          badge={dispatches.length}
+          aside={attemptAside}
+          defaultOpen={!settledTask || dispatches.length > 1}
+        >
           {dispatches.length === 0 ? (
             <p className="text-muted-foreground text-xs">
               {t(
@@ -195,23 +245,27 @@ export function TaskDrawer({
               )}
             </p>
           ) : (
-            <DispatchTimeline dispatches={dispatches} latestId={latest?.id} />
+            <div className="max-h-72 overflow-y-auto overscroll-contain pr-1">
+              <DispatchTimeline dispatches={dispatches} latestId={latest?.id} />
+            </div>
           )}
-        </section>
-        {settledTask ? (
-          <Fold label={t('orchestration.messagesCount', { count: messageCount })}>
+        </FoldCard>
+
+        <FoldCard
+          icon={MessagesSquare}
+          label={t('orchestration.messages')}
+          badge={messageCount}
+          defaultOpen={!settledTask}
+        >
+          <div className="max-h-72 overflow-y-auto overscroll-contain pr-1">
             <MessageStream view={view} dispatches={dispatches} />
-          </Fold>
-        ) : (
-          <section aria-label={t('orchestration.messages')}>
-            <SectionTitle>{t('orchestration.messages')}</SectionTitle>
-            <MessageStream view={view} dispatches={dispatches} />
-          </section>
-        )}
+          </div>
+        </FoldCard>
+
         {outputId && (
-          <div ref={outputRef} className="flex flex-col gap-1">
+          <div ref={outputRef} className="flex flex-col gap-1.5">
             {pickedName !== null && (
-              <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <p className="flex min-w-0 items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
                 <span className="truncate">
                   {t('orchestration.workflow.viewingNode', { name: pickedName })}
                 </span>
@@ -228,15 +282,18 @@ export function TaskDrawer({
               </p>
             )}
             {outputSettled ? (
-              <Fold
+              <FoldCard
+                icon={Terminal}
                 label={t('orchestration.output')}
                 open={outputOpen}
                 onOpenChange={setOutputOpen}
               >
                 <WorkerOutput key={outputId} dispatchId={outputId} hideTitle />
-              </Fold>
+              </FoldCard>
             ) : (
-              <WorkerOutput key={outputId} dispatchId={outputId} />
+              <div className="rounded-xl border border-foreground/12 bg-card/60 p-3">
+                <WorkerOutput key={outputId} dispatchId={outputId} />
+              </div>
             )}
           </div>
         )}
@@ -245,89 +302,215 @@ export function TaskDrawer({
   );
 }
 
-/** 小节级折叠区（默认收起，收起时内容不挂载）。 */
-function Fold({
+/** 抽屉里的折叠卡片：标题栏带图标、计数徽标与展开箭头，收起时不挂载内容。 */
+function FoldCard({
+  icon: Icon,
+  iconClassName,
   label,
+  ariaLabel,
+  badge,
+  aside,
+  className,
+  defaultOpen = false,
   open,
   onOpenChange,
   children,
 }: {
+  icon: LucideIcon;
+  iconClassName?: string;
   label: ReactNode;
+  ariaLabel?: string;
+  badge?: ReactNode;
+  aside?: ReactNode;
+  className?: string;
+  defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange}>
-      <CollapsibleTrigger className="group flex w-full items-center gap-1 rounded text-left font-medium text-muted-foreground text-xs outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-        <ChevronRight className="size-3.5 transition-transform group-data-[panel-open]:rotate-90" />
-        {label}
-      </CollapsibleTrigger>
-      <CollapsibleContent className="mt-1.5">{children}</CollapsibleContent>
-    </Collapsible>
+    <section
+      aria-label={ariaLabel}
+      className={cn(
+        'shrink-0 overflow-hidden rounded-xl border border-foreground/12 bg-card/60',
+        className
+      )}
+    >
+      <Collapsible defaultOpen={defaultOpen} open={open} onOpenChange={onOpenChange}>
+        <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2.5 text-left outline-none transition-colors hover:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">
+          <Icon
+            aria-hidden="true"
+            className={cn('size-3.5 shrink-0 text-muted-foreground', iconClassName)}
+          />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground/90 text-xs">
+            {label}
+          </span>
+          {badge !== undefined && (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+              {badge}
+            </span>
+          )}
+          {aside}
+          <ChevronRight
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-90"
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="border-t border-border/60 px-3 py-2.5">
+          {children}
+        </CollapsibleContent>
+      </Collapsible>
+    </section>
   );
 }
 
 function BriefSection({ spec }: { spec: string }) {
   const t = useT();
   return (
-    <Fold label={t('orchestration.brief')}>
+    <FoldCard icon={FileText} label={t('orchestration.brief')}>
       {spec.trim() === '' ? (
         <p className="text-muted-foreground text-xs">{t('orchestration.emptyBrief')}</p>
       ) : (
-        <div className="rounded-md border bg-card px-2.5 py-2">
+        <div className="max-h-64 overflow-y-auto overscroll-contain pr-1">
           <CompactMarkdown text={spec} className="text-xs leading-relaxed" />
         </div>
       )}
-    </Fold>
+    </FoldCard>
   );
 }
 
-/** 顶部结果卡：最新一次已结算尝试的汇报首段、元信息、完整汇报与改动文件。 */
+/** 顶部结果卡：支持整体折叠收起；长汇报在卡内平滑滚动查看，不挤占下方卡片空间。 */
 function ResultCard({ dispatch, attempt }: { dispatch: Dispatch; attempt: number }) {
   const t = useT();
   const failed = dispatch.outcome === 'failed';
-  const { lead, rest } = splitSummary(dispatch.summary ?? '');
-  const files = dispatch.filesModified ?? [];
-  const meta = [t('orchestration.attemptNth', { count: attempt })];
-  if (dispatch.settledAt !== undefined) {
-    meta.push(
-      t('orchestration.took', {
-        duration: formatDuration(dispatch.settledAt - dispatch.startedAt, t),
-      })
-    );
-  }
-  if (files.length > 0) meta.push(t('orchestration.filesCount', { count: files.length }));
+  const title = t(failed ? 'orchestration.whyFailed' : 'orchestration.whatWasDone');
+  const trimmed = (dispatch.summary ?? '').trim();
+
+  const durationText =
+    dispatch.settledAt !== undefined
+      ? t('orchestration.took', {
+          duration: formatDuration(dispatch.settledAt - dispatch.startedAt, t),
+        })
+      : '';
+  const metaText = [
+    attempt > 1 ? t('orchestration.attemptNth', { count: attempt }) : '',
+    durationText,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <FoldCard
+      defaultOpen
+      icon={failed ? CircleX : CircleCheck}
+      iconClassName={failed ? 'text-destructive' : 'text-emerald-500'}
+      label={title}
+      ariaLabel={title}
+      aside={
+        metaText ? (
+          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+            {metaText}
+          </span>
+        ) : undefined
+      }
+      className="bg-card shadow-xs"
+    >
+      <div className="max-h-60 overflow-y-auto overscroll-contain pr-1">
+        <CompactMarkdown text={trimmed} className="text-xs leading-relaxed text-foreground/90" />
+      </div>
+    </FoldCard>
+  );
+}
+
+function splitFilePath(path: string): { name: string; dir: string } {
+  const normalized = path.replaceAll('\\', '/');
+  const slash = normalized.lastIndexOf('/');
+  if (slash < 0) return { name: path, dir: '' };
+  return { name: normalized.slice(slash + 1), dir: normalized.slice(0, slash) };
+}
+
+/** 独立改动文件卡：可整卡折叠，文件多时在卡内滚动查看，一眼看出改了哪些文件。 */
+function ChangedFilesCard({
+  files,
+  onReview,
+}: {
+  files: readonly string[];
+  onReview?: () => void;
+}) {
+  const t = useT();
+  const uniqueFiles = Array.from(new Set(files));
+
   return (
     <section
-      aria-label={t(failed ? 'orchestration.whyFailed' : 'orchestration.whatWasDone')}
-      className={cn(
-        'rounded-md border border-l-2 bg-card px-3 py-2',
-        failed ? 'border-l-destructive' : 'border-l-emerald-500'
-      )}
+      aria-label={t('orchestration.filesChanged', { count: uniqueFiles.length })}
+      className="shrink-0 overflow-hidden rounded-xl border border-foreground/12 bg-card shadow-xs"
     >
-      <h3
-        className={cn(
-          'font-medium text-xs',
-          failed ? 'text-destructive' : 'text-emerald-700 dark:text-emerald-300'
-        )}
-      >
-        {t(failed ? 'orchestration.whyFailed' : 'orchestration.whatWasDone')}
-      </h3>
-      <CompactMarkdown text={lead} className="mt-1 text-[13px] leading-relaxed" />
-      <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">{meta.join(' · ')}</p>
-      {rest && (
-        <Collapsible className="mt-1">
-          <CollapsibleTrigger className="group flex items-center gap-1 rounded text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-            <ChevronRight className="size-3 transition-transform group-data-[panel-open]:rotate-90" />
-            {t('orchestration.fullReport')}
+      <Collapsible defaultOpen>
+        <div className="flex items-center gap-2 bg-muted/30 px-3 py-2">
+          <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/50">
+            <FileCode2 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <h3 className="truncate font-medium text-foreground text-xs">
+              {t('orchestration.filesChanged', { count: uniqueFiles.length })}
+            </h3>
+            <ChevronRight
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-90"
+            />
           </CollapsibleTrigger>
-          <CollapsibleContent>
-            <CompactMarkdown text={rest} className="mt-1 pl-4 text-xs" />
-          </CollapsibleContent>
-        </Collapsible>
-      )}
-      {files.length > 0 && <FilesModified files={files} />}
+          {onReview && (
+            <button
+              type="button"
+              onClick={onReview}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded text-[11px] text-sky-600 outline-none hover:underline focus-visible:ring-[2px] focus-visible:ring-ring/50 dark:text-sky-400"
+            >
+              {t('orchestration.viewChanges')}
+              <ChevronRight aria-hidden="true" className="size-3" />
+            </button>
+          )}
+        </div>
+
+        <CollapsibleContent className="border-t border-border/60">
+          <ul className="max-h-52 divide-y divide-border/40 overflow-y-auto overscroll-contain">
+            {uniqueFiles.map((file) => {
+              const { name, dir } = splitFilePath(file);
+              const content = (
+                <>
+                  <FileTypeIcon name={name} className="size-3.5 shrink-0" />
+                  <span className="max-w-[58%] shrink-0 truncate font-medium text-foreground/90">
+                    {name}
+                  </span>
+                  {dir && (
+                    <span className="min-w-0 flex-1 truncate text-right font-mono text-[10px] text-muted-foreground/75">
+                      {dir}
+                    </span>
+                  )}
+                </>
+              );
+              return (
+                <li key={file}>
+                  {onReview ? (
+                    <button
+                      type="button"
+                      title={file}
+                      onClick={onReview}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none transition-colors hover:bg-accent/50 focus-visible:bg-accent"
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div
+                      title={file}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs"
+                    >
+                      {content}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }
@@ -339,8 +522,11 @@ function WorkflowHistory({ workflow }: { workflow: TaskWorkflow }) {
   const history = Array.isArray(workflow.history) ? workflow.history : [];
   const steps = Array.isArray(workflow.steps) ? workflow.steps : [];
   return (
-    <section aria-label={t('orchestration.workflow.history')}>
-      <SectionTitle>{t('orchestration.workflow.history')}</SectionTitle>
+    <FoldCard
+      icon={History}
+      label={t('orchestration.workflow.history')}
+      badge={history.length > 0 ? history.length : undefined}
+    >
       {history.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t('orchestration.workflow.historyEmpty')}</p>
       ) : (
@@ -374,7 +560,7 @@ function WorkflowHistory({ workflow }: { workflow: TaskWorkflow }) {
           ))}
         </ol>
       )}
-    </section>
+    </FoldCard>
   );
 }
 
@@ -388,9 +574,16 @@ function DependencySection({
   onOpenTask: (taskId: string) => void;
 }) {
   const t = useT();
+  const hasUnfinished = task.dependsOn.some(
+    (id) => view.tasks.find((candidate) => candidate.id === id)?.status !== 'completed'
+  );
   return (
-    <section aria-label={t('orchestration.dependencies')}>
-      <SectionTitle>{t('orchestration.dependencies')}</SectionTitle>
+    <FoldCard
+      icon={Link2}
+      label={t('orchestration.dependencies')}
+      badge={task.dependsOn.length}
+      defaultOpen={hasUnfinished}
+    >
       <ul className="flex flex-col gap-1">
         {task.dependsOn.map((id) => {
           const dependency = view.tasks.find((candidate) => candidate.id === id);
@@ -419,7 +612,7 @@ function DependencySection({
           );
         })}
       </ul>
-    </section>
+    </FoldCard>
   );
 }
 
@@ -434,7 +627,7 @@ function DispatchTimeline({
   const now = useNow(1_000, running);
   const t = useT();
   return (
-    <ol className="relative flex flex-col gap-3 border-l pl-3">
+    <ol className="relative ml-1.5 flex flex-col gap-3 border-l border-border/80 pl-3.5">
       {dispatches.map((dispatch, index) => {
         const { settledAt } = dispatch;
         const superseded = dispatch.id !== latestId;
@@ -443,7 +636,7 @@ function DispatchTimeline({
             <span
               aria-hidden
               className={cn(
-                'absolute top-1 -left-[17px] size-2 rounded-full ring-2 ring-sidebar',
+                'absolute top-1.5 -left-[18.5px] size-2 rounded-full ring-2 ring-card',
                 settledAt === undefined
                   ? 'bg-sky-500'
                   : dispatch.outcome === 'failed'

@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto';
 import { isThinkingLevel, type ThinkingLevel } from '@fynvra/core';
+import {
+  AGY_API_ID,
+  AGY_CONTEXT_WINDOW,
+  AGY_MAX_OUTPUT,
+  AGY_PROVIDER_ID,
+  AGY_PROVIDER_NAME,
+  AGY_RUNTIME_PROVIDER_ID,
+} from '@shared/agy/constants';
+import type { AgyModelEntry } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import { resolveBaseUrl } from '@shared/modelCatalog';
 import { supportsFastMode } from '@shared/modelFast';
@@ -12,6 +21,16 @@ import type { ProviderStore, StoredProvider } from './providerStore';
 type RoleModelRef = ModelRef & { thinking?: ThinkingLevel };
 
 type ResolveResult = Awaited<ReturnType<ModelResolver['resolve']>>;
+
+export interface AgyModelSource {
+  enabled(): boolean;
+  offeredModels(): readonly AgyModelEntry[];
+}
+
+export interface ModelResolverOptions {
+  providers?: Pick<ProviderStore, 'list'>;
+  agy?: AgyModelSource;
+}
 
 /**
  * 运行时 provider 键：同一 baseUrl + apiKey 的多个服务对应同一个 pi provider，worker 只需注册一次；
@@ -28,9 +47,24 @@ export function runtimeProviderId(baseUrl: string, apiKey: string): string {
  * 设置页的修改对之后新建的会话立即生效。不指定模型时取第一个启用、有 key、有模型的服务的第一个模型。
  * 结果里的 `ref` 是解析到的服务 id 与模型 id，`model.providerId` 是运行时 provider 键。
  */
-export function createModelResolver(source?: Pick<ProviderStore, 'list'>): ModelResolver {
+function isProviderSource(
+  value: Pick<ProviderStore, 'list'> | ModelResolverOptions | undefined
+): value is Pick<ProviderStore, 'list'> {
+  return value !== undefined && 'list' in value && typeof value.list === 'function';
+}
+
+export function createModelResolver(
+  sourceOrOptions?: Pick<ProviderStore, 'list'> | ModelResolverOptions
+): ModelResolver {
+  const isStore = isProviderSource(sourceOrOptions);
+  const source = isStore ? sourceOrOptions : sourceOrOptions?.providers;
+  const agy = isStore ? undefined : sourceOrOptions?.agy;
+
   return {
     async resolve(ref: RoleModelRef | undefined) {
+      if (ref?.providerId === AGY_PROVIDER_ID) {
+        return resolveAgyRef(agy, ref);
+      }
       let providers: StoredProvider[];
       try {
         providers = await (source ?? getProviderStore()).list();
@@ -40,8 +74,44 @@ export function createModelResolver(source?: Pick<ProviderStore, 'list'>): Model
           error: translate('providers.readFailed', { error: errorMessage(error) }),
         };
       }
-      return ref ? resolveRef(providers, ref) : resolveDefault(providers);
+      return ref ? resolveRef(providers, ref) : resolveDefault(providers, agy);
     },
+  };
+}
+
+function resolveAgyRef(agy: AgyModelSource | undefined, ref: RoleModelRef): ResolveResult {
+  if (!agy?.enabled()) {
+    return {
+      ok: false,
+      error: translate('providers.providerDisabled', { name: AGY_PROVIDER_NAME }),
+    };
+  }
+  const offered = agy.offeredModels();
+  if (offered.length === 0) {
+    return { ok: false, error: translate('agy.modelsEmpty') };
+  }
+  const entry = offered.find((item) => item.id === ref.modelId);
+  if (!entry) {
+    return {
+      ok: false,
+      error: translate('providers.modelMissing', { name: AGY_PROVIDER_NAME, model: ref.modelId }),
+    };
+  }
+  return toAgySpec(entry.id, ref.thinking);
+}
+
+function toAgySpec(modelId: string, thinking?: unknown): ResolveResult {
+  return {
+    ok: true,
+    model: {
+      providerId: AGY_RUNTIME_PROVIDER_ID,
+      api: AGY_API_ID,
+      modelId,
+      contextWindow: AGY_CONTEXT_WINDOW,
+      maxOutput: AGY_MAX_OUTPUT,
+      ...(isThinkingLevel(thinking) ? { thinking } : {}),
+    },
+    ref: { providerId: AGY_PROVIDER_ID, modelId },
   };
 }
 
@@ -61,10 +131,14 @@ function resolveRef(providers: StoredProvider[], ref: RoleModelRef): ResolveResu
   return toSpec(provider, ref.modelId, ref.thinking, ref.fastMode);
 }
 
-function resolveDefault(providers: StoredProvider[]): ResolveResult {
+function resolveDefault(providers: StoredProvider[], agy?: AgyModelSource): ResolveResult {
   for (const provider of providers) {
     const [model] = provider.models;
     if (provider.enabled && provider.apiKey && model) return toSpec(provider, model.id);
+  }
+  if (agy?.enabled()) {
+    const first = agy.offeredModels()[0];
+    if (first) return toAgySpec(first.id);
   }
   return {
     ok: false,

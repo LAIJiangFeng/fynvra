@@ -1,5 +1,6 @@
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { contextBridge, ipcRenderer } from 'electron';
+import { createAgyApi } from './domains/agy';
 import { createAppDialogApi } from './domains/appDialog';
 import { createAppPluginsApi } from './domains/appPlugins';
 import { createFilesApi } from './domains/files';
@@ -59,6 +60,7 @@ const api: FynvraApi = {
     subscribe,
   }),
   providers: createProvidersApi(ipcRenderer, subscribe),
+  agy: createAgyApi(ipcRenderer, subscribe),
   roles: createRolesApi(ipcRenderer, subscribe),
   workflows: createWorkflowsApi(ipcRenderer),
   skills: createSkillsApi(ipcRenderer, subscribe),

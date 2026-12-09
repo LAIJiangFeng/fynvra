@@ -58,6 +58,7 @@ const COMPACT: TimelineRowOptions = { ...PLAIN, compactReadonlyTools: true };
 function shape(rows: TimelineRow[]): string[] {
   return rows.map((row) => {
     if (row.kind === 'turn') return `turn:${row.message.id}${row.open ? '(open)' : ''}`;
+    if (row.kind === 'turn-changes') return `changes:${row.key}`;
     if (row.kind === 'user') return `user:${row.message.id}`;
     const tools = row.tools.map((item) =>
       item.kind === 'call' ? item.call.id : `reads(${item.calls.map((c) => c.id).join(',')})`
@@ -345,5 +346,64 @@ describe('thinkingExpanded', () => {
     expect(thinkingExpanded(null, true, false)).toBe(false);
     expect(thinkingExpanded(false, true, true)).toBe(false);
     expect(thinkingExpanded(true, false, false)).toBe(true);
+  });
+});
+
+describe('buildTimelineRows · turn-changes 轮末文件改动汇总', () => {
+  it('直接修改文件的已结算轮次在末尾生成 turn-changes 行；运行中时暂不显示', () => {
+    const editCall = call('e1', 'edit', {
+      args: { path: 'src/a.ts', oldText: 'const x = 1;', newText: 'const x = 2;' },
+    });
+    const messages = [user('u1'), assistant('a1', { text: '已修改', calls: [editCall] })];
+
+    expect(shape(buildTimelineRows(messages, { ...COMPACT, lastTurnActive: true }))).toEqual([
+      'user:u1',
+      'assistant:a1[e1]',
+    ]);
+    expect(shape(buildTimelineRows(messages, { ...COMPACT, lastTurnActive: false }))).toEqual([
+      'user:u1',
+      'assistant:a1[e1]',
+      'changes:changes-u1',
+    ]);
+  });
+
+  it('编排者 merge_worktree 轮次生成 turn-changes；历史折叠时随轮次展开而显示，并保留 reuseRows 引用', () => {
+    const mergeCall = call('m1', 'merge_worktree', {
+      args: { dispatch_id: 'd1' },
+      output: '## Merged',
+    });
+    const msgs = [
+      user('u1', '第一轮'),
+      assistant('a1', { text: '已合并', calls: [mergeCall] }),
+      user('u2', '第二轮'),
+      assistant('a2', { text: '继续', calls: [call('r1', 'read')] }),
+    ];
+
+    const folded = buildTimelineRows(msgs, { ...COMPACT, foldHistoryTurns: true });
+    expect(shape(folded)).toEqual(['turn:u1', 'user:u2', 'assistant:a2[reads(r1)]']);
+
+    const expanded = buildTimelineRows(msgs, {
+      ...COMPACT,
+      foldHistoryTurns: true,
+      openTurns: new Set(['u1']),
+    });
+    expect(shape(expanded)).toEqual([
+      'turn:u1(open)',
+      'user:u1',
+      'assistant:a1[m1]',
+      'changes:changes-u1',
+      'user:u2',
+      'assistant:a2[reads(r1)]',
+    ]);
+
+    const reused = reuseRows(
+      expanded,
+      buildTimelineRows(msgs, {
+        ...COMPACT,
+        foldHistoryTurns: true,
+        openTurns: new Set(['u1']),
+      })
+    );
+    expect(reused[3]).toBe(expanded[3]);
   });
 });
