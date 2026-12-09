@@ -10,6 +10,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createRoleSession, subscribeNormalized } from '@fynvra/agent-runtime';
 import type { ContextRuntimeSnapshot, FynvraSessionEvent } from '@fynvra/core';
+import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectHistory } from '../main/services/sessions/history';
 import { createCompactionChainExtension } from './compaction/methods';
@@ -850,5 +851,71 @@ describe('manual compaction', () => {
   it('rejects while busy', async () => {
     const env = await setup(true, 0, 'native', { beforeOpen: legacyLock({}) });
     await expect(env.recovery.compact()).rejects.toThrow('busy');
+  });
+});
+
+describe('agy-acp legacy context occupancy healing', () => {
+  it('re-estimates single-point context when reopening a legacy agy-acp multi-tool turn', async () => {
+    const env = await setup(false, 0, 'off', {
+      beforeOpen: (manager) => {
+        manager.appendMessage({
+          role: 'user',
+          content: 'Inspect the plugin market architecture',
+          timestamp: 100,
+        });
+        for (let i = 1; i <= 15; i += 1) {
+          const callId = `legacy-call-${i}`;
+          const toolAssistant = fauxAssistantMessage(
+            fauxToolCall('read', { path: `src/file-${i}.ts` }, { id: callId }),
+            { stopReason: 'toolUse' }
+          );
+          toolAssistant.api = AGY_API_ID;
+          toolAssistant.provider = AGY_RUNTIME_PROVIDER_ID;
+          toolAssistant.model = 'gemini-4-carbon';
+          toolAssistant.usage = {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          };
+          manager.appendMessage(toolAssistant);
+          manager.appendMessage({
+            role: 'toolResult',
+            toolCallId: callId,
+            toolName: 'read',
+            content: [{ type: 'text', text: 'file contents '.repeat(50) }],
+            isError: false,
+            timestamp: 100 + i,
+          });
+        }
+        const finalAssistant = fauxAssistantMessage('Here is how the plugin market works.', {
+          stopReason: 'stop',
+        });
+        finalAssistant.api = AGY_API_ID;
+        finalAssistant.provider = AGY_RUNTIME_PROVIDER_ID;
+        finalAssistant.model = 'gemini-4-carbon';
+        finalAssistant.usage = {
+          input: 104_000,
+          output: 8_300,
+          cacheRead: 920_000,
+          cacheWrite: 0,
+          totalTokens: 1_032_300,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        };
+        manager.appendMessage(finalAssistant);
+      },
+    });
+
+    const healedTokens = env.latest().context.tokens;
+    expect(healedTokens).not.toBeNull();
+    expect(healedTokens ?? 0).toBeGreaterThan(0);
+    expect(healedTokens ?? 0).toBeLessThan(200_000);
+  });
+
+  it('keeps non-agy-acp provider context tokens untouched', async () => {
+    const env = await setup(true);
+    expect(env.latest().context.tokens).toBe(9020);
   });
 });

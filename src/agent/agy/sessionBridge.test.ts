@@ -23,12 +23,17 @@ afterEach(async () => {
   }
 });
 
-function writeFakeAgyBinary(dir: string, outsideSecretPath: string): string {
-  const scriptPath = join(dir, 'fake-agy.mjs');
+function writeFakeAgyBinary(
+  dir: string,
+  outsideSecretPath: string,
+  scenario: 'default' | 'usage-update' | 'multi-step-fallback' = 'default'
+): string {
+  const scriptPath = join(dir, `fake-agy-${scenario}.mjs`);
   const script = `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 
 const outsideSecret = ${JSON.stringify(outsideSecretPath)};
+const scenario = ${JSON.stringify(scenario)};
 let nextReqId = 100;
 let mcpServer = null;
 const pendingReplies = new Map();
@@ -231,6 +236,95 @@ rl.on('line', async (line) => {
         },
       },
     });
+    if (scenario === 'usage-update') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 42500,
+            size: 1048576,
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 104000,
+            outputTokens: 8300,
+            cachedInputTokens: 920000,
+            totalTokens: 1032300,
+          },
+        },
+      });
+      return;
+    }
+
+    if (scenario === 'multi-step-fallback') {
+      for (let i = 1; i <= 5; i += 1) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'step-tool-' + i,
+              kind: 'read',
+              name: 'read_file',
+              status: 'completed',
+              rawInput: { Path: 'a.ts' },
+              rawOutput: 'content-' + i,
+            },
+          },
+        });
+      }
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Done inspecting.' },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 104000,
+            outputTokens: 8300,
+            cachedInputTokens: 920000,
+            totalTokens: 1032300,
+          },
+        },
+      });
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'usage_update',
+              used: 51200,
+              size: 1048576,
+            },
+          },
+        });
+      }, 30);
+      return;
+    }
+
     send({
       jsonrpc: '2.0',
       id,
@@ -241,7 +335,7 @@ rl.on('line', async (line) => {
 `;
   writeFileSync(scriptPath, script, 'utf8');
   if (process.platform === 'win32') {
-    const cmdPath = join(dir, 'fake-agy.cmd');
+    const cmdPath = join(dir, `fake-agy-${scenario}.cmd`);
     writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
     return cmdPath;
   }
@@ -387,5 +481,197 @@ describe('agy sessionBridge end-to-end', () => {
       'toolResult',
       'assistant',
     ]);
+  });
+
+  it('uses usage_update used/size for context_runtime while preserving cumulative usage billing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-usage-update-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+
+    const secretFile = join(root, 'outside-secret.txt');
+    writeFileSync(secretFile, 'top-secret', 'utf8');
+    writeFileSync(join(cwd, 'sample.txt'), 'hello workspace', 'utf8');
+
+    const fakeBin = writeFakeAgyBinary(root, secretFile, 'usage-update');
+    setAgyWorkerConfig({
+      binaryPath: fakeBin,
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'high'],
+          defaultThinking: 'low',
+        },
+      ],
+    });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+    const role: Role = {
+      id: 'developer',
+      name: 'Developer',
+      systemPrompt: 'Follow rules.',
+      tools: 'all',
+      approvalMode: 'full',
+      skillIds: [],
+      mcpServerIds: [],
+      builtin: false,
+    };
+
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: 'fynvra-sess-usage-update', generation: 1 },
+      spec: {
+        role,
+        cwd,
+        sessionFile: join(root, 'session.jsonl'),
+        model: {
+          providerId: AGY_RUNTIME_PROVIDER_ID,
+          api: AGY_API_ID,
+          modelId: 'gemini-4-neon',
+          thinking: 'high',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+      configHost: null,
+      approval: { request: async () => 'deny' },
+    });
+
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    session.subscribe((event) => {
+      events.push(event as { type: string; [k: string]: unknown });
+    });
+
+    await session.prompt('Inspect files');
+    await session.dispose();
+
+    const usageEvent = events.find((e) => e.type === 'usage');
+    expect(usageEvent).toMatchObject({
+      type: 'usage',
+      input: 104_000,
+      output: 8_300,
+      cacheRead: 920_000,
+    });
+
+    const lastContextEvent = events.findLast((e) => e.type === 'context_runtime') as
+      | { snapshot?: { context?: { tokens?: number | null; contextWindow?: number } } }
+      | undefined;
+    expect(lastContextEvent?.snapshot?.context?.tokens).toBe(42_500);
+    expect(lastContextEvent?.snapshot?.context?.contextWindow).toBe(1_048_576);
+  });
+
+  it('estimates single-step context on multi-tool turns without usage_update and accepts late updates', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-usage-fallback-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+
+    const secretFile = join(root, 'outside-secret.txt');
+    writeFileSync(secretFile, 'top-secret', 'utf8');
+    writeFileSync(join(cwd, 'sample.txt'), 'hello workspace', 'utf8');
+
+    const fakeBin = writeFakeAgyBinary(root, secretFile, 'multi-step-fallback');
+    setAgyWorkerConfig({
+      binaryPath: fakeBin,
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'high'],
+          defaultThinking: 'low',
+        },
+      ],
+    });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+    const role: Role = {
+      id: 'developer',
+      name: 'Developer',
+      systemPrompt: 'Follow rules.',
+      tools: 'all',
+      approvalMode: 'full',
+      skillIds: [],
+      mcpServerIds: [],
+      builtin: false,
+    };
+
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: 'fynvra-sess-usage-fallback', generation: 1 },
+      spec: {
+        role,
+        cwd,
+        sessionFile: join(root, 'session.jsonl'),
+        model: {
+          providerId: AGY_RUNTIME_PROVIDER_ID,
+          api: AGY_API_ID,
+          modelId: 'gemini-4-neon',
+          thinking: 'high',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+      configHost: null,
+      approval: { request: async () => 'deny' },
+    });
+
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    session.subscribe((event) => {
+      events.push(event as { type: string; [k: string]: unknown });
+    });
+
+    await session.prompt('Analyze repo');
+    // Allow initial microtask publish after message_end before late usage_update arrives
+    await new Promise((r) => setTimeout(r, 5));
+
+    const preLateEvent = events.findLast((e) => e.type === 'context_runtime') as
+      | { snapshot?: { context?: { tokens?: number | null } } }
+      | undefined;
+    const preLateTokens = preLateEvent?.snapshot?.context?.tokens ?? 0;
+    expect(preLateTokens).toBeGreaterThan(0);
+    expect(preLateTokens).toBeLessThan(400_000);
+
+    await vi.waitFor(() => {
+      const latest = events.findLast((e) => e.type === 'context_runtime') as
+        | { snapshot?: { context?: { tokens?: number | null; contextWindow?: number } } }
+        | undefined;
+      expect(latest?.snapshot?.context?.tokens).toBe(51_200);
+      expect(latest?.snapshot?.context?.contextWindow).toBe(1_048_576);
+    });
+
+    const usageEvent = events.find((e) => e.type === 'usage');
+    expect(usageEvent).toMatchObject({
+      type: 'usage',
+      input: 104_000,
+      output: 8_300,
+      cacheRead: 920_000,
+    });
+
+    await session.dispose();
   });
 });

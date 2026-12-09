@@ -133,9 +133,23 @@ function numField(record: Record<string, unknown> | null, ...keys: string[]): nu
   return 0;
 }
 
+function optionalNumField(
+  record: Record<string, unknown> | null,
+  min: number,
+  ...keys: string[]
+): number | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= min) return value;
+  }
+  return undefined;
+}
+
 export function agyTurnUsage(response: unknown, context?: AgyContextUsage): AgyTurnUsage {
   const root = asRecord(response);
   const usage = asRecord(root?.usage);
+  const respCtx = asRecord(root?.context) ?? asRecord(asRecord(root?._meta)?.context);
   const input = numField(usage, 'inputTokens', 'input', 'input_tokens');
   const output = numField(usage, 'outputTokens', 'output', 'output_tokens');
   const cacheRead = numField(
@@ -153,12 +167,49 @@ export function agyTurnUsage(response: unknown, context?: AgyContextUsage): AgyT
   );
   const rawTotal = numField(usage, 'totalTokens', 'total_tokens');
   const totalTokens = rawTotal > 0 ? rawTotal : input + output + cacheRead + cacheWrite;
+  const contextTokens =
+    context?.used ??
+    optionalNumField(usage, 0, 'contextTokens') ??
+    optionalNumField(respCtx, 0, 'used', 'contextTokens');
+  const contextWindow =
+    context?.size ??
+    optionalNumField(usage, 1, 'contextWindow') ??
+    optionalNumField(respCtx, 1, 'size', 'contextWindow');
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
     totalTokens,
-    ...(context ? { contextTokens: context.used } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
+}
+
+/**
+ * Resolve single-point context window occupancy for an `agy-acp` turn.
+ * `response.usage` aggregates all internal tool-loop LLM requests; prefer ACP
+ * `usage_update.used`, and fall back to a single-step estimate when absent.
+ */
+export function resolveAgyContextTokens(opts: {
+  usage: AgyTurnUsage;
+  steps: number;
+  turnDeltaChars?: number;
+}): number {
+  const { usage, steps } = opts;
+  if (usage.contextTokens !== undefined && (usage.contextTokens > 0 || usage.totalTokens === 0)) {
+    return Math.round(usage.contextTokens);
+  }
+  if (usage.totalTokens <= 0) return 0;
+  if (steps <= 1) return Math.round(usage.totalTokens);
+  const avgPerStep = usage.totalTokens / steps;
+  const rawDeltaTokens = Math.ceil(Math.max(0, opts.turnDeltaChars ?? 0) / 4);
+  const uncachedBound = usage.input + usage.cacheWrite + usage.output;
+  const cappedDelta = Math.min(
+    rawDeltaTokens,
+    uncachedBound > 0 ? uncachedBound : avgPerStep,
+    avgPerStep
+  );
+  const estimated = Math.round(avgPerStep + cappedDelta / 2);
+  return Math.max(1, Math.min(Math.round(usage.totalTokens), estimated));
 }

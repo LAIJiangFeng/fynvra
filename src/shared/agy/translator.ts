@@ -31,7 +31,7 @@ const TITLE_NAME_RE = /^(?:Running|Run) ([A-Za-z0-9_]+)\??$/;
 const SUBAGENT_TOOLS = new Set(['start_subagent', 'invoke_subagent']);
 
 export function emptyTranslatorState(): AgyTranslatorState {
-  return { text: '', thinking: '', tools: [], hiddenIds: [] };
+  return { text: '', thinking: '', tools: [], hiddenIds: [], steps: 1, stepHadSettledTool: false };
 }
 
 /** Normalize agy built-in tool names to Fynvra/pi conventions for diff/collapse UI. */
@@ -221,6 +221,23 @@ function upsertTool(state: AgyTranslatorState, card: AgyToolCard): AgyTranslator
   return { ...state, tools };
 }
 
+function hasActiveForegroundTool(tools: readonly AgyToolCard[]): boolean {
+  return tools.some(
+    (t) => t.background !== true && (t.status === 'pending' || t.status === 'in_progress')
+  );
+}
+
+function advanceStepIfSettled(state: AgyTranslatorState): AgyTranslatorState {
+  if (state.stepHadSettledTool === true && !hasActiveForegroundTool(state.tools)) {
+    return {
+      ...state,
+      steps: (state.steps ?? 1) + 1,
+      stepHadSettledTool: false,
+    };
+  }
+  return state;
+}
+
 export function reduceAgyUpdate(
   state: AgyTranslatorState,
   update: unknown,
@@ -232,20 +249,30 @@ export function reduceAgyUpdate(
   if (kind === 'agent_message_chunk') {
     const delta = chunkTextOf(row);
     if (!delta) return { state, effects: [] };
-    return { state: { ...state, text: state.text + delta }, effects: [{ type: 'text', delta }] };
+    const next = advanceStepIfSettled(state);
+    return { state: { ...next, text: next.text + delta }, effects: [{ type: 'text', delta }] };
   }
   if (kind === 'agent_thought_chunk') {
     const delta = chunkTextOf(row);
     if (!delta) return { state, effects: [] };
+    const next = advanceStepIfSettled(state);
     return {
-      state: { ...state, thinking: state.thinking + delta },
+      state: { ...next, thinking: next.thinking + delta },
       effects: [{ type: 'thinking', delta }],
     };
   }
   if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = typeof row.toolCallId === 'string' ? row.toolCallId : '';
     if (!id) return { state, effects: [] };
-    if (state.hiddenIds.includes(id)) return { state, effects: [] };
+    const rawStatus = statusOf(row.status);
+    const settledRaw = rawStatus === 'completed' || rawStatus === 'failed';
+    if (state.hiddenIds.includes(id)) {
+      return {
+        state:
+          settledRaw && !state.stepHadSettledTool ? { ...state, stepHadSettledTool: true } : state,
+        effects: [],
+      };
+    }
     if (
       isOwnHostMcpCard({
         name: typeof row.name === 'string' ? row.name : undefined,
@@ -253,14 +280,21 @@ export function reduceAgyUpdate(
         rawInput: row.rawInput,
       })
     ) {
-      return { state: { ...state, hiddenIds: [...state.hiddenIds, id] }, effects: [] };
+      return {
+        state: {
+          ...state,
+          hiddenIds: [...state.hiddenIds, id],
+          ...(settledRaw ? { stepHadSettledTool: true } : {}),
+        },
+        effects: [],
+      };
     }
     const previous = state.tools.find((tool) => tool.id === id);
     const resolvedName = (() => {
       const candidate = toolNameFromUpdate(row);
       return candidate === 'tool' && previous ? previous.name : candidate;
     })();
-    let status = statusOf(row.status);
+    let status = rawStatus;
     if (status === 'failed' && resolvedName === 'read') {
       const target =
         readPathOf(row) ??
@@ -279,8 +313,11 @@ export function reduceAgyUpdate(
       ...(typeof row.title === 'string' ? { title: row.title } : {}),
       ...(background !== undefined ? { background } : {}),
     };
+    const base = previous ? state : advanceStepIfSettled(state);
+    const upserted = upsertTool(base, card);
+    const settled = status === 'completed' || status === 'failed';
     return {
-      state: upsertTool(state, card),
+      state: settled ? { ...upserted, stepHadSettledTool: true } : upserted,
       effects: [
         {
           type: 'tool',
@@ -294,17 +331,24 @@ export function reduceAgyUpdate(
     };
   }
   if (kind === 'usage_update') {
-    const context = contextUsageOf(row);
-    return { state: context ? { ...state, context } : state, effects: [] };
+    const parsed = contextUsageOf(row);
+    if (!parsed) return { state, effects: [] };
+    const context: AgyContextUsage =
+      parsed.size === undefined && state.context?.size !== undefined
+        ? { used: parsed.used, size: state.context.size }
+        : parsed;
+    return { state: { ...state, context }, effects: [] };
   }
   return { state, effects: [] };
 }
 
-function contextUsageOf(update: Record<string, unknown>): AgyContextUsage | undefined {
-  const { used, size } = update;
-  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return undefined;
-  const validSize = typeof size === 'number' && Number.isFinite(size) && size > 0;
-  return validSize ? { used, size } : { used };
+export function contextUsageOf(update: Record<string, unknown>): AgyContextUsage | undefined {
+  const src = asRecord(update.usage) ?? asRecord(update.context) ?? update;
+  const usedRaw = src.used ?? src.contextTokens;
+  const sizeRaw = src.size ?? src.contextWindow;
+  if (typeof usedRaw !== 'number' || !Number.isFinite(usedRaw) || usedRaw < 0) return undefined;
+  const validSize = typeof sizeRaw === 'number' && Number.isFinite(sizeRaw) && sizeRaw > 0;
+  return validSize ? { used: usedRaw, size: sizeRaw } : { used: usedRaw };
 }
 
 export function stopReasonFromAgy(stopReason: unknown): AgyStopReason {

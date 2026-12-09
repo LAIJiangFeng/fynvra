@@ -3,7 +3,12 @@ import { isAbsolute, resolve } from 'node:path';
 import { nearestThinkingLevel, thinkingOptionValues, versionAtLeast } from '@shared/agy/catalog';
 import { AGY_MIN_VERSION, AGY_STEER_MIN_VERSION } from '@shared/agy/constants';
 import { agySessionModeFor } from '@shared/agy/permission';
-import { emptyTranslatorState, holdsTurn, reduceAgyUpdate } from '@shared/agy/translator';
+import {
+  contextUsageOf,
+  emptyTranslatorState,
+  holdsTurn,
+  reduceAgyUpdate,
+} from '@shared/agy/translator';
 import {
   FLOW_TIMER_MS,
   type FlowEvent,
@@ -13,6 +18,7 @@ import {
 } from '@shared/agy/turnFlow';
 import type {
   AgyConfigOption,
+  AgyContextUsage,
   AgyModeInfo,
   AgyPermissionRequest,
   AgyPromptContentBlock,
@@ -51,6 +57,7 @@ export interface OpenAgySessionOptions {
   systemAppend?: string;
   allowedReadRoots?: readonly string[];
   sessionStore: AgySessionStore;
+  onContextUsage?: (context: AgyContextUsage) => void;
   onPermissionRequest: (
     request: AgyPermissionRequest,
     signal: AbortSignal
@@ -61,6 +68,7 @@ export interface AgyTurnResult {
   stopReason: unknown;
   state: AgyTranslatorState;
   usage: AgyTurnUsage;
+  servedReadChars: number;
 }
 
 export interface AgySession {
@@ -69,6 +77,9 @@ export interface AgySession {
   canSteer(): boolean;
   isTurnActive(): boolean;
   isAlive(): boolean;
+  getContextUsage(): AgyContextUsage | undefined;
+  getContextWindow(): number | undefined;
+  setContextUsageListener(listener: ((context: AgyContextUsage) => void) | undefined): void;
   consumeFreshFlags(): { isFresh: boolean; inlineSystemAppend: boolean };
   alignSession(opts: { modelId: string; thinkingLevel?: string; planMode: boolean }): Promise<void>;
   turn(opts: {
@@ -145,11 +156,15 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
   let currentModeId: string | undefined;
   let isFresh = false;
   let inlineSystemAppend = false;
+  let latestContextUsed: number | undefined;
+  let latestContextSize: number | undefined;
+  let contextUsageListener = options.onContextUsage;
 
   interface ActiveTurn {
     flow: TurnFlow;
     state: AgyTranslatorState;
     servedReads: string[];
+    servedReadChars: number;
     signal?: AbortSignal;
     timer?: ReturnType<typeof setTimeout>;
     cancelTimer?: ReturnType<typeof setTimeout>;
@@ -198,6 +213,7 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       const content = sliceTextLines(readFileSync(realTarget, 'utf8'), line, limit);
       if (activeTurn) {
         activeTurn.servedReads.push(rawPath, abs, realTarget);
+        activeTurn.servedReadChars += content.length;
       }
       return { content };
     }
@@ -228,10 +244,23 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     const resp = asRecord(turn.lastResponse);
     const stopReason = stopReasonOverride ?? resp?.stopReason ?? 'end_turn';
+    const turnContext =
+      turn.state.context ??
+      (latestContextUsed !== undefined
+        ? {
+            used: latestContextUsed,
+            ...(latestContextSize !== undefined ? { size: latestContextSize } : {}),
+          }
+        : undefined);
+    const usage = agyTurnUsage(turn.lastResponse, turnContext);
+    if (usage.contextWindow === undefined && latestContextSize !== undefined) {
+      usage.contextWindow = latestContextSize;
+    }
     turn.resolve({
       stopReason,
       state: turn.state,
-      usage: agyTurnUsage(turn.lastResponse, turn.state.context),
+      usage,
+      servedReadChars: turn.servedReadChars,
     });
   };
 
@@ -266,6 +295,17 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       typeof update.currentModeId === 'string'
     ) {
       currentModeId = update.currentModeId;
+    }
+    if (update.sessionUpdate === 'usage_update') {
+      const parsed = contextUsageOf(update);
+      if (parsed) {
+        if (parsed.size !== undefined) latestContextSize = parsed.size;
+        latestContextUsed = parsed.used;
+        contextUsageListener?.({
+          used: latestContextUsed,
+          ...(latestContextSize !== undefined ? { size: latestContextSize } : {}),
+        });
+      }
     }
 
     const turn = activeTurn;
@@ -382,6 +422,17 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     canSteer: () => versionAtLeast(version, AGY_STEER_MIN_VERSION),
     isTurnActive: () => activeTurn !== undefined,
     isAlive: () => alive && !closed,
+    getContextUsage() {
+      if (latestContextUsed === undefined) return undefined;
+      return {
+        used: latestContextUsed,
+        ...(latestContextSize !== undefined ? { size: latestContextSize } : {}),
+      };
+    },
+    getContextWindow: () => latestContextSize,
+    setContextUsageListener(listener) {
+      contextUsageListener = listener;
+    },
     consumeFreshFlags() {
       const flags = { isFresh, inlineSystemAppend };
       isFresh = false;
@@ -392,6 +443,8 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       const currentModel = configValue(configOptions, 'model');
       if (currentModel !== modelId) {
         await setConfig('model', modelId);
+        latestContextUsed = undefined;
+        latestContextSize = undefined;
       }
 
       const thoughtOption = configOptions.find(
@@ -429,14 +482,18 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
           stopReason: 'cancelled',
           state: emptyTranslatorState(),
           usage: agyTurnUsage(undefined),
+          servedReadChars: 0,
         });
       }
+
+      latestContextUsed = undefined;
 
       return new Promise<AgyTurnResult>((resolvePromise, rejectPromise) => {
         const turn: ActiveTurn = {
           flow: initialTurnFlow(),
           state: emptyTranslatorState(),
           servedReads: [],
+          servedReadChars: 0,
           signal,
           onUpdate,
           resolve: (res) => {
