@@ -407,6 +407,12 @@ async function snapshot(files: WorkspaceFiles, entry: WorkspaceFileEntry, conver
 }
 
 /** 文件权限来自 Main 签发的条目 id，不接受 Renderer 提供的路径。所有访问仅限已登记工作区。 */
+export interface FilesHtmlTarget {
+  workspaceId: string;
+  rootPath: string;
+  relativePath: string;
+}
+
 export interface FilesShell {
   /** 在系统资源管理器中选中显示。 */
   reveal(path: string): void;
@@ -415,14 +421,14 @@ export interface FilesShell {
   /** 移到系统回收站；不直接抹除。 */
   trash(path: string): Promise<void>;
   /** 仅供 openHtml 在真实路径、文件类型及扩展名校验后调用。 */
-  openExternal(url: string): Promise<void>;
+  openHtml(target: FilesHtmlTarget): Promise<void>;
 }
 
 const noopShell: FilesShell = {
   reveal: () => undefined,
   copyFiles: () => undefined,
   trash: async () => undefined,
-  openExternal: async () => {
+  openHtml: async () => {
     throw new FileAccessError('unavailable');
   },
 };
@@ -743,7 +749,15 @@ export function createFilesService({
       if (url.hostname) throw new FileAccessError('outsideWorkspace');
       if ((await checkedPath(files.root, entry.relativePath)) !== path)
         throw new FileAccessError('conflict');
-      await shell.openExternal(url.href);
+      const rel = relative(files.root, path);
+      if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new FileAccessError('outsideWorkspace');
+      }
+      await shell.openHtml({
+        workspaceId: input.workspaceId,
+        rootPath: files.root,
+        relativePath: rel.split(sep).join('/'),
+      });
       return { ok: true };
     } catch (error) {
       return failure(error);

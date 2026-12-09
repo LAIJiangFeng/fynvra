@@ -40,6 +40,7 @@ import {
   appendTextToDraft,
   doesOverlayOccludeViewport,
   formatBrowserLogsForChat,
+  formatReadableBrowserUrl,
   OVERLAY_SELECTOR,
 } from './browserHelpers';
 
@@ -115,7 +116,7 @@ export function BrowserPane({
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
-  const [address, setAddress] = useState(state.url);
+  const [address, setAddress] = useState(() => formatReadableBrowserUrl(state.url));
   const [editingAddress, setEditingAddress] = useState(false);
   const [startingCapture, setStartingCapture] = useState(false);
   const [captureSession, setCaptureSession] = useState<BrowserCaptureSession | null>(null);
@@ -130,7 +131,7 @@ export function BrowserPane({
   }, [ensureLoaded, workspaceId]);
 
   useEffect(() => {
-    if (!editingAddress) setAddress(state.url);
+    if (!editingAddress) setAddress(formatReadableBrowserUrl(state.url));
   }, [editingAddress, state.url]);
 
   useEffect(() => {
@@ -505,7 +506,7 @@ export function BrowserPane({
             onChange={(e) => setAddress(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
-                setAddress(state.url);
+                setAddress(formatReadableBrowserUrl(state.url));
                 setEditingAddress(false);
                 e.currentTarget.blur();
               }

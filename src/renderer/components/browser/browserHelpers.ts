@@ -88,6 +88,33 @@ export function appendTextToDraft(currentDraft: string, block: string): string {
   return `${trimmedDraft}\n\n${trimmedBlock}`;
 }
 
+export function formatReadableBrowserUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  try {
+    const decoded = decodeURI(rawUrl);
+    for (let i = 0; i < decoded.length; i += 1) {
+      const code = decoded.charCodeAt(i);
+      if (code < 32 || code === 127) return rawUrl;
+    }
+    return decoded;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function isWorkspacePreviewUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'http:' &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.pathname.startsWith('/_ws/')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function formatBrowserLogsForChat(
   url: string,
   logs: readonly BrowserConsoleEntry[],
@@ -109,6 +136,7 @@ export function formatBrowserLogsForChat(
     longest = Math.max(longest, match[0].length);
   }
   const fence = '`'.repeat(longest + 1);
-  const title = url ? `${headerLabel} (${url})` : headerLabel;
+  const readableUrl = url ? formatReadableBrowserUrl(url) : '';
+  const title = readableUrl ? `${headerLabel} (${readableUrl})` : headerLabel;
   return `${title}\n${fence}text\n${body}\n${fence}`;
 }

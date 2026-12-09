@@ -1,4 +1,5 @@
 import type { BrowserDomElement, BrowserDomRect } from '@shared/types/browser';
+import { formatReadableBrowserUrl } from './browserHelpers';
 
 export interface NormalizedPoint {
   x: number;
@@ -238,7 +239,8 @@ export function formatDomCaptureForChat(input: {
 
   if (orderedElementIds.length === 0 && orphanNotes.length === 0) return '';
 
-  const title = input.url ? `${input.headerLabel} (${input.url})` : input.headerLabel;
+  const readableUrl = input.url ? formatReadableBrowserUrl(input.url) : '';
+  const title = readableUrl ? `${input.headerLabel} (${readableUrl})` : input.headerLabel;
   const sections: string[] = [title];
 
   for (const idx of orderedElementIds) {

@@ -16,6 +16,7 @@ import {
   createFilesStore,
   filesStoreFor,
   isFileDirty,
+  isHtmlFile,
   ROOT_DIRECTORY_ID,
 } from './files';
 
@@ -475,6 +476,37 @@ describe('connectFilesAutoRefresh', () => {
     expect(await store.getState().saveFile('a')).toBe(true);
     await vi.waitFor(() => {
       expect(store.getState().gitStatusIndex.direct.get('src/a.ts')).toBe('modified');
+    });
+  });
+
+  it('识别 HTML 文件并经 openHtml 打开而不打开编辑器标签', async () => {
+    expect(isHtmlFile('index.html')).toBe(true);
+    expect(isHtmlFile('DEMO.HTM')).toBe(true);
+    expect(isHtmlFile('index.xhtml')).toBe(false);
+    expect(isHtmlFile('page.html.exe')).toBe(false);
+    expect(isHtmlFile('notes.md')).toBe(false);
+
+    const api = fakeApi();
+    const store = createFilesStore(api, 'ws');
+    expect(store.getState().workspaceId).toBe('ws');
+    const htmlEntry: WorkspaceFileEntry = {
+      id: 'html-1',
+      name: '演示导航.html',
+      relativePath: 'docs/演示导航.html',
+      kind: 'file',
+    };
+    expect(await store.getState().openHtml(htmlEntry)).toEqual({ ok: true });
+    expect(api.openHtml).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'ws',
+      entryId: 'html-1',
+    });
+    expect(store.getState().opened).toEqual([]);
+    expect(store.getState().selectedId).toBeNull();
+
+    const noApiStore = createFilesStore(undefined, 'ws');
+    expect(await noApiStore.getState().openHtml(htmlEntry)).toEqual({
+      ok: false,
+      error: 'restartRequired',
     });
   });
 });

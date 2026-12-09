@@ -58,7 +58,10 @@ const shellAdapter: FilesShell = {
   reveal: (path) => shell.showItemInFolder(path),
   copyFiles: copyFilesToClipboard,
   trash: (path) => shell.trashItem(path),
-  openExternal: (url) => shell.openExternal(url),
+  openHtml: async (target) => {
+    const { openWorkspaceHtmlInBrowser } = await import('./browser');
+    await openWorkspaceHtmlInBrowser(target.workspaceId, target.relativePath);
+  },
 };
 
 /**

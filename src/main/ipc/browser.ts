@@ -18,11 +18,23 @@ import {
   openExternalHttpUrl,
   wrapElectronWindow,
 } from '../services/browser/electronView';
+import {
+  createWorkspacePreviewServer,
+  type WorkspacePreviewServer,
+} from '../services/browser/workspacePreviewServer';
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { getSettingsFile, onNetworkProxyChanged } from './settings';
 import { getWorkspaceService } from './workspaces';
 
 let service: BrowserService | null = null;
+let previewServer: WorkspacePreviewServer | null = null;
+
+function getWorkspacePreviewServer(): WorkspacePreviewServer {
+  previewServer ??= createWorkspacePreviewServer({
+    getWorkspace: (id) => getWorkspaceService().get(id),
+  });
+  return previewServer;
+}
 
 export function getBrowserService(): BrowserService {
   service ??= createBrowserService({
@@ -43,12 +55,24 @@ export function getBrowserService(): BrowserService {
   return service;
 }
 
+export async function openWorkspaceHtmlInBrowser(
+  workspaceId: string,
+  relativePath: string
+): Promise<void> {
+  const url = await getWorkspacePreviewServer().resolveEntryUrl(workspaceId, relativePath);
+  const res = await getBrowserService().navigate(workspaceId, url);
+  if (!res.ok) throw new Error(res.error);
+}
+
 export function closeWorkspaceBrowser(workspaceId: string): void {
   service?.closeWorkspace(workspaceId);
+  previewServer?.revokeWorkspace(workspaceId);
 }
 
 export function disposeAllBrowsers(): void {
   service?.disposeAll();
+  void previewServer?.dispose();
+  previewServer = null;
 }
 
 function ensureWorkspace(workspaceId: string): IpcResult | null {

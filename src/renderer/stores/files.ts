@@ -50,7 +50,12 @@ export function isMarkdown(name: string): boolean {
   return /\.(md|markdown|mdown|mkd)$/i.test(name);
 }
 
+export function isHtmlFile(name: string): boolean {
+  return /\.html?$/i.test(name);
+}
+
 export interface FilesState {
+  readonly workspaceId: string;
   directories: Record<string, DirectoryState>;
   expanded: string[];
   opened: WorkspaceFileEntry[];
@@ -93,6 +98,7 @@ export interface FilesState {
   ): Promise<MutateResult<MutationResult>>;
   copyEntry(entry: WorkspaceFileEntry): Promise<MutateResult<MutationResult>>;
   revealEntry(entry: WorkspaceFileEntry): Promise<MutateResult<MutationResult>>;
+  openHtml(entry: WorkspaceFileEntry): Promise<MutateResult<MutationResult>>;
   resolvePath(entry: WorkspaceFileEntry): Promise<MutateResult<ResolveResult>>;
 }
 
@@ -152,6 +158,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
     }
 
     return {
+      workspaceId,
       directories: {},
       expanded: [],
       opened: [],
@@ -509,6 +516,12 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
       revealEntry(entry) {
         return api
           ? api.reveal({ workspaceId, entryId: entry.id })
+          : Promise.resolve({ ok: false as const, error: 'restartRequired' as const });
+      },
+
+      openHtml(entry) {
+        return api?.openHtml
+          ? api.openHtml({ workspaceId, entryId: entry.id })
           : Promise.resolve({ ok: false as const, error: 'restartRequired' as const });
       },
 

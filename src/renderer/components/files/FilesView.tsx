@@ -15,8 +15,9 @@ import {
   resolveEntryGitLineStat,
   resolveEntryGitStatus,
 } from '@/lib/fileGitStatus';
+import { openEntryInWorkspaceBrowser } from '@/lib/openHtmlPreview';
 import { cn } from '@/lib/utils';
-import { type FilesStore, ROOT_DIRECTORY_ID } from '@/stores/files';
+import { type FilesStore, isHtmlFile, ROOT_DIRECTORY_ID } from '@/stores/files';
 import { FileTypeIcon } from './FileTypeIcon';
 
 /** 右键菜单的目标：条目为 null 时是目录空白处（在根目录新建）。 */
@@ -109,15 +110,33 @@ export function FilesView({ store, workspaceName }: { store: FilesStore; workspa
         { id: 'sep-create' }
       );
     } else if (entry.kind === 'file') {
-      items.push(
-        {
-          id: 'view',
-          label: t('files.menu.view'),
-          icon: MENU_ICONS.view,
-          onSelect: () => void store.getState().openFile(entry),
-        },
-        { id: 'sep-view' }
-      );
+      if (isHtmlFile(entry.name)) {
+        items.push(
+          {
+            id: 'open-in-browser',
+            label: t('files.menu.openInBrowser'),
+            icon: MENU_ICONS.openInBrowser,
+            onSelect: () => void runAction(() => openEntryInWorkspaceBrowser(store, entry)),
+          },
+          {
+            id: 'view-source',
+            label: t('files.menu.viewSource'),
+            icon: MENU_ICONS.viewSource,
+            onSelect: () => void store.getState().openFile(entry),
+          },
+          { id: 'sep-view' }
+        );
+      } else {
+        items.push(
+          {
+            id: 'view',
+            label: t('files.menu.view'),
+            icon: MENU_ICONS.view,
+            onSelect: () => void store.getState().openFile(entry),
+          },
+          { id: 'sep-view' }
+        );
+      }
     }
     items.push({
       id: 'copy',
@@ -211,6 +230,7 @@ export function FilesView({ store, workspaceName }: { store: FilesStore; workspa
             store={store}
             depth={0}
             onContextMenu={setMenu}
+            onOpenHtml={(entry) => void runAction(() => openEntryInWorkspaceBrowser(store, entry))}
             creating={nameTarget?.kind === 'create' ? nameTarget : null}
             onCancelCreate={() =>
               setNameTarget((current) => (current === nameTarget ? null : current))
@@ -284,6 +304,7 @@ function DirectoryEntries({
   directoryId,
   depth,
   onContextMenu,
+  onOpenHtml,
   creating,
   onCancelCreate,
 }: {
@@ -291,6 +312,7 @@ function DirectoryEntries({
   directoryId?: string;
   depth: number;
   onContextMenu(target: MenuTarget): void;
+  onOpenHtml(entry: WorkspaceFileEntry): void;
   creating: NameTarget | null;
   onCancelCreate(): void;
 }) {
@@ -339,6 +361,7 @@ function DirectoryEntries({
           depth={depth}
           parentDirectoryId={directoryId}
           onContextMenu={onContextMenu}
+          onOpenHtml={onOpenHtml}
           creating={creating}
           onCancelCreate={onCancelCreate}
         />
@@ -464,6 +487,7 @@ function FileRow({
   depth,
   parentDirectoryId,
   onContextMenu,
+  onOpenHtml,
   creating,
   onCancelCreate,
 }: {
@@ -472,6 +496,7 @@ function FileRow({
   depth: number;
   parentDirectoryId: string | undefined;
   onContextMenu(target: MenuTarget): void;
+  onOpenHtml(entry: WorkspaceFileEntry): void;
   creating: NameTarget | null;
   onCancelCreate(): void;
 }) {
@@ -513,7 +538,9 @@ function FileRow({
         onClick={() =>
           void (directory
             ? store.getState().toggleDirectory(entry.id)
-            : store.getState().openFile(entry))
+            : isHtmlFile(entry.name)
+              ? onOpenHtml(entry)
+              : store.getState().openFile(entry))
         }
         onContextMenu={(event) => {
           event.preventDefault();
@@ -584,6 +611,7 @@ function FileRow({
           directoryId={entry.id}
           depth={depth + 1}
           onContextMenu={onContextMenu}
+          onOpenHtml={onOpenHtml}
           creating={creating}
           onCancelCreate={onCancelCreate}
         />
