@@ -7,6 +7,7 @@ import type {
   MutationResult,
   ResolveResult,
   WorkspaceFileEntry,
+  WorkspaceGitStatusResult,
 } from '@shared/types/files';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -33,6 +34,9 @@ const ready = (
 const fakeApi = () => ({
   list: vi.fn(
     async (): Promise<DirectoryResult> => ({ ok: true, entries: [file('a')], truncated: false })
+  ),
+  gitStatus: vi.fn(
+    async (): Promise<WorkspaceGitStatusResult> => ({ ok: true, files: {}, untrackedDirs: [] })
   ),
   read: vi.fn(async (): Promise<FileResult> => ready('内容')),
   write: vi.fn(
@@ -443,5 +447,34 @@ describe('connectFilesAutoRefresh', () => {
     resolve(ready('remote'));
     await reload;
     expect(store.getState().previews.a?.draft).toBe('typed');
+  });
+
+  it('加载与保存文件后刷新工作区 Git 状态索引', async () => {
+    const api = fakeApi();
+    api.gitStatus
+      .mockResolvedValueOnce({
+        ok: true,
+        files: { 'src/a.ts': 'untracked' },
+        untrackedDirs: [],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        files: { 'src/a.ts': 'modified' },
+        untrackedDirs: [],
+      });
+
+    const store = createFilesStore(api, 'ws');
+    await store.getState().loadDirectory();
+    await vi.waitFor(() => {
+      expect(store.getState().gitStatusIndex.direct.get('src/a.ts')).toBe('untracked');
+      expect(store.getState().gitStatusIndex.folders.get('src')).toBe('untracked');
+    });
+
+    await store.getState().openFile(file('a'));
+    store.getState().editFile('a', '新内容');
+    expect(await store.getState().saveFile('a')).toBe(true);
+    await vi.waitFor(() => {
+      expect(store.getState().gitStatusIndex.direct.get('src/a.ts')).toBe('modified');
+    });
   });
 });

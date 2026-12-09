@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseDirectoryRequest, parseFileRequest, parseWriteRequest } from './files';
+import {
+  parseDirectoryRequest,
+  parseFileRequest,
+  parseWorkspaceGitStatusRequest,
+  parseWriteRequest,
+} from './files';
 
 describe('文件 IPC 入参', () => {
   it('保存只接收工作区、文件 id、读取版本与正文，空正文有效', () => {
@@ -49,5 +54,21 @@ describe('文件 IPC 入参', () => {
     { workspaceId: 'ws', fileId: 'id', path: 'secret' },
   ])('拒绝文件非法入参 %j', (raw) => {
     expect(parseFileRequest(raw)).toBeNull();
+  });
+
+  it('Git 状态请求只允许 workspaceId，拒绝多余字段或非法 id', () => {
+    expect(parseWorkspaceGitStatusRequest({ workspaceId: 'ws-1' })).toEqual({
+      workspaceId: 'ws-1',
+    });
+    for (const invalid of [
+      null,
+      [],
+      {},
+      { workspaceId: '../repo' },
+      { workspaceId: 'ws-1', path: 'src/a.ts' },
+      { workspaceId: 'ws-1', extra: true },
+    ]) {
+      expect(parseWorkspaceGitStatusRequest(invalid)).toBeNull();
+    }
   });
 });

@@ -5,6 +5,7 @@ import { createFilesApi } from '../../preload/domains/files';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   list: vi.fn(),
+  gitStatus: vi.fn(),
   read: vi.fn(),
   write: vi.fn(),
   remove: vi.fn(),
@@ -128,5 +129,25 @@ describe('文件 IPC', () => {
       ok: false,
       error: 'unavailable',
     });
+  });
+
+  it('gitStatus 只转发 workspaceId 并拦截额外路径字段', async () => {
+    mocks.gitStatus.mockResolvedValue({
+      ok: true,
+      files: { 'a.ts': 'modified' },
+      untrackedDirs: [],
+    });
+    expect(await invoke(IPC_CHANNELS.FILES_GIT_STATUS, { workspaceId: 'ws' })).toEqual({
+      ok: true,
+      files: { 'a.ts': 'modified' },
+      untrackedDirs: [],
+    });
+    expect(mocks.gitStatus).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws' });
+
+    mocks.gitStatus.mockClear();
+    expect(
+      await invoke(IPC_CHANNELS.FILES_GIT_STATUS, { workspaceId: 'ws', path: 'src/a.ts' })
+    ).toEqual({ ok: false, error: 'invalidRequest' });
+    expect(mocks.gitStatus).not.toHaveBeenCalled();
   });
 });

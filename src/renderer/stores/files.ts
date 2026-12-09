@@ -10,6 +10,11 @@ import type {
 import type { SavedFileTab } from '@shared/types/workspaceUi';
 import { create } from 'zustand';
 import type { FilesApi } from '../../preload/domains/files';
+import {
+  buildGitStatusIndex,
+  EMPTY_GIT_STATUS_INDEX,
+  type GitStatusIndex,
+} from '../lib/fileGitStatus';
 import { createMarkdownReferences, type MarkdownReferences } from '../lib/markdownPreview';
 import { diffTabsStoreFor } from './diffTabs';
 import { canOpenWorkspaceTab } from './workspaceTabPolicy';
@@ -51,7 +56,9 @@ export interface FilesState {
   opened: WorkspaceFileEntry[];
   selectedId: string | null;
   previews: Record<string, PreviewState>;
+  gitStatusIndex: GitStatusIndex;
   loadDirectory(directoryId?: string, force?: boolean): Promise<void>;
+  loadGitStatus(): Promise<void>;
   toggleDirectory(directoryId: string): Promise<void>;
   openFile(entry: WorkspaceFileEntry): Promise<void>;
   restoreFile(tab: SavedFileTab): Promise<void>;
@@ -92,6 +99,7 @@ export interface FilesState {
 export function createFilesStore(api: FilesApi | undefined, workspaceId: string) {
   const directoryRequests = new Map<string, symbol>();
   const fileRequests = new Map<string, symbol>();
+  let gitStatusRequest: symbol | undefined;
 
   return create<FilesState>()((set, get) => {
     async function read(fileId: string) {
@@ -149,11 +157,32 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
       opened: [],
       selectedId: null,
       previews: {},
+      gitStatusIndex: EMPTY_GIT_STATUS_INDEX,
+
+      async loadGitStatus() {
+        if (!api?.gitStatus) return;
+        const request = Symbol();
+        gitStatusRequest = request;
+        try {
+          const result = await api.gitStatus({ workspaceId });
+          if (gitStatusRequest !== request || !result.ok) return;
+          set({
+            gitStatusIndex: buildGitStatusIndex({
+              files: result.files,
+              untrackedDirs: result.untrackedDirs,
+              stats: result.stats,
+            }),
+          });
+        } catch {
+          // Git 状态辅助显示失败时不打断目录浏览
+        }
+      },
 
       async loadDirectory(directoryId, force = false) {
         const key = directoryId ?? ROOT_DIRECTORY_ID;
         const current = get().directories[key];
         if (!force && current && !current.error) return;
+        if (!directoryId && !current) void get().loadGitStatus();
         const request = Symbol();
         directoryRequests.set(key, request);
         const update = (entry: DirectoryState) =>
@@ -372,6 +401,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
               ? { preview: result.preview, saving: false, saveError: null }
               : { saving: false, saveError: result.error }
           );
+          if (result.ok) void get().loadGitStatus();
           return result.ok;
         } catch {
           update({ saving: false, saveError: 'unavailable' });
@@ -382,6 +412,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
       async refresh() {
         await Promise.all([
           get().loadDirectory(undefined, true),
+          get().loadGitStatus(),
           ...get().expanded.map((id) => get().loadDirectory(id, true)),
           ...get().opened.map((file) => get().reloadFile(file.id)),
         ]);
@@ -396,6 +427,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
           kind,
         });
         if (result.ok) {
+          void get().loadGitStatus();
           await get().loadDirectory(parentId, true);
           if (kind === 'file') await get().openFile(result.entry);
           else await get().toggleDirectory(result.entry.id);
@@ -407,6 +439,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
         if (!api) return { ok: false, error: 'restartRequired' };
         const result = await api.rename({ workspaceId, entryId: entry.id, name });
         if (result.ok) {
+          void get().loadGitStatus();
           const prefix = `${entry.relativePath}/`;
           const renamed = (path: string) =>
             path === entry.relativePath
@@ -433,7 +466,10 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
       async duplicateFile(parentId, entry) {
         if (!api) return { ok: false, error: 'restartRequired' };
         const result = await api.duplicate({ workspaceId, entryId: entry.id });
-        if (result.ok) await get().loadDirectory(parentId, true);
+        if (result.ok) {
+          void get().loadGitStatus();
+          await get().loadDirectory(parentId, true);
+        }
         return result;
       },
 
@@ -441,6 +477,7 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
         if (!api) return { ok: false, error: 'restartRequired' };
         const result = await api.remove({ workspaceId, entryId: entry.id });
         if (result.ok) {
+          void get().loadGitStatus();
           const prefix = `${entry.relativePath}/`;
           const removed = get().opened.filter(
             (file) => file.id === entry.id || file.relativePath.startsWith(prefix)

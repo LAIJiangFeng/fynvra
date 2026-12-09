@@ -16,8 +16,10 @@ import {
   parseFileRequest,
   parseOpenOutsideRequest,
   parseRenameEntryRequest,
+  parseWorkspaceGitStatusRequest,
   parseWriteRequest,
   type ResolveResult,
+  type WorkspaceGitStatusResult,
 } from '@shared/types/files';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { app, ClipboardItem, clipboard, ipcMain, shell } from 'electron';
@@ -160,6 +162,18 @@ export function registerFilesHandlers(): void {
       if (!input) return { ok: false, error: 'invalidRequest' };
       try {
         return await service.list(input);
+      } catch {
+        return { ok: false, error: 'unavailable' };
+      }
+    }
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FILES_GIT_STATUS,
+    async (_event, raw: unknown): Promise<WorkspaceGitStatusResult> => {
+      const input = parseWorkspaceGitStatusRequest(raw);
+      if (!input) return { ok: false, error: 'invalidRequest' };
+      try {
+        return await service.gitStatus(input);
       } catch {
         return { ok: false, error: 'unavailable' };
       }

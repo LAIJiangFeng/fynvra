@@ -8,6 +8,8 @@ import {
   MAX_IMAGE_BYTES,
   MAX_READONLY_TEXT_BYTES,
   MAX_TEXT_BYTES,
+  parseGitNumstatZ,
+  parsePorcelainGitStatus,
 } from './files';
 
 describe('工作区文件只读服务', () => {
@@ -426,5 +428,106 @@ describe('文件条目变更（右键菜单背后的服务）', () => {
     expect(shell.copied).toEqual([[join(root, 'src', 'a.ts')]]);
     const resolved = await service.resolve({ workspaceId: 'ws', entryId: src });
     expect(resolved).toEqual({ ok: true, path: join(root, 'src') });
+  });
+});
+
+describe('工作区 Git 状态解析与读取', () => {
+  it('解析 porcelain v1 -z：识别修改/新增/删除/未跟踪/冲突、消费重命名旧路径及未跟踪目录', () => {
+    const stdout = [
+      ' M src/main/supervisor.ts',
+      'A  src/new.ts',
+      ' D src/old.ts',
+      'R  src/newName.ts',
+      'src/oldName.ts',
+      'UU src/conflict.ts',
+      '?? src/shared/agy/',
+      '?? src/standalone.ts',
+      '!! ignored.log',
+      '',
+    ].join('\0');
+
+    expect(parsePorcelainGitStatus(stdout)).toEqual({
+      files: {
+        'src/main/supervisor.ts': 'modified',
+        'src/new.ts': 'added',
+        'src/old.ts': 'deleted',
+        'src/newName.ts': 'renamed',
+        'src/conflict.ts': 'conflicted',
+        'src/standalone.ts': 'untracked',
+      },
+      untrackedDirs: ['src/shared/agy'],
+    });
+  });
+
+  it('parseGitNumstatZ 解析普通增删、重命名与二进制条目', () => {
+    const stdout = [
+      '13\t2\tsrc/main/a.ts',
+      '40\t0\tsrc/main/new.ts',
+      '-\t-\tassets/logo.png',
+      '5\t3\t',
+      'src/oldName.ts',
+      'src/newName.ts',
+      '',
+    ].join('\0');
+
+    expect(parseGitNumstatZ(stdout)).toEqual({
+      'src/main/a.ts': { added: 13, removed: 2 },
+      'src/main/new.ts': { added: 40, removed: 0 },
+      'src/newName.ts': { added: 5, removed: 3 },
+    });
+  });
+
+  it('非 git 工作区直接返回空状态；git 工作区调用 runGit 并统计增删行数与未跟踪行数', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'fynvra-git-status-'));
+    try {
+      await mkdir(join(base, 'src', 'agy'), { recursive: true });
+      await writeFile(join(base, 'src', 'agy', 'hello.ts'), 'const a = 1;\nconst b = 2;\n');
+      const vcsById: Record<string, 'git' | 'none'> = { plain: 'none', repo: 'git' };
+      let gitCalls = 0;
+      const service = createFilesService({
+        getWorkspace: (id) =>
+          vcsById[id] ? { id, name: id, repoPath: base, vcs: vcsById[id] } : undefined,
+        runGit: async (args) => {
+          gitCalls += 1;
+          if (args.includes('status')) {
+            expect(args).toContain('-uall');
+            return {
+              ok: true,
+              stdout: ' M src/a.ts\0?? src/agy/hello.ts\0',
+            };
+          }
+          expect(args).toContain('--numstat');
+          return {
+            ok: true,
+            stdout: '13\t2\tsrc/a.ts\0',
+          };
+        },
+      });
+
+      expect(await service.gitStatus({ workspaceId: 'plain' })).toEqual({
+        ok: true,
+        files: {},
+        untrackedDirs: [],
+      });
+      expect(gitCalls).toBe(0);
+
+      expect(await service.gitStatus({ workspaceId: 'repo' })).toEqual({
+        ok: true,
+        files: { 'src/a.ts': 'modified', 'src/agy/hello.ts': 'untracked' },
+        untrackedDirs: [],
+        stats: {
+          'src/a.ts': { added: 13, removed: 2 },
+          'src/agy/hello.ts': { added: 2, removed: 0 },
+        },
+      });
+      expect(gitCalls).toBe(2);
+
+      expect(await service.gitStatus({ workspaceId: 'missing' })).toEqual({
+        ok: false,
+        error: 'workspaceNotFound',
+      });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });

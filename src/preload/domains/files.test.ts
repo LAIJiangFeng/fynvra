@@ -9,6 +9,7 @@ it('文件出口按 id 读取与保存，不转发路径', async () => {
     'copy',
     'create',
     'duplicate',
+    'gitStatus',
     'list',
     'openHtml',
     'openOutside',
@@ -40,5 +41,9 @@ it('文件出口按 id 读取与保存，不转发路径', async () => {
   expect(ipc.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.FILES_OPEN_HTML, {
     workspaceId: 'ws',
     entryId: 'html',
+  });
+  await api.gitStatus({ workspaceId: 'ws', path: '../outside' } as { workspaceId: string });
+  expect(ipc.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.FILES_GIT_STATUS, {
+    workspaceId: 'ws',
   });
 });

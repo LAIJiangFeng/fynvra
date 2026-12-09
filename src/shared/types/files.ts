@@ -45,6 +45,30 @@ export type FilePreview = { size: number } & (
   | { kind: 'unsupported'; reason: 'binary' | 'tooLarge' | 'unreadable' }
 );
 
+export type FileGitStatus =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'copied'
+  | 'untracked'
+  | 'conflicted';
+
+export interface FileGitLineStat {
+  added: number;
+  removed: number;
+}
+
+export interface WorkspaceGitStatusRequest {
+  workspaceId: string;
+}
+
+export type WorkspaceGitStatusResult = Result<{
+  files: Record<string, FileGitStatus>;
+  untrackedDirs: string[];
+  stats?: Record<string, FileGitLineStat>;
+}>;
+
 export interface DirectoryRequest {
   workspaceId: string;
   directoryId?: string;
@@ -137,6 +161,14 @@ export function parseDirectoryRequest(raw: unknown): DirectoryRequest | null {
   if (input.directoryId === undefined) return { workspaceId };
   const directoryId = parseWorkspaceId(input.directoryId);
   return directoryId ? { workspaceId, directoryId } : null;
+}
+
+export function parseWorkspaceGitStatusRequest(raw: unknown): WorkspaceGitStatusRequest | null {
+  const input = asRecord(raw);
+  const workspaceId = parseWorkspaceId(input?.workspaceId);
+  if (!input || !workspaceId || Object.keys(input).some((key) => key !== 'workspaceId'))
+    return null;
+  return { workspaceId };
 }
 
 export function parseFileRequest(raw: unknown): FileRequest | null {
