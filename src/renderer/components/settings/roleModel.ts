@@ -1,9 +1,12 @@
 import type { Role, ThinkingLevel } from '@fynvra/core';
+import { AGY_API_ID, AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
+import type { AgyModelEntry, AgyStatusView } from '@shared/agy/types';
 import {
   type ModelProviderOption,
   pickThinkingLevel,
   type ThinkingSource,
 } from '@shared/types/chat';
+import type { ModelProviderView } from '@shared/types/llm';
 import type { T } from '../../i18n';
 import { findModel, type ThinkingChoice, thinkingChoices } from '../../stores/sessions/modelChoice';
 
@@ -11,6 +14,80 @@ import { findModel, type ThinkingChoice, thinkingChoices } from '../../stores/se
 // worker 按 pi 内置目录算出每个模型可选的档位，与新建会话、模型选择器用的是同一份。
 
 type ModelRef = Pick<NonNullable<Role['model']>, 'providerId' | 'modelId'>;
+
+export interface RoleModelProviderGroup {
+  id: string;
+  name: string;
+  enabled: boolean;
+  models: { id: string; name: string }[];
+}
+
+function agyModelsOf(agy: AgyStatusView | null | undefined): readonly AgyModelEntry[] {
+  if (!agy) return [];
+  return agy.auth.status === 'signed-in' ? agy.auth.models : agy.cachedModels;
+}
+
+/**
+ * 若本机 agy 已启用且有已检测/缓存的模型，而在 sessions:model-options 返回前或尚未包含 agy-cli 时，
+ * 先用 agy 模型自带的 thinkingLevels 补齐选项，使切换角色模型时能立即落定思考档位。
+ */
+export function withAgyModelOptions(
+  options: readonly ModelProviderOption[] | null,
+  agy: AgyStatusView | null | undefined
+): readonly ModelProviderOption[] | null {
+  if (options?.some((provider) => provider.providerId === AGY_PROVIDER_ID)) return options;
+  if (!agy?.enabled) return options;
+  const models = agyModelsOf(agy);
+  if (models.length === 0) return options;
+  const agyOption: ModelProviderOption = {
+    providerId: AGY_PROVIDER_ID,
+    name: AGY_PROVIDER_NAME,
+    api: AGY_API_ID,
+    models: models.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      thinkingLevels: [...entry.thinkingLevels],
+      ...(entry.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
+      source: 'catalog',
+    })),
+  };
+  return options ? [...options, agyOption] : [agyOption];
+}
+
+/**
+ * 角色编辑器的模型下拉分组：将本机已检测/缓存模型的 Google Antigravity (agy) 置于顶部（停用时同样列出并标记已停用），
+ * 随后列出 providers.json 中的自定义服务。
+ */
+export function roleModelProviders(
+  providers: readonly Pick<ModelProviderView, 'id' | 'name' | 'enabled' | 'models'>[],
+  agy: AgyStatusView | null | undefined,
+  options: readonly ModelProviderOption[] | null
+): RoleModelProviderGroup[] {
+  const agyModels = agyModelsOf(agy);
+  const fallbackAgyModels =
+    agyModels.length > 0
+      ? agyModels
+      : (options?.find((provider) => provider.providerId === AGY_PROVIDER_ID)?.models ?? []);
+  const groups: RoleModelProviderGroup[] = [];
+  if (fallbackAgyModels.length > 0) {
+    groups.push({
+      id: AGY_PROVIDER_ID,
+      name: AGY_PROVIDER_NAME,
+      enabled: agy ? agy.enabled : true,
+      models: fallbackAgyModels.map((model) => ({ id: model.id, name: model.name })),
+    });
+  }
+  for (const provider of providers) {
+    if (provider.id === AGY_PROVIDER_ID) continue;
+    groups.push({
+      id: provider.id,
+      name: provider.name,
+      enabled: provider.enabled,
+      models: provider.models.map((model) => ({ id: model.id, name: model.name })),
+    });
+  }
+  return groups;
+}
 
 /** 思考档位控件的样子 */
 export type RoleThinking =

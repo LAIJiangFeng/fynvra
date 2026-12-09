@@ -49,8 +49,10 @@ import { Field, InlineMessage } from './common';
 import {
   normalizeRoleThinking,
   type RoleThinking,
+  roleModelProviders,
   roleThinking,
   thinkingOptions,
+  withAgyModelOptions,
   withRoleModel,
 } from './roleModel';
 import { roleToJson } from './roleTransfer';
@@ -87,6 +89,7 @@ export function RoleEditor({
   const save = useRolesStore((state) => state.save);
   const remove = useRolesStore((state) => state.remove);
   const modelOptions = useProvidersStore((state) => state.modelOptions);
+  const agy = useProvidersStore((state) => state.agy);
   const modelOptionsError = useProvidersStore((state) => state.modelOptionsError);
   const loadModelOptions = useProvidersStore((state) => state.loadModelOptions);
   const [draft, setDraft] = useState(initial);
@@ -102,7 +105,7 @@ export function RoleEditor({
   const approvalItems = toItems(APPROVAL_MODES, (mode) => t(`approval.modes.${mode}`));
   const builtin = isBuiltinRoleId(initial.id);
   const dirty = isNew || JSON.stringify(draft) !== JSON.stringify(initial);
-  const options = modelOptions?.options ?? null;
+  const options = withAgyModelOptions(modelOptions?.options ?? null, agy);
   const thinking = roleThinking(draft.model, options, modelOptionsError !== null);
 
   // 每个模型可选的思考档位：与新建会话、模型选择器同一份（sessions:model-options）
@@ -442,10 +445,12 @@ function ModelField({
   onChange: (role: Role) => void;
 }) {
   const providers = useProvidersStore((state) => state.providers);
+  const agy = useProvidersStore((state) => state.agy);
   const t = useT();
   const current = modelValue(role.model);
   const followSession = t('settings.roles.followSession');
-  const choices = providers.flatMap((provider) =>
+  const groups = roleModelProviders(providers, agy, options);
+  const choices = groups.flatMap((provider) =>
     provider.models.map((model) => ({
       value: `${provider.id}:${model.id}`,
       label: `${provider.name} / ${model.name}`,
@@ -468,7 +473,7 @@ function ModelField({
       label={t('settings.roles.model')}
       htmlFor={id}
       hint={
-        providers.length === 0
+        groups.length === 0
           ? t('settings.roles.addProviderFirst')
           : unsupported
             ? t('settings.roles.noReasoning')
@@ -498,7 +503,7 @@ function ModelField({
         <SelectContent>
           <SelectItem value="">{followSession}</SelectItem>
           {missing && <SelectItem value={missing.value}>{missing.label}</SelectItem>}
-          {providers.map((provider) => (
+          {groups.map((provider) => (
             <SelectGroup key={provider.id}>
               <SelectGroupLabel>
                 {provider.enabled

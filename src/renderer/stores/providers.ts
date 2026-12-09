@@ -1,3 +1,4 @@
+import type { AgyStatusView } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import type { ModelProviderOption } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
@@ -17,6 +18,7 @@ import type {
 export interface ProvidersState {
   /** 已脱敏：只有 hasApiKey 与末 4 位 */
   providers: ModelProviderView[];
+  agy: AgyStatusView | null;
   loaded: boolean;
   /** 最近一次读取失败的原因 */
   error: string | null;
@@ -57,21 +59,28 @@ async function safely<T>(call: () => Promise<T>): Promise<T | { ok: false; error
 
 export const useProvidersStore = create<ProvidersState>()((set, get) => ({
   providers: [],
+  agy: null,
   loaded: false,
   error: null,
   modelOptions: null,
   modelOptionsError: null,
 
   async refresh() {
-    const result = await safely(() => api.list());
+    const [result, agyResult] = await Promise.all([
+      safely(() => api.list()),
+      window.fynvra.agy ? safely(() => window.fynvra.agy.status()) : Promise.resolve(null),
+    ]);
+    const agyPatch = agyResult?.ok ? { agy: agyResult.status } : {};
     set(
       result.ok
-        ? { providers: result.providers, loaded: true, error: null }
-        : { loaded: true, error: result.error }
+        ? { providers: result.providers, ...agyPatch, loaded: true, error: null }
+        : { ...agyPatch, loaded: true, error: result.error }
     );
-    // 读过档位：服务变了（开关推理、停用、加减模型、填 key）跟着重读
+    // 读过档位：服务变了（开关推理、停用、加减模型、填 key、agy 状态变化）跟着重读
     const { modelOptions, modelOptionsError } = get();
-    if (result.ok && (modelOptions || modelOptionsError)) void get().loadModelOptions();
+    if ((result.ok || agyResult?.ok) && (modelOptions || modelOptionsError)) {
+      void get().loadModelOptions();
+    }
   },
 
   async upsert(input) {

@@ -1,8 +1,17 @@
 import type { Role, ThinkingLevel } from '@fynvra/core';
+import { AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
+import type { AgyStatusView } from '@shared/agy/types';
 import type { ModelProviderOption } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import { translatorOf } from '../../i18n';
-import { normalizeRoleThinking, roleThinking, thinkingOptions, withRoleModel } from './roleModel';
+import {
+  normalizeRoleThinking,
+  roleModelProviders,
+  roleThinking,
+  thinkingOptions,
+  withAgyModelOptions,
+  withRoleModel,
+} from './roleModel';
 
 // sessions:model-options 交来的形状；档位取自 pi 1.4.0 内置目录，自定义模型按 reasoning 标记
 const options: ModelProviderOption[] = [
@@ -201,5 +210,123 @@ describe('roleModel', () => {
       { value: 'off', label: 'off', hint: 'No thinking' },
       { value: 'medium', label: 'medium (default)', hint: 'Balanced' },
     ]);
+  });
+
+  it('角色可选服务分组在首位列出已检测/缓存的 Antigravity 模型，无模型时不占空组', () => {
+    const custom = [
+      {
+        id: 'relay',
+        name: '中转',
+        enabled: true,
+        models: [{ id: 'my-chat', name: 'my-chat' }],
+      },
+    ];
+    const emptyAgy: AgyStatusView = {
+      enabled: true,
+      binarySource: 'path',
+      auth: { status: 'unknown' },
+      cachedModels: [],
+    };
+    expect(roleModelProviders(custom, emptyAgy, options)).toEqual(custom);
+
+    const signedInAgy: AgyStatusView = {
+      enabled: true,
+      binarySource: 'path',
+      auth: {
+        status: 'signed-in',
+        version: '1.6.0',
+        models: [
+          { id: 'orchestrator-carbon', name: 'Orchestrator (Carbon)', thinkingLevels: [] },
+          {
+            id: 'gemini-4-neon',
+            name: 'Gemini 4 Neon',
+            thinkingLevels: ['low', 'medium', 'high'],
+            defaultThinking: 'medium',
+          },
+        ],
+      },
+      cachedModels: [],
+    };
+    expect(roleModelProviders(custom, signedInAgy, options)).toEqual([
+      {
+        id: AGY_PROVIDER_ID,
+        name: AGY_PROVIDER_NAME,
+        enabled: true,
+        models: [
+          { id: 'orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+      ...custom,
+    ]);
+
+    const disabledCachedAgy: AgyStatusView = {
+      enabled: false,
+      binarySource: 'path',
+      auth: { status: 'unknown' },
+      cachedModels: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon', thinkingLevels: ['low', 'high'] },
+      ],
+    };
+    expect(roleModelProviders(custom, disabledCachedAgy, null)[0]).toEqual({
+      id: AGY_PROVIDER_ID,
+      name: AGY_PROVIDER_NAME,
+      enabled: false,
+      models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    });
+  });
+
+  it('切换到 agy 模型时按思考档位能力自动清除或落定，并在停用时标记 unavailable', () => {
+    const enabledAgy: AgyStatusView = {
+      enabled: true,
+      binarySource: 'path',
+      auth: { status: 'unknown' },
+      cachedModels: [
+        { id: 'orchestrator-carbon', name: 'Orchestrator (Carbon)', thinkingLevels: [] },
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'medium', 'high'],
+          defaultThinking: 'medium',
+        },
+      ],
+    };
+    const mergedOptions = withAgyModelOptions(null, enabledAgy);
+    const prev = withModel('claude-opus-5-5', 'max');
+
+    const pickedOrchestrator = withRoleModel(
+      prev,
+      { providerId: AGY_PROVIDER_ID, modelId: 'orchestrator-carbon' },
+      mergedOptions
+    );
+    expect(pickedOrchestrator.model).toEqual({
+      providerId: AGY_PROVIDER_ID,
+      modelId: 'orchestrator-carbon',
+    });
+    expect(roleThinking(pickedOrchestrator.model, mergedOptions, false)).toEqual({
+      kind: 'unsupported',
+    });
+
+    const pickedNeon = withRoleModel(
+      prev,
+      { providerId: AGY_PROVIDER_ID, modelId: 'gemini-4-neon' },
+      mergedOptions
+    );
+    expect(pickedNeon.model).toEqual({
+      providerId: AGY_PROVIDER_ID,
+      modelId: 'gemini-4-neon',
+      thinking: 'medium',
+    });
+    expect(roleThinking(pickedNeon.model, mergedOptions, false)).toMatchObject({
+      kind: 'levels',
+      levels: ['low', 'medium', 'high'],
+      value: 'medium',
+    });
+
+    const disabledOptions = withAgyModelOptions(options, { ...enabledAgy, enabled: false });
+    expect(roleThinking(pickedNeon.model, disabledOptions, false)).toEqual({
+      kind: 'unknown',
+      reason: 'unavailable',
+    });
   });
 });
