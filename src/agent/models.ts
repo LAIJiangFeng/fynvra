@@ -9,12 +9,15 @@ import {
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ResolvedModel } from '@fynvra/agent-runtime';
 import type { ContextRuntimeSnapshot, ThinkingLevel } from '@fynvra/core';
+import { AGY_API_ID } from '@shared/agy/constants';
 import type { ModelQuery, PluginProviderSpec, ResolvedModelSpec } from '@shared/types/agent';
 import {
   type ModelThinkingCapability,
   pickThinkingLevel,
   type ThinkingSource,
 } from '@shared/types/chat';
+import { registerAgyProvider } from './agy/provider';
+import { getAgyWorkerConfig } from './agy/workerConfig';
 
 type ModelDefinition = Extract<
   NonNullable<Parameters<ModelRuntime['registerProvider']>[1]['models']>[number],
@@ -188,6 +191,28 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
           `model provider "${providerId}" is not a runtime provider key ("${MODEL_PROVIDER_PREFIX}…")`
         );
       }
+      if (spec.api === AGY_API_ID) {
+        registerAgyProvider(runtime, getAgyWorkerConfig().models, spec.modelId);
+        const model = runtime.getModel(providerId, spec.modelId);
+        if (!model) throw new Error(`model ${spec.modelId} is missing after registration`);
+        const entry = getAgyWorkerConfig().models.find((item) => item.id === spec.modelId);
+        const thinking = entry
+          ? pickThinkingLevel(
+              {
+                thinkingLevels: entry.thinkingLevels,
+                ...(entry.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
+                source: 'catalog',
+              },
+              spec.thinking
+            )
+          : undefined;
+        return {
+          runtime,
+          model,
+          windowSource: 'catalog',
+          ...(thinking ? { thinking } : {}),
+        };
+      }
       const baseUrl = spec.baseUrl ?? DEFAULT_BASE_URLS[spec.api];
       if (!baseUrl) {
         throw new Error(
@@ -219,6 +244,14 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
       };
     },
     describe(query) {
+      if (query.api === AGY_API_ID) {
+        const entry = getAgyWorkerConfig().models.find((item) => item.id === query.modelId);
+        return {
+          thinkingLevels: entry ? [...entry.thinkingLevels] : [],
+          ...(entry?.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
+          source: 'catalog',
+        };
+      }
       const { definition, source } = defineModel(runtime, query, excluded);
       return { ...capabilityOf(definition), source };
     },

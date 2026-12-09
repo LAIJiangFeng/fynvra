@@ -1,3 +1,4 @@
+import { registerAgyHandlers } from './agy';
 import { registerAppDialogHandlers } from './appDialog';
 import { registerAppPluginHandlers } from './appPlugins';
 import { registerFilesHandlers } from './files';
@@ -35,6 +36,7 @@ export function registerIpcHandlers(): void {
   registerWindowHandlers();
   registerSessionHandlers();
   registerProviderHandlers();
+  registerAgyHandlers();
   registerRoleHandlers();
   registerWorkflowHandlers();
   registerSkillHandlers();

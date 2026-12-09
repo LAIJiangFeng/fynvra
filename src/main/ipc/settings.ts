@@ -51,10 +51,15 @@ export function getSettingsFile(): SettingsFile {
 }
 
 let confirmDangerousActionsListener: ((enabled: boolean) => void) | undefined;
+let agyEnabledListener: (() => void) | undefined;
 
 /** agent host 建好时登记：「危险操作需要确认」改了就推给已打开的会话（不在这里 import sessions，避免依赖环） */
 export function onConfirmDangerousActionsChanged(listener: (enabled: boolean) => void): void {
   confirmDangerousActionsListener = listener;
+}
+
+export function onAgyEnabledChanged(listener: () => void): void {
+  agyEnabledListener = listener;
 }
 
 /** 原生主题跟随设置：窗口首帧背景、系统对话框与 prefers-color-scheme 一并切换。 */
@@ -204,6 +209,11 @@ export function registerSettingsHandlers(): void {
         applyNativeTheme(settings.preferences.theme);
         if (Object.hasOwn(patch, 'confirmDangerousActions')) {
           confirmDangerousActionsListener?.(settings.preferences.confirmDangerousActions === true);
+        }
+        if (Object.hasOwn(patch, 'agyEnabled')) {
+          agyEnabledListener?.();
+          sendToAllWindows(IPC_CHANNELS.AGY_CHANGED);
+          sendToAllWindows(IPC_CHANNELS.PROVIDERS_CHANGED);
         }
         sendToAllWindows(IPC_CHANNELS.SETTINGS_CHANGED);
       }

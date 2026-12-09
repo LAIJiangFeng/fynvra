@@ -50,6 +50,8 @@ export const IPC_CHANNELS = {
 
   /** 按工作区 / 目录 id 列出一层条目，Renderer 不传路径 */
   FILES_LIST: 'files:list',
+  /** 查询工作区 Git 状态摘要（仅传 workspaceId，不传路径） */
+  FILES_GIT_STATUS: 'files:git-status',
   /** 按 Main 签发的文件 id 只读预览内容 */
   FILES_READ: 'files:read',
   /** 按读取版本保存文本，冲突时不覆盖磁盘内容 */
@@ -181,6 +183,8 @@ export const IPC_CHANNELS = {
 
   // --- skills ---
   SKILLS_LIST: 'skills:list',
+  /** 按已登记技能 id 只读读取 SKILL.md 的完整描述与提示词正文；Renderer 只传 id */
+  SKILLS_READ: 'skills:read',
   /** 无参时 Main 弹目录选择框；传 candidateIds 时登记 skills:scan 找到的技能。Renderer 不传路径 */
   SKILLS_ADD: 'skills:add',
   SKILLS_REMOVE: 'skills:remove',
@@ -331,6 +335,14 @@ export const IPC_CHANNELS = {
   // --- usage ---
   /** 本机全部 jsonl 的用量，只接收时间范围，不接收路径 */
   USAGE_SUMMARY: 'usage:summary',
+
+  // --- agy ---
+  /** `{ refresh?: boolean }` → `AgyStatusView`；refresh=true 时实测本机 `agy acp` */
+  AGY_STATUS: 'agy:status',
+  /** 无参 / `{}` 弹文件框选择可执行文件；`{ reset: true }` 恢复自动检测 */
+  AGY_PICK_BINARY: 'agy:pick-binary',
+  /** Main → Renderer：`agy` 状态或模型缓存已变化 */
+  AGY_CHANGED: 'agy:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

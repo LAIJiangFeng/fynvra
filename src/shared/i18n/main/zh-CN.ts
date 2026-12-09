@@ -189,6 +189,7 @@ export const mainZhCN = {
     manifestReadFailed: '读取 SKILL.md 失败：{error}',
     sameName: '{name}：已登记同名技能',
     sameDir: '{name}：该目录已登记为「{other}」',
+    tooLarge: 'SKILL.md 太大（超过 512 KB），不予显示',
   },
   mcp: {
     readFailed: '读取 MCP 服务器失败：{error}',
@@ -401,5 +402,18 @@ export const mainZhCN = {
     duplicate: '已有内容相同的记忆',
     limit: '本项目记忆已达 500 条上限',
     secrets: '无法读取已知密钥，暂不能写入记忆',
+  },
+  agy: {
+    disabled: 'Google Antigravity CLI (agy) 已在设置中停用',
+    notInstalled: '未找到可用的 agy 可执行文件，请先安装 Antigravity CLI 或在设置中指定路径',
+    tooOld: '本机 agy 版本过旧（{version}），请升级到 {min} 或更高版本',
+    signedOut: 'agy 尚未登录，请在终端运行 agy 完成 Google 登录后重新检测',
+    modelsEmpty: '尚未检测到 agy 模型，请在「设置 → 模型服务」点击检测状态',
+    modelMissing: 'agy 没有模型 {model}',
+    profileForbidden: '受限渠道会话（分诊 / 值班）禁止使用本机 agy CLI，请选择普通 API 模型服务',
+    pickBinary: '选择 agy 可执行文件',
+    executableFilter: '可执行文件',
+    invalidBinary: '所选文件不是可用的普通可执行文件',
+    reservedId: 'agy-cli 是内置保留服务 id，请使用其他名称',
   },
 };

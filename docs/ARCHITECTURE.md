@@ -1058,3 +1058,21 @@ export interface McpServerEntryView extends McpServerEntry { envKeys: string[]; 
 settings-ui 还提供 `src/main/services/providers/resolveModel.ts` 导出 `createModelResolver(): ModelResolver`（形状同 9.5）。
 持久化：`userData/providers.json`（含明文 key，仅 Main）、`userData/skills.json`、`userData/mcp.json`、`userData/roles/<id>.json`、`userData/plugins.json`（§7.12）、`userData/workflows.json`（§7.13）。
 模型服务「从本机导入」（`src/main/services/providers/import/`，只读，只在用户打开导入并勾选来源时读取）：来源依次为 Claude Code（`~/.claude/settings.json`）、Codex（`~/.codex/config.toml` + `auth.json`）、CC Switch（`~/.cc-switch/cc-switch.db` 的副本）、pi（`<agent-dir>/models.json` + `auth.json`，`<agent-dir>` = `PI_CODING_AGENT_DIR`，缺省 `~/.pi/agent`；平时不读 `~/.pi`）。pi 只导入协议受支持且有模型的 provider，名称取 provider 键名；只覆盖内置服务地址等不完整的条目跳过并提示。key 优先取 auth.json 里 `type: 'api_key'` 的条目，其次 models.json 的 `apiKey`；`$NAME` / `${NAME}` 取环境变量（缺失则视为无 key 并提示），`$$` / `$!` 转义；`!command` 形式的 key **绝不执行**，视为无 key 并提示手动填写。明文 key 只在 Main 内存，Renderer 只拿脱敏候选；warning 不带 key 与配置原文。
+
+### 9.7 本机 `agy acp`（Google Antigravity CLI，内置服务 `agy-cli`）
+
+- **定位与运行时模型**：通过 `agy acp --disable-telemetry --include-default-customizations=false`（stdio JSON-RPC 2.0）将用户本机已登录的 Google Antigravity CLI 接入 Fynvra。它不新增 npm 依赖，不取代 `pi`，而是注册为内置运行时服务（服务 id `agy-cli`、运行时键 `fynvra-agy-cli`、协议 `api: 'agy-acp'`、`streamSimple: streamAgy`），经 `AsyncLocalStorage` `AgySessionBridge` 挂在原生 pi `AgentSession` 上。
+- **二进制发现与按需探测**（`src/main/services/agyProbe.ts` + `src/agent/agy/launch.ts` / `probe.ts`）：
+  - 寻址顺序：`preferences.agyBinaryPath`（只能经 Main 文件框写入）→ `PATH`（Windows 先找 `agy.exe`，再找 `agy`）→ 默认安装目录（Windows `%LOCALAPPDATA%\agy\bin\agy.exe`，POSIX `~/.local/bin/agy`）。
+  - 禁止在启动或窗口聚焦时自动探测（未登录会弹出浏览器）；仅在设置页点击检测或选定自定义文件后，在系统临时空目录跑 `initialize` + `session/new`（不调 `authenticate`），识别版本（要求 `>= 1.5.1`）、登录态、订阅档位（如 `Google AI Ultra`）和模型清单，以及由 `models.availableModels` 推导的各模型思考档位（如 `Orchestrator` 系列无思考档位、`Gemini 4 Neon` 为 `low/medium/high/xhigh`）。
+  - 探测到的模型清单持久化在 `userData/agy-models-cache.json`（不进 `settings.json`）。重启后在 `unknown` 状态且 `agyEnabled !== false` 时读取缓存列出模型。
+- **IPC 与设置契约**（`agy` 域三处同步：`src/shared/types/ipc.ts`、`src/main/ipc/agy.ts`、`src/preload/domains/agy.ts`）：
+  - `preferences.agyEnabled?: boolean`（缺省启用，`settings:update` 可改）；`preferences.agyBinaryPath?: string`（`settings:update` 拒绝此字段，Renderer 绝不传路径）。
+  - `agy:status { refresh?: boolean }` → `IpcResult<AgyStatusView>`；`agy:pick-binary`（`undefined | {} | { reset: true }`）→ `IpcResult<AgyStatusView> | { ok: false; code: 'canceled'; error: string }`；推送 `agy:changed`。
+  - Main 通过进程级命令 `set-agy-config { binaryPath?, models }` 同步给 agent worker。用户新建/编辑自定义服务时拒绝保留 id `agy-cli`。
+- **会话桥接、工具注入与安全边界**（`src/agent/agy/` + `src/shared/agy/`）：
+  - **本地回环 Host MCP**：`hostMcp.ts` 用原生 `node:http` 监听 `127.0.0.1:0/mcp`，为每个活跃 `agy` 会话签发 32 字节随机 Bearer token（关闭即吊销），将 Fynvra 工具（编排 / Worker 汇报 / 项目记忆 / `fynvra_config` / `write_plan` / `write_doc` 等）及角色挂载的扩展/MCP 工具经 `session/new` `mcpServers` 暴露给 `agy`。受 30,000 B（UTF-8）工具声明预算约束：核心编排/Worker/记忆/配置工具优先直挂，超出部分通过 `fynvra_tool_search` / `fynvra_tool_call` 懒加载，回调直接在会话内执行并经过 Fynvra `ApprovalGate`。
+  - **角色工具边界与三档审批**（`src/shared/agy/permission.ts`）：`mcp_fynvra_*` 在 ACP 层放行交由内部 `ApprovalGate` 把关；`tools: 'orchestrator' | 'readonly'` 自动拒绝 `agy` 内置写文件/删除/移动/执行命令；有 Fynvra 编排或 Worker 契约时自动拒绝 `agy` 原生子代理/swarm 工具（`invoke_subagent` 等）；`planMode` 仅允许 `.md`/`.markdown` 文档写改；其余遵循 `supervised` / `auto-edits` / `full` 与保护命令底线。
+  - **进程生命周期与代理**：Windows 下 `spawn` 不设 `detached` 并设 `windowsHide: true`，退出或切回非 `agy` 模型时先 `taskkill /PID <pid> /T /F` 杀进程树并等退出再关 `stdin`；继承会话 `networkProxy` 环境；`AGY_CLI_DISABLE_AUTO_UPDATE=true`。
+  - **隔离与旁路**：`fs/read_text_file` 仅放行 `cwd`、`attachmentsDir` 和角色挂载的技能目录真实路径；`message_end` 将 `agy` 已执行的内置工具归一化（`read_file→read`、`edit_file→edit`、`write_file→write`、`run_command→bash`、`grep_search→grep`、`find_by_name→find`、`list_dir→ls`）并拆成 `assistant(toolCall) + toolResult` 写入 pi `.jsonl`；`<agentDir>/sessions/agy-sessions.json` 记录 `sessionId -> agySessionId` 供 `session/resume`，首次切入已有普通历史的会话时在首条 prompt 补有限前序摘录。
+  - **明确限制**：`profile === 'triage' | 'restricted'` 渠道档位会话禁止使用 `agy-acp`；`agy-acp` 不参与 pi 自动压缩 / Magic Context、不探测 `modelLimits`、跳过 `suggestReply` 与 `completeText`。

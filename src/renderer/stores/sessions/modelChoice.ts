@@ -6,7 +6,6 @@ import {
   pickThinkingLevel,
   type SessionModelRef,
 } from '@shared/types/chat';
-import type { ProviderApi } from '@shared/types/llm';
 import type { T } from '../../i18n';
 
 // 新建会话弹层与模型选择器的选择逻辑（纯函数；不碰 store 与 DOM，便于在 node 环境测试）
@@ -138,7 +137,11 @@ export function modelLabel(
  */
 export function describedThinking(
   providers: readonly ModelProviderOption[],
-  { api, modelId, providerId }: { api: ProviderApi; modelId: string; providerId?: string }
+  {
+    api,
+    modelId,
+    providerId,
+  }: { api: ModelProviderOption['api']; modelId: string; providerId?: string }
 ): ModelOption | undefined {
   const own = providers.find((provider) => provider.providerId === providerId);
   const saved = own?.api === api ? own.models.find((model) => model.id === modelId) : undefined;

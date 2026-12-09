@@ -1,5 +1,8 @@
 import { errorMessage } from '@shared/guards';
 import { type AgentWorkerEvent, parseAgentCommand } from '@shared/types/agent';
+import { closeHostMcp } from './agy/hostMcp';
+import { closeAllAgySessions } from './agy/registry';
+import { setAgyWorkerConfig } from './agy/workerConfig';
 import { createModelRegistry, createWorkerModelRuntime, type ModelRegistry } from './models';
 import { completeText, createPiSessionFactory } from './piSession';
 import { createPluginLookupTracker } from './pluginLookups';
@@ -81,6 +84,11 @@ const supervisor = new SessionSupervisor({
   },
   completeText: async ({ model, ...input }, signal) =>
     completeText(await (await modelRegistry()).resolve(model), input, signal),
+  onAgyConfig: (config) => setAgyWorkerConfig(config),
+  onShutdown: async () => {
+    await closeAllAgySessions();
+    await closeHostMcp();
+  },
 });
 
 function endpointOf(baseUrl: string): string {
