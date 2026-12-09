@@ -127,13 +127,13 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
               render={
                 <button
                   type="button"
-                  className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-2 text-[13px] text-muted-foreground leading-none outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[popup-open]:text-foreground"
+                  className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-2 text-[13px] text-muted-foreground leading-normal outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[popup-open]:text-foreground"
                 />
               }
             />
           }
         >
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 truncate py-0.5">
             {label ? (
               <>
                 <span className="font-medium text-foreground/90">{label.model}</span>
