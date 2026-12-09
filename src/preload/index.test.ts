@@ -29,6 +29,7 @@ describe('preload bridge', () => {
       'agy',
       'appDialog',
       'appPlugins',
+      'browser',
       'files',
       'git',
       'instructions',

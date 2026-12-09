@@ -38,6 +38,10 @@ export {
 } from './events/normalize';
 export { type ExecFn, type ExecOptions, type ExecResult, nodeExec } from './exec';
 export {
+  type BrowserHost,
+  type BrowserInspectConsoleItem,
+  type BrowserInspectInput,
+  type BrowserInspectOutput,
   type CleanupWorktreeInput,
   type CleanupWorktreeOutput,
   type ConfigHost,
@@ -91,6 +95,12 @@ export {
   type RoleResourcePaths,
   type RoleSession,
 } from './session/createRoleSession';
+export {
+  BROWSER_INSPECT_TOOL_NAME,
+  BROWSER_TEXT_MAX_CHARS,
+  BROWSER_WAIT_MAX_MS,
+  createBrowserInspectTool,
+} from './tools/browserTool';
 export {
   CONFIG_ACTIONS,
   CONFIG_TOOL_NAME,

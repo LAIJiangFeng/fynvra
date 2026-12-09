@@ -95,6 +95,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     configHost,
     triageHost,
     memoryHost,
+    browserHost,
     approval,
     onMaxOutputLearned,
   }) => {
@@ -177,6 +178,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
               memory: { host: memoryHost, index: spec.memory.index, write: spec.memory.write },
             }
           : {}),
+        browserHost: spec.profile ? null : (browserHost ?? null),
         // 操作通知不依赖人工审批；钩子缺省时工具仍按角色权限执行。
         ...(approval
           ? {

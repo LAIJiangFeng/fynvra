@@ -1,4 +1,9 @@
-import { type Preferences, type PreferencesResult, sidebarOpenOf } from '@shared/types/settings';
+import {
+  browserLayoutModeOf,
+  type Preferences,
+  type PreferencesResult,
+  sidebarOpenOf,
+} from '@shared/types/settings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSettingsStore, type PreferencesBridge } from './createSettingsStore';
 
@@ -236,5 +241,60 @@ describe('左栏开合（sidebarOpen）', () => {
     untouched.getState().openSidebar();
     await settle();
     expect(fresh.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('closeSidePanel 与 browserLayoutMode', () => {
+  it('closeSidePanel：展开时收起并落盘；已收起时不重复写入', async () => {
+    const { api, update } = bridge(async () => ({
+      ok: true,
+      preferences: { theme: 'system', sidePanelOpen: true },
+    }));
+    const store = createSettingsStore(api);
+    await settle();
+
+    store.getState().closeSidePanel();
+    await settle();
+    expect(store.getState().sidePanelOpen).toBe(false);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({ theme: 'system', sidePanelOpen: false });
+
+    store.getState().closeSidePanel();
+    await settle();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('browserLayoutMode：未设时不写盘（默认 split），切换后落盘并可重水合', async () => {
+    let disk: PreferencesResult = {
+      ok: true,
+      preferences: { theme: 'system', sidePanelOpen: true },
+    };
+    const { api, update } = bridge(async () => disk);
+    const store = createSettingsStore(api);
+    await settle();
+    expect(store.getState().browserLayoutMode).toBeUndefined();
+    expect(browserLayoutModeOf(store.getState())).toBe('split');
+
+    store.getState().setBrowserLayoutMode('tab');
+    await settle();
+    expect(browserLayoutModeOf(store.getState())).toBe('tab');
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({
+      theme: 'system',
+      sidePanelOpen: true,
+      browserLayoutMode: 'tab',
+    });
+
+    // 重复设为同一模式不再写入
+    store.getState().setBrowserLayoutMode('tab');
+    await settle();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    disk = {
+      ok: true,
+      preferences: { theme: 'system', sidePanelOpen: true, browserLayoutMode: 'split' },
+    };
+    await store.persist.rehydrate();
+    expect(browserLayoutModeOf(store.getState())).toBe('split');
   });
 });

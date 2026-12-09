@@ -1367,3 +1367,69 @@ describe('createRoleSession project memory', () => {
     );
   });
 });
+
+describe('createRoleSession browserHost', () => {
+  const browserHost = () => ({
+    inspect: vi.fn(async () => ({
+      ok: true as const,
+      hasPage: true,
+      url: 'http://localhost:5173/',
+      title: 'Dev',
+      loading: false,
+    })),
+  });
+
+  it('registers browser_inspect for normal sessions across tool policies and excludes it for profile sessions', async () => {
+    const normalAll = await open({ role: role({ tools: 'all' }), browserHost: browserHost() });
+    expect(normalAll.session.getActiveToolNames()).toContain('browser_inspect');
+
+    const normalOrch = await open({
+      role: role({ tools: 'orchestrator' }),
+      host: orchestrationHost(),
+      browserHost: browserHost(),
+    });
+    expect(normalOrch.session.getActiveToolNames()).toContain('browser_inspect');
+
+    const triage = await open({
+      role: role({}),
+      profile: 'triage',
+      triageHost: { triageReport: vi.fn(async () => ({ ok: true as const })) },
+      browserHost: browserHost(),
+    });
+    expect(triage.session.getActiveToolNames()).not.toContain('browser_inspect');
+
+    const restricted = await open({
+      role: role({ tools: 'all' }),
+      profile: 'restricted',
+      browserHost: browserHost(),
+    });
+    expect(restricted.session.getActiveToolNames()).not.toContain('browser_inspect');
+  });
+
+  it('gates browser_inspect under the network approval kind', async () => {
+    const host = browserHost();
+    const request = vi.fn(async () => 'allow' as const);
+    const { session } = await open({
+      role: role({ tools: 'readonly', approvalMode: 'supervised' }),
+      browserHost: host,
+      approval: { request },
+    });
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall('browser_inspect', { url: 'http://localhost:5173' }, { id: 'b1' })],
+        { stopReason: 'toolUse' }
+      ),
+      fauxAssistantMessage('done'),
+    ]);
+    await session.prompt('Check localhost');
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: 'browser_inspect',
+        kind: 'network',
+        detail: 'http://localhost:5173',
+      }),
+      expect.anything()
+    );
+    expect(host.inspect).toHaveBeenCalledTimes(1);
+  });
+});

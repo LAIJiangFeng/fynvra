@@ -2,6 +2,7 @@ import { ORCHESTRATION_TOOL_METHODS, type OrchestrationHost } from '@fynvra/agen
 import type { AgentWorkerEvent, HostCallResult } from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  browserHostProxy,
   createHostInvoker,
   defaultHostCallTimeout,
   HOST_CALL_DEFAULT_TIMEOUT_MS,
@@ -223,5 +224,23 @@ describe('host proxies', () => {
       signal
     );
     expect(Object.keys(host).sort()).toEqual(['feedback', 'history', 'search', 'write']);
+  });
+
+  it('forwards BrowserHost inspect calls via browser host kind', async () => {
+    const call = vi.fn<HostCall>(async () => ({
+      ok: true,
+      hasPage: false,
+      url: '',
+      title: '',
+      loading: false,
+    }));
+    const host = browserHostProxy(call);
+    const signal = new AbortController().signal;
+    await host.inspect({ url: 'http://localhost:5173', reload: true }, signal);
+    expect(call).toHaveBeenLastCalledWith(
+      'inspect',
+      { url: 'http://localhost:5173', reload: true },
+      signal
+    );
   });
 });

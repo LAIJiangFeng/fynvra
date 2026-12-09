@@ -1,5 +1,6 @@
 import type { Language } from '@shared/i18n';
 import {
+  type BrowserLayoutMode,
   DEFAULT_PREFERENCES,
   type Preferences,
   parsePreferences,
@@ -17,9 +18,12 @@ export interface SettingsState extends Preferences {
   setTheme(theme: ThemeMode): void;
   setLanguage(language: Language): void;
   toggleSidePanel(): void;
+  /** 收起右侧面板；已经收起时什么都不做（不落盘） */
+  closeSidePanel(): void;
   toggleSidebar(): void;
   /** 展开左栏；已经展开时什么都不做（不落盘） */
   openSidebar(): void;
+  setBrowserLayoutMode(mode: BrowserLayoutMode): void;
 }
 
 /**
@@ -57,21 +61,34 @@ export function createSettingsStore(api: PreferencesBridge) {
         setTheme: (theme) => set({ theme }),
         setLanguage: (language) => set({ language }),
         toggleSidePanel: () => set((state) => ({ sidePanelOpen: !state.sidePanelOpen })),
+        closeSidePanel: () => {
+          if (get().sidePanelOpen) set({ sidePanelOpen: false });
+        },
         toggleSidebar: () => set((state) => ({ sidebarOpen: !sidebarOpenOf(state) })),
         openSidebar: () => {
           if (!sidebarOpenOf(get())) set({ sidebarOpen: true });
+        },
+        setBrowserLayoutMode: (browserLayoutMode) => {
+          if (get().browserLayoutMode !== browserLayoutMode) set({ browserLayoutMode });
         },
       }),
       {
         name: 'preferences',
         version: SETTINGS_VERSION,
         storage,
-        // 左栏没切换过、语言没选过时不写（按展开、跟随系统）；切换过就一直写，Main 按字段合并
-        partialize: ({ theme, sidePanelOpen, sidebarOpen, language }): Preferences => ({
+        // 左栏、浏览器布局与语言没切换过时不写；切换过就一直写，Main 按字段合并
+        partialize: ({
+          theme,
+          sidePanelOpen,
+          sidebarOpen,
+          language,
+          browserLayoutMode,
+        }): Preferences => ({
           theme,
           sidePanelOpen,
           ...(sidebarOpen !== undefined ? { sidebarOpen } : {}),
           ...(language ? { language } : {}),
+          ...(browserLayoutMode !== undefined ? { browserLayoutMode } : {}),
         }),
         merge: (persisted, current) => ({ ...current, ...parsePreferences(persisted) }),
         onRehydrateStorage: () => (_state, error) => {

@@ -72,6 +72,11 @@ describe('describeTool', () => {
   it('工具名按界面语言', () => {
     expect(describeTool('bash', { command: 'ls' }, en).label).toBe('Command');
     expect(describeTool('report_done', {}, en).label).toBe('Report result');
+    expect(describeTool('browser_inspect', { url: 'http://localhost:5173' }, zh)).toEqual({
+      label: '浏览预览',
+      family: 'builtin',
+      summary: 'http://localhost:5173',
+    });
   });
 
   it('编排工具与 worker 工具归类', () => {

@@ -15,6 +15,8 @@ describe('approvalKindOf', () => {
     ['write', 'file-write'],
     ['edit', 'file-edit'],
     ['apply_patch', 'file-edit'],
+    ['web_fetch', 'network'],
+    ['browser_inspect', 'network'],
     ['mcp__docs__search', 'mcp'],
     ['mcp__github__create_issue', 'mcp'],
   ])('%s → %s', (toolName, kind) => {
@@ -117,6 +119,30 @@ describe('describeToolCall', () => {
     const long = describeToolCall('mcp__docs__search', 'mcp', { query: 'x'.repeat(5_000) });
     expect(long.detail.length).toBeLessThanOrEqual(2_000);
     expect(long.detail.endsWith('…')).toBe(true);
+  });
+
+  it('describes network tools with URL or current browser preview', () => {
+    expect(describeToolCall('web_fetch', 'network', { url: 'https://example.com/docs' })).toEqual({
+      title: 'web_fetch (network access)',
+      detail: 'https://example.com/docs',
+    });
+    expect(describeToolCall('browser_inspect', 'network', {})).toEqual({
+      title: 'browser_inspect (network access)',
+      detail: 'Current workspace browser preview',
+    });
+    expect(describeToolCall('browser_inspect', 'network', { reload: true })).toEqual({
+      title: 'browser_inspect (network access)',
+      detail: 'Current workspace browser preview (reload)',
+    });
+    expect(
+      describeToolCall('browser_inspect', 'network', {
+        url: 'http://localhost:5173',
+        reload: true,
+      })
+    ).toEqual({
+      title: 'browser_inspect (network access)',
+      detail: 'http://localhost:5173 (reload)',
+    });
   });
 
   it('falls back to the argument preview when the expected field is missing', () => {

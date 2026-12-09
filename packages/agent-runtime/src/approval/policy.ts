@@ -1,5 +1,6 @@
 import type { ApprovalMode } from '@fynvra/core';
 import { asRecord } from '../tools/args';
+import { BROWSER_INSPECT_TOOL_NAME } from '../tools/browserTool';
 import { CONFIG_TOOL_NAME, describeConfigAction, isConfigMutation } from '../tools/configTool';
 import { truncateHeadChars } from '../tools/result';
 
@@ -34,6 +35,7 @@ const TOOL_KINDS = new Map<string, ApprovalKind>([
   ['apply_patch', 'file-edit'],
   ['write_doc', 'file-write'],
   ['web_fetch', 'network'],
+  [BROWSER_INSPECT_TOOL_NAME, 'network'],
 ]);
 
 const MODE_KINDS: Record<ApprovalMode, readonly ApprovalKind[]> = {
@@ -68,6 +70,15 @@ export function describeToolCall(
   input: unknown
 ): ToolCallDescription {
   if (kind === 'network') {
+    if (toolName === BROWSER_INSPECT_TOOL_NAME) {
+      const targetUrl = urlOf(input);
+      const reload = asRecord(input).reload === true;
+      const base = targetUrl ?? 'Current workspace browser preview';
+      return {
+        title: `${toolName} (network access)`,
+        detail: reload ? `${base} (reload)` : base,
+      };
+    }
     // detail 是完整 URL（不截断），供人核对；取不到 URL 时退回参数预览
     return {
       title: `${toolName} (network access)`,

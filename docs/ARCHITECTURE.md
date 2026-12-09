@@ -184,6 +184,7 @@ export interface Message {
     approval?: ApprovalPolicyHooks;     // 按 role.approvalMode 拦截 tool_call 的人工审批通道；不提供时需审批的调用一律拒绝
     profile?: SessionProfile;           // 'triage' | 'restricted'（§7.14）；来自会话记录，缺省为普通会话
     memory?: { host: MemoryHost; index: string; write: boolean }; // 项目记忆（§7.15）；档位会话忽略
+    browserHost?: BrowserHost | null;   // 内置开发预览浏览器宿主（§7.16）；档位会话忽略
   }
   // 插件：resourcePaths.extensions 传给 DefaultResourceLoader 的 additionalExtensionPaths，仍保持 noExtensions: true
   // （不发现磁盘上其他扩展）；扩展加载错误并入 RoleSession.warnings
@@ -240,7 +241,7 @@ export interface Message {
     - 代理：用会话加载时的代理快照（§7.7，默认跟随系统代理，地址由 Main 解析后随 `SpawnSessionSpec.networkProxy` 下发），`createRoleSession` 把 `options.commandEnv ? options.commandEnv(process.env) : process.env` 作为 `proxyEnv` 交给工具；设置或系统代理修改后新加载的会话才生效。
     - 本机回环开关：`preferences.webFetchAllowLoopback`（默认关闭）→ spawn spec `webFetchAllowLoopback?: true`（与代理一样每次构建 spec 时读取，之后新加载的会话生效）→ `createRoleSession({ webFetch: { allowLoopback } })` → `createWebFetchTool({ allowLoopback })`。开启后只放行回环：主机名 `localhost` / `*.localhost` 与回环 IP 字面量（`127/8`、`::1`、`::ffff:127.x.x.x`），其余拦截规则不变；URL 主机本身须是回环名或回环字面量，公网域名解析到回环仍拒绝；重定向按当前这一跳判定：只有从回环页面才能重定向到回环，公网页面不能重定向到本机（回环 → 公网 → 回环同样拒绝）；回环目标始终直连不走代理（lookup 只接受回环地址），结果不进缓存。关闭时行为不变，拒绝本机地址的错误文本提示可在「设置 → 通用」开启。
     - 不做：联网搜索 `web_search`（未实现）、浏览器自动化 / JavaScript 渲染 / 截图 / 页面交互、复用 Cookie 或登录态、读取 PDF / Word、用辅助模型总结网页、按角色开关 / 域名白名单 / 记住域名审批、按目标 URL 逐个解析 PAC、SOCKS 代理。
-  - 审批门（`createApprovalGate`）：类别为命令 `command`（bash / powershell / run_checks）、文件写改 `file-write` / `file-edit`（write / edit / apply_patch）、`mcp`（MCP 工具）、`network`（`web_fetch`，详情显示完整 URL）、`plugin`（插件注册的工具，详情显示工具名和参数预览）。`plugin` 由审批门选项 `pluginTools?: () => ReadonlySet<string>`（实时读取）判定，只用于 `approvalKindOf` 判不出类别的工具；被插件覆盖的内置工具名仍按原类别（如 bash 仍是 command）。`ApprovalKind` 在 runtime 与 shared 两边同形。档位：`supervised` 审批 command、file-write、file-edit、mcp、network、plugin；`auto-edits` 审批 command、mcp、network、plugin；`full` 放行普通操作。计划模式（§7.10）下 plugin 与 mcp 一样不论档位都要人确认，network 照档位处理。保护底线（`rm -rf`、`Remove-Item -Recurse`、`del /s`、`git push`、`git reset --hard`、包管理器 `publish`）在 `supervised` / `auto-edits` 下都要人确认，`allowSession` 不豁免；`full` 下由审批门选项 `confirmProtected?: () => boolean`（实时读取，缺省或读取失败视为 true）决定，为 false 时直接放行。宿主链路：`preferences.confirmDangerousActions`（默认关闭）→ spawn spec `confirmDangerousActions?: true`，设置变更时 Main 向 worker 里的所有会话发 `set-confirm-dangerous-actions`，已打开的会话从下一次工具调用起生效；计划模式的确认不受它影响；10 分钟未答复、回合中止、通道缺失或断连按 deny，拒绝以可读文本作为工具结果返回模型。`allow` 放行一次；`allowSession` 按 kind + 工具名缓存，从 full 切回更严档位清空缓存；切档位不自动答复已有请求。
+  - 审批门（`createApprovalGate`）：类别为命令 `command`（bash / powershell / run_checks）、文件写改 `file-write` / `file-edit`（write / edit / apply_patch）、`mcp`（MCP 工具）、`network`（`web_fetch` / `browser_inspect`，详情显示完整 URL 或当前预览状态）、`plugin`（插件注册的工具，详情显示工具名和参数预览）。`plugin` 由审批门选项 `pluginTools?: () => ReadonlySet<string>`（实时读取）判定，只用于 `approvalKindOf` 判不出类别的工具；被插件覆盖的内置工具名仍按原类别（如 bash 仍是 command）。`ApprovalKind` 在 runtime 与 shared 两边同形。档位：`supervised` 审批 command、file-write、file-edit、mcp、network、plugin；`auto-edits` 审批 command、mcp、network、plugin；`full` 放行普通操作。计划模式（§7.10）下 plugin 与 mcp 一样不论档位都要人确认，network 照档位处理。保护底线（`rm -rf`、`Remove-Item -Recurse`、`del /s`、`git push`、`git reset --hard`、包管理器 `publish`）在 `supervised` / `auto-edits` 下都要人确认，`allowSession` 不豁免；`full` 下由审批门选项 `confirmProtected?: () => boolean`（实时读取，缺省或读取失败视为 true）决定，为 false 时直接放行。宿主链路：`preferences.confirmDangerousActions`（默认关闭）→ spawn spec `confirmDangerousActions?: true`，设置变更时 Main 向 worker 里的所有会话发 `set-confirm-dangerous-actions`，已打开的会话从下一次工具调用起生效；计划模式的确认不受它影响；10 分钟未答复、回合中止、通道缺失或断连按 deny，拒绝以可读文本作为工具结果返回模型。`allow` 放行一次；`allowSession` 按 kind + 工具名缓存，从 full 切回更严档位清空缓存；切档位不自动答复已有请求。
   - worker 先发 `approval-request`（kind / title / detail / expiresAt）给 Main 登记，再发 `approval_request` 会话事件；请求等待 `allow` / `allowSession` / `deny`。Main 校验 session / request id、generation、有效期与一次响应，维持 `waiting-approval` 并推送 `sessions:approval-request`；Stop、超时、结算、销毁时撤下请求，迟到 / 重复 / 旧 generation 答复不能执行工具。OS 桌面审批通知继续遵循 `askAndApproval` 偏好并按 request id 去重，不等待启动静默期或合并窗口，聚焦当前会话也提醒一次；点击只定位会话。
   - Renderer 保留会话内审批卡和三档权限选择，只移除 App 顶部跨会话全局审批横幅及其详情弹窗（ApprovalAttention）。`tool_notice` 仅保留历史解析兼容，新执行路径不以通知替代审批。持久化 `waiting-approval` 沿用重启后归 idle 的恢复规则（原 worker 已不存在），不重放未执行的旧工具；实时等待状态保持真实审批状态。源码修改不会热更新已安装应用或原进程里的待答复调用。
 - 编排工具（仅 orchestrator 角色，pi `ToolDefinition`，参数 schema 完整类型，归一化先于校验）：
@@ -252,6 +253,7 @@ export interface Message {
   agentHost 在显式 / 角色 / 主会话 / 默认模型落定后复用 `supportsFastMode` 过滤覆盖值，会话记录及 spawn spec 只带协议允许的 Fast；不支持时同模型正常启动，不改 provider、thinking 或审批。工具结果只展示 `fast requested`（true 为 `auto-if-supported`），不把 Task 请求冒充生效状态。
 - `fynvra_config { action, ... }`（`tools/configTool.ts`）：所有会话（orchestrator 与 worker，任何策略）都有，让 agent 应用户在对话里的要求配置 Fynvra。action：`list`、`skill_install`（本地目录原地登记，同「设置」；git / GitHub URL 浅克隆到 `userData/skills/`；`path` 解析符号链接后须在来源内，清单由 `readSkillManifest` 校验；可同时加到若干角色）、`role_set_skills`、`role_upsert`（经 `parseRole` 校验；已有角色只覆盖传入的字段，`null` 清空可选字段；拒绝内置角色；传入的技能 / MCP / 插件 id 必须存在）、`role_remove`（只删自定义角色）、`mcp_upsert` / `mcp_remove`、`workflow_upsert` / `workflow_remove`、`plugin_install` / `plugin_enable` / `plugin_disable`。工具经 `host-invoke`（`kind: 'config'`，`method: 'configure'`）交给 Main 的 `createConfigHost`（`src/main/services/configHost/`），它用「设置」IPC handler 的同一批服务实例与校验（`parseMcpUpsert`、`parseWorkflow`、`parseRole`、`installPlugin` / `setPluginEnabled`）并发同样的 `*:changed` 广播，没有第二条持久化路径。审批：`list` 只读，其余 action 归为 `command`（按会话档位），审批条标题「Change Fynvra settings」、详情是一句话描述（只带名字与 env / header 键名）。密钥：结果里 MCP 只给 `toMcpServerView`；`redactToolArgs`（shared）在 supervisor 发出 `tool_start` / `approval_request` 前、以及历史投影时把参数里的 env / headers 值换成掩码。
 - 项目记忆工具 `project_memory_write` / `project_memory_search` / `project_memory_feedback`、按需历史工具 `project_memory_history` 与 `<project_memory>` 注入：由 `createRoleSession` 的 `memory` 选项装配，经 `host-invoke`（`kind: 'memory'`）交给 Main，契约见 §7.15。
+- 内置浏览器工具 `browser_inspect { url?, reload?, screenshot?, include_text?, include_console?, wait_ms? }`：由 `createRoleSession` 的 `browserHost` 选项装配给所有非档位会话（`orchestrator` / `readonly` / `all` 策略，不含 `triage` / `restricted`），经 `host-invoke`（`kind: 'browser'`，`method: 'inspect'`）交给 Main 的 `BrowserService`，归入 `network` 审批类别；在 `agy` Host MCP 中列入 `CORE_TOOL_PRIORITY` 直挂；契约见 §7.16。
 - worker 工具：`ask_coordinator { question }`（阻塞直到 reply 或超时，返回答复文本）、`report_done { outcome: 'succeeded' | 'failed', summary, files_modified? }`。本地 guard 每个真实 agent run 只允许成功报告一次，Main 每个 Dispatch 只结算一次，重复/并发报告及已被新尝试取代的旧报告均拒绝。`reject_work` 在写入任何新尝试 / 任务 / 指令之前同步检查 worker 是否阻塞于 `ask_coordinator`；若有待答问题，立即报错，要求先 `send_to_worker` 回答、待旧 run 结束后再打回，不能伪造答复或自动停止 worker。检查到新 attempt 插入之间不让出执行。`reject_work` 显式传 Main launcher 的 `{ freshAttempt: true, signal }`，反馈等待旧 run 真正 idle 后才作为新 prompt 发出；取消信号贯穿串行排队、idle 等待与投递，排队 / idle 等待可立即取消并移除 waiter / listener，等待前及 spawn 后发送前再次核验，取消后不得迟到投递。投递前取消 / 失败清理 instruction 与 pendingDispatches，仅回滚自己仍 current 且 in-progress 的新尝试，不覆盖并发结算 / 清理；实际投递后取消不撤销已开始的尝试。普通 `send_to_worker` 指令仍及时投递并返回，不等待 idle，以便协调者能回答 worker 随后提出的问题；pi 的 streaming `followUp` 会在旧 run 内消费，不保证重跑 `before_agent_start`，不能用它开启重试。WorkerHost 在 run 首次工具调用时绑定到固定 attempt（避开初始 Dispatch 尚未落库的窗口），直到下一次真实新 run 才重新绑定，旧调用不能结算新 attempt。
 - Fast（会话级优先服务）：`SessionModelRef.fastMode` 随会话记录与 last-used 持久化，与 thinking 独立。piSession 在会话自己的
   `agent.onPayload` 上组合 `service_tier: 'priority'`（仅 `openai-responses` / `openai-completions`；保留扩展的 payload 变换），
@@ -832,6 +834,35 @@ interface MemoryHost {
 #### 明确不做
 
 - 不做历史回填、第二份历史库、后台历史扫描、语义向量、团队共享、云同步、导入导出、逐条审批，不启用 Magic 自带记忆。
+
+### 7.16 内置开发预览浏览器
+
+为前端与全栈本地开发提供与对话左右并排的预览视口、人工一键截图/报错入对话以及 AI `browser_inspect` 自主查看能力。
+
+- **行为差异**：
+  - 中央工作区 `FileWorkspace` 顶部标签栏提供「浏览器」开关（以及 `+` 菜单入口），布局模式持久化在 `Preferences.browserLayoutMode?: 'split' | 'tab'`（`settings.json`，缺省默认 `'split'`）：
+    - `'split'`（左右分屏，默认）：在左侧工作区内容（对话 / 文件 / Diff / 终端）右侧并排渲染内置浏览器分屏，支持可拖拽分隔条调宽与双击恢复 50% 宽度；每次从非分屏状态进入左右分屏（含用户切换或 AI `browser_inspect` 自动打开）时自动收起右侧 `SidePanel`（不阻止用户之后手动重新展开）。
+    - `'tab'`（顶部全宽标签页）：在 `WorkspaceTabStrip` 插入可拖拽排序的 `'browser'` 虚拟标签（不持久化到 `workspaceUi` 磁盘快照，紧跟 `'chat'` 之后），点击后整块展示全宽 `BrowserPane`；支持工具栏按钮、标签右键菜单或将 `'browser'` 标签拖入右侧半屏切回左右分屏（并恢复之前激活的左侧标签）。非活跃态时凭 `active` 标记隐藏原生 `WebContentsView`；布局模式切换卸载/挂载同提交时用 `useLayoutEffect` 清理旧视图再同步新矩形。
+  - 工具栏支持地址输入（`:端口` / `localhost:端口` / IP 回环补 `http://`，普通域名补 `https://`）、后退/前进/刷新/停止、DevTools 独立窗口开关、外部浏览器打开、「截图与页面抓取」（进入 `BrowserCaptureOverlay` 定格画布，支持抓取 DOM、父子层级切换、复制元素信息、区域裁剪、点击打点注释及红框/箭头/画笔/文字绘制，完成后经 `<canvas>` 合成图并连同选中 DOM/批注一并填入草稿与聚焦输入框）和「报错发到对话」（Console 报错/警告与加载错误环形缓冲，可浮层查看/清空或一键拼入输入框草稿）。
+  - AI 侧通过 `browser_inspect` 查看当前工作区预览页面或打开/跳转到指定 `http(s)`（含本机回环地址并自动开启该工作区预览分屏），读取页面元数据、Console Error/Warning、渲染后可见文本（`--- BEGIN UNTRUSTED BROWSER CONTENT ---` 包裹）与视口截图（image block）。
+- **IPC 与 Host 协议**：
+  - 领域 `browser`（channels：`browser:state|set-open|navigate|action|set-bounds|capture|snapshot-dom`，推送 `browser:changed`；入参均在 `src/shared/types/browser.ts` 按 `unknown` 收窄并拒绝多余键，Renderer 只传 `workspaceId`；`browser:snapshot-dom` 由 Main `BrowserService.snapshotDom` 通过只读 `executeJavaScript` 采集可见元素几何与片段，并经 `sanitizeDomSnapshot` 保证无环 `parentIndex < index`、脱敏密码值与字段/条数上限）。
+  - Host 通道：`HostKind` 增加 `'browser'`（method `'inspect'`），由 Main `agentHost` 按会话记录的 `workspaceId` 路由给 `BrowserService.inspect`；`stored.profile !== undefined` 的渠道档位会话一律拒绝。
+- **`WebContentsView` 隔离与遮挡裁剪**：
+  - Main 使用 `WebContentsView` 挂载到主窗口 `contentView`，按工作区使用独立内存分区 `session.fromPartition('fynvra-browser:<workspaceId>', { cache: true })`，启用 `sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`、无 preload；主窗口 `createAppWindow.ts` 与 `index.html` CSP 保持不变。
+  - 坐标按主窗口 `webContents.getZoomFactor()` 换算为 DIP；当设置页打开、关闭确认中、拖拽浏览器标签分屏、工作区非激活，或 Renderer 检测到弹窗 / 菜单 / 浮层（含 `@base-ui/react` 的 `data-starting-style` / `data-ending-style` / `data-open` 入场/退场过渡帧）需要遮挡视口时发送 `visible: false`，Main 将视图设为不可见并从 `contentView` 移除（保留 `lastSize` 以便隐藏态截图）。拖拽分屏分隔条期间 `WebContentsView` 保持可见并随动画帧实时缩放重排，待尺寸稳定后再刷新静态替身截图。原生视图临时让位期间，`BrowserPane` 在原地垫入缓存的网页静态截图（`data:` URI）使弹窗与半透明遮罩自然浮在网页画面上方；离屏补抓期间若视图已恢复可见，退出前不撤销新挂载状态。
+- **安全边界**：
+  - 网页分区拒绝全部浏览器权限请求（摄像头、麦克风、通知等）与文件下载，拦截非 `http(s):` 导航，`window.open` 不创建新窗口（回环地址在预览区打开，其余 `http(s)` 交系统浏览器）。
+  - 代理跟随 `preferences.networkProxy`，并对 `<local>` 始终直连；`settings:update` 修改 `networkProxy` 时同步更新已有分区的代理。
+  - `browser_inspect` 归入 `network` 审批（`supervised` / `auto-edits` 询问并支持 `allowSession`，`full` 放行）；AI 导航与重定向后的最终 URL 均须通过 `checkWebUrl(url, { allowLoopback: true })`，拦截私网内网段、单标签内网名与云元数据地址；渠道档位会话（`triage` / `restricted`）完全禁用。
+- **所属层与必改文件**：
+  - shared：`types/browser.ts`、`types/ipc.ts`、`types/agent.ts`、`agy/hostTools.ts`、`i18n/main/*`。
+  - agent-runtime：`host.ts`、`tools/browserTool.ts`、`approval/policy.ts`、`prompts/orchestratorPrompt.ts`、`session/createRoleSession.ts`、`index.ts`。
+  - agent 进程：`hostProxy.ts`、`supervisor.ts`、`piSession.ts`。
+  - Main：`services/browser/browserService.ts`、`ipc/browser.ts`、`ipc/index.ts`、`ipc/sessions.ts`、`ipc/settings.ts`、`ipc/workspaces.ts`、`services/agentHost/agentHost.ts`、`index.ts`。
+  - preload：`domains/browser.ts`、`index.ts`、`types.ts`。
+  - Renderer：`stores/browser.ts`、`stores/createSettingsStore.ts`、`stores/workspaceTabs.ts`、`components/browser/browserHelpers.ts`、`components/browser/captureHelpers.ts`、`components/browser/BrowserCaptureOverlay.tsx`、`components/browser/BrowserPane.tsx`、`components/files/WorkspaceTabStrip.tsx`、`components/files/FileWorkspace.tsx`、`components/chat/toolDisplay.ts`、`i18n/*`。
+- **明确不做**：不做多标签浏览器、书签与历史管理、密码填充、插件扩展、文件下载、Cookie 持久化，不做 AI 自动点击/填表交互。
 
 ## 8. 分阶段
 

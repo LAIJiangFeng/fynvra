@@ -4114,6 +4114,57 @@ describe('项目记忆桥与 completeText', () => {
     ]);
   });
 
+  it('browser 调用按会话工作区转发，档位会话直接拒绝', async () => {
+    const invoke = vi.fn(async () => ({
+      ok: true as const,
+      hasPage: true,
+      url: 'http://localhost:5173/',
+      title: 'App',
+      loading: false,
+    }));
+    const env = setup({ browser: { invoke } });
+    const normal = await createSession(env);
+    const triage = await createSession(env);
+    env.store.update(triage.id, { profile: 'triage' });
+
+    await env.host.prompt(normal.id, 'check');
+    await env.host.prompt(triage.id, 'check');
+    env.worker().emit({
+      type: 'host-invoke',
+      identity: { sessionId: normal.id, generation: 1 },
+      callId: 'b1',
+      kind: 'browser',
+      method: 'inspect',
+      input: { url: 'http://localhost:5173' },
+    });
+    env.worker().emit({
+      type: 'host-invoke',
+      identity: { sessionId: triage.id, generation: 1 },
+      callId: 'b2',
+      kind: 'browser',
+      method: 'inspect',
+      input: { url: 'http://localhost:5173' },
+    });
+
+    await vi.waitFor(() => expect(env.sent('host-result')).toHaveLength(2));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(
+      'ws-1',
+      'inspect',
+      { url: 'http://localhost:5173' },
+      expect.any(AbortSignal)
+    );
+    expect(env.sent('host-result')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ callId: 'b1', result: expect.objectContaining({ ok: true }) }),
+        expect.objectContaining({
+          callId: 'b2',
+          result: { ok: false, error: 'triage session: built-in browser is not available' },
+        }),
+      ])
+    );
+  });
+
   const request = { systemPrompt: 'sys', prompt: 'hello', maxTokens: 512, timeoutMs: 1_000 };
   const completeCommands = (env: ReturnType<typeof setup>) =>
     env

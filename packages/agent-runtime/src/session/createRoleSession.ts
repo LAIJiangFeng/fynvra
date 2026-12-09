@@ -28,7 +28,7 @@ import {
 import { type ApprovalPolicyHooks, createApprovalGate } from '../approval/gate';
 import { filterSensitiveResults } from '../approval/profilePolicy';
 import { type ExecFn, nodeExec } from '../exec';
-import type { ConfigHost, MemoryHost, OrchestrationHost, WorkerHost } from '../host';
+import type { BrowserHost, ConfigHost, MemoryHost, OrchestrationHost, WorkerHost } from '../host';
 import { appendSystemPromptExtension, beforeRunExtension } from '../pi/extensions';
 import { bindSessionExtensions, emitSessionShutdown } from '../pi/lifecycle';
 import { createRoleMcpExtensions, type McpServerConfig } from '../pi/mcp';
@@ -41,6 +41,7 @@ import {
 import { profileLanguagePrompt } from '../prompts/profileLanguagePrompt';
 import { RESTRICTED_COORDINATOR_PROMPT } from '../prompts/restrictedPrompt';
 import { TRIAGE_PROMPT } from '../prompts/triagePrompt';
+import { createBrowserInspectTool } from '../tools/browserTool';
 import { createConfigTool } from '../tools/configTool';
 import { createMemoryTools } from '../tools/memoryTools';
 import {
@@ -158,13 +159,21 @@ export interface CreateRoleSessionOptions {
   profileLanguage?: string;
   /** triage_report 背后的宿主；只有 triage 档位用 */
   triageHost?: TriageHost | null;
+  /** 内置开发预览浏览器宿主（§7.16）；档位会话忽略 */
+  browserHost?: BrowserHost | null;
 }
 
 /**
  * restricted 会话不注册的工具：git_readonly 不受受限命令规则约束（`git diff --no-index`、`git show HEAD:.env`
- * 能读到仓库外或敏感文件）；web_fetch 联网；write_plan / write_doc 写到 cwd 之外的 `.fynvra/plans`
+ * 能读到仓库外或敏感文件）；web_fetch / browser_inspect 联网；write_plan / write_doc 写到 cwd 之外的 `.fynvra/plans`
  */
-const RESTRICTED_EXCLUDED_TOOLS = new Set(['git_readonly', 'web_fetch', 'write_plan', 'write_doc']);
+const RESTRICTED_EXCLUDED_TOOLS = new Set([
+  'git_readonly',
+  'web_fetch',
+  'browser_inspect',
+  'write_plan',
+  'write_doc',
+]);
 
 /** 没有审批通道：需要审批的调用全部拒绝，拒绝文本说明原因 */
 const NO_APPROVAL_CHANNEL: ApprovalPolicyHooks = {
@@ -194,7 +203,13 @@ export interface RoleSession {
 export async function createRoleSession(input: CreateRoleSessionOptions): Promise<RoleSession> {
   // 档位会话不带用户的个人配置：即使宿主传了也在这里丢掉
   const options: CreateRoleSessionOptions = input.profile
-    ? { ...input, resourcePaths: { skills: [], mcpServers: [] }, configHost: null, memory: null }
+    ? {
+        ...input,
+        resourcePaths: { skills: [], mcpServers: [] },
+        configHost: null,
+        memory: null,
+        browserHost: null,
+      }
     : input;
   const { role, cwd, agentDir } = options;
   const triage = options.profile === 'triage';
@@ -375,6 +390,7 @@ function selectTools(
     ...(workerToolset?.tools ?? []),
     ...(options.configHost ? [createConfigTool(options.configHost)] : []),
     ...(options.memory ? createMemoryTools(options.memory.host, { write: memoryWrite }) : []),
+    ...(options.browserHost ? [createBrowserInspectTool(options.browserHost)] : []),
   ];
   // 描述不说「唯一能写的文件」：all 策略还有 pi 的 write / edit（名字不冲突）
   const planTools = writePlan ? [createWritePlanTool(cwd, { onlyWritableFile: false })] : [];

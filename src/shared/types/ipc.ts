@@ -343,6 +343,24 @@ export const IPC_CHANNELS = {
   AGY_PICK_BINARY: 'agy:pick-binary',
   /** Main → Renderer：`agy` 状态或模型缓存已变化 */
   AGY_CHANGED: 'agy:changed',
+
+  // --- browser ---
+  /** `{ workspaceId }` → `{ state: BrowserStateView }` */
+  BROWSER_STATE: 'browser:state',
+  /** `{ workspaceId, open }` → `{ state: BrowserStateView }` */
+  BROWSER_SET_OPEN: 'browser:set-open',
+  /** `{ workspaceId, url }` → `{ state: BrowserStateView }` */
+  BROWSER_NAVIGATE: 'browser:navigate',
+  /** `{ workspaceId, action }` → `{ state: BrowserStateView }` */
+  BROWSER_ACTION: 'browser:action',
+  /** `{ workspaceId, visible, bounds? }` → `{}` */
+  BROWSER_SET_BOUNDS: 'browser:set-bounds',
+  /** `{ workspaceId }` → `{ image: ChatImage }` */
+  BROWSER_CAPTURE: 'browser:capture',
+  /** `{ workspaceId }` → `{ snapshot: BrowserDomSnapshot }` */
+  BROWSER_SNAPSHOT_DOM: 'browser:snapshot-dom',
+  /** Main → Renderer：`{ workspaceId, state: BrowserStateView }` */
+  BROWSER_CHANGED: 'browser:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

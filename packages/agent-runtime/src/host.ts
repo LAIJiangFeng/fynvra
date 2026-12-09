@@ -301,3 +301,40 @@ export interface MemoryHost {
     signal?: AbortSignal
   ): Promise<HostResult<{ result?: unknown }>>;
 }
+
+export interface BrowserInspectInput {
+  url?: string;
+  reload?: boolean;
+  screenshot?: boolean;
+  includeText?: boolean;
+  includeConsole?: boolean;
+  waitMs?: number;
+}
+
+export interface BrowserInspectConsoleItem {
+  level: 'error' | 'warning';
+  message: string;
+  sourceId?: string;
+  lineNumber?: number;
+}
+
+export interface BrowserInspectOutput {
+  hasPage: boolean;
+  url: string;
+  title: string;
+  loading: boolean;
+  loadError?: string;
+  viewport?: { width: number; height: number };
+  text?: string;
+  consoleLogs?: BrowserInspectConsoleItem[];
+  screenshot?: { data: string; mimeType: 'image/png' | 'image/jpeg' };
+  screenshotNote?: string;
+}
+
+/** browser_inspect 背后的宿主（Main 的 BrowserService，host-invoke kind 'browser'，method 'inspect'） */
+export interface BrowserHost {
+  inspect(
+    input: BrowserInspectInput,
+    signal?: AbortSignal
+  ): Promise<HostResult<BrowserInspectOutput>>;
+}

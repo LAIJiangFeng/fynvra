@@ -440,4 +440,10 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     invalidBinary: 'The selected file is not a valid regular executable file',
     reservedId: 'agy-cli is a reserved built-in provider id',
   },
+  browser: {
+    invalidUrl: 'Invalid URL: {error}',
+    noPage: 'No page is currently open in the built-in browser',
+    captureUnavailable: 'Page screenshot is unavailable right now; ensure the preview is loaded',
+    actionFailed: 'Browser action failed: {error}',
+  },
 };

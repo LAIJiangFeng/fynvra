@@ -1154,6 +1154,45 @@ describe('SessionSupervisor 项目记忆', () => {
   });
 });
 
+describe('SessionSupervisor 内置浏览器', () => {
+  it('普通会话提供 BrowserHost 并走 kind browser，档位会话禁用', async () => {
+    const { supervisor, inputs, of } = setup();
+    supervisor.handle({ type: 'spawn-session', identity: id1, spec: spec() });
+    supervisor.handle({
+      type: 'spawn-session',
+      identity: { sessionId: 's2', generation: 1 },
+      spec: spec({ profile: 'triage' }),
+    });
+    supervisor.handle({
+      type: 'spawn-session',
+      identity: { sessionId: 's3', generation: 1 },
+      spec: spec({ profile: 'restricted' }),
+    });
+    await settle();
+    expect(inputs.map((input) => input.browserHost != null)).toEqual([true, false, false]);
+    const call = inputs[0]?.browserHost?.inspect({ url: 'http://localhost:5173' });
+    expect(of('host-invoke')[0]).toMatchObject({
+      identity: id1,
+      kind: 'browser',
+      method: 'inspect',
+      input: { url: 'http://localhost:5173' },
+    });
+    supervisor.handle({
+      type: 'host-result',
+      identity: id1,
+      callId: '1',
+      result: {
+        ok: true,
+        hasPage: true,
+        url: 'http://localhost:5173/',
+        title: 'App',
+        loading: false,
+      },
+    });
+    await expect(call).resolves.toMatchObject({ ok: true, hasPage: true });
+  });
+});
+
 describe('SessionSupervisor complete-text', () => {
   const command = {
     type: 'complete-text' as const,

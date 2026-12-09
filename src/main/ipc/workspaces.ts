@@ -32,6 +32,7 @@ import { readGitBranch } from '../services/sessions/branches';
 import { createWorkspaceService, type WorkspaceService } from '../services/workspaces';
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { showAppMessageBox } from './appDialog';
+import { closeWorkspaceBrowser } from './browser';
 import { getSettingsFile } from './settings';
 import { closeWorkspaceTerminals } from './terminals';
 import { removeWorkspaceUi } from './workspaceUi';
@@ -98,6 +99,7 @@ export function registerWorkspaceHandlers(): void {
         if (!getWorkspaceService().remove(id))
           return { ok: false, error: translate('common.workspaceNotFound') };
         closeWorkspaceTerminals(id);
+        closeWorkspaceBrowser(id);
         try {
           await removeWorkspaceUi(id);
         } finally {

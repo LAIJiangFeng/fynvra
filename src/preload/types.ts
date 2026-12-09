@@ -68,6 +68,7 @@ export interface FynvraApi {
   sessions: import('./domains/sessions').SessionsApi;
   providers: import('./domains/providers').ProvidersApi;
   agy: import('./domains/agy').AgyApi;
+  browser: import('./domains/browser').BrowserApi;
   roles: import('./domains/roles').RolesApi;
   workflows: import('./domains/workflows').WorkflowsApi;
   skills: import('./domains/skills').SkillsApi;

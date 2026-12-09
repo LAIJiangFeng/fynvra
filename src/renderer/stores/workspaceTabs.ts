@@ -7,6 +7,7 @@ import {
 } from '@shared/types/workspaceUi';
 import { create } from 'zustand';
 import { translate } from '../i18n';
+import { useBrowserStore } from './browser';
 import { bindDiffTabSelection, diffTabsStoreFor } from './diffTabs';
 import { filesStoreFor, hasUnsavedFiles, isFileDirty } from './files';
 import {
@@ -105,13 +106,31 @@ function activeTab(id: string): string {
   const file = filesStoreFor(id, window.fynvra.files).getState().selectedId;
   return terminal ? `terminal:${terminal}` : diff ? `diff:${diff}` : file ? `file:${file}` : 'chat';
 }
+function uiTabKeys(id: string): string[] {
+  const keys = liveTabs(id).map(workspaceTabKey);
+  if (useBrowserStore.getState().byWorkspace[id]?.open) {
+    const chatIndex = keys.indexOf('chat');
+    keys.splice(chatIndex >= 0 ? chatIndex + 1 : 0, 0, 'browser');
+  }
+  return keys;
+}
+function insertTabKey(order: string[], key: string): void {
+  if (key === 'browser') {
+    const chatIndex = order.indexOf('chat');
+    order.splice(chatIndex >= 0 ? chatIndex + 1 : 0, 0, key);
+    return;
+  }
+  order.push(key);
+}
 function reconcile(id: string) {
   const runtime = runtimes.get(id);
   if (!runtime || runtime.removed || runtime.applying) return;
   const view = useWorkspaceTabsStore.getState().views[id];
-  const keys = liveTabs(id).map(workspaceTabKey);
+  const keys = uiTabKeys(id);
   const order = [...(view?.order ?? []).filter((key) => keys.includes(key))];
-  for (const key of keys) if (!order.includes(key)) order.push(key);
+  for (const key of keys) {
+    if (!order.includes(key)) insertTabKey(order, key);
+  }
   const active = activeTab(id);
   if (active !== view?.active) runtime.interaction++;
   // Unchanged order/active keeps `views` stable; still schedule, the change may be a draft or title.
@@ -157,6 +176,7 @@ export function selectWorkspaceTab(id: string, key: string) {
     diffs = diffTabsStoreFor(id);
   files.getState().showChat();
   useTerminalsStore.getState().select(id, null);
+  useBrowserStore.getState().selectTab(id, key === 'browser');
   if (key.startsWith('file:')) files.setState({ selectedId: key.slice(5) });
   else if (key.startsWith('diff:')) diffs.getState().select(key.slice(5));
   else if (key.startsWith('terminal:')) useTerminalsStore.getState().select(id, key.slice(9));
@@ -181,6 +201,9 @@ export function ensureWorkspaceTabs(id: string, closed?: ReadonlySet<string>): P
   runtime.unsubscribes.push(bindDiffTabSelection(id, files, useTerminalsStore));
   runtime.unsubscribes.push(
     files.subscribe((state, previous) => {
+      if (state.selectedId && state.selectedId !== previous.selectedId) {
+        useBrowserStore.getState().selectTab(id, false);
+      }
       if (!useWorkspaceTabsStore.getState().views[id]?.ready)
         for (const file of previous.opened) {
           if (!state.opened.some((current) => current.id === file.id))
@@ -189,6 +212,9 @@ export function ensureWorkspaceTabs(id: string, closed?: ReadonlySet<string>): P
       reconcile(id);
     }),
     diffs.subscribe((state, previous) => {
+      if (state.selectedId && state.selectedId !== previous.selectedId) {
+        useBrowserStore.getState().selectTab(id, false);
+      }
       if (!useWorkspaceTabsStore.getState().views[id]?.ready)
         for (const tab of previous.opened) {
           if (!state.opened.some((current) => current.id === tab.id))
@@ -197,6 +223,9 @@ export function ensureWorkspaceTabs(id: string, closed?: ReadonlySet<string>): P
       reconcile(id);
     }),
     useTerminalsStore.subscribe((state, previous) => {
+      if (state.selected[id] && state.selected[id] !== previous.selected[id]) {
+        useBrowserStore.getState().selectTab(id, false);
+      }
       if (!useWorkspaceTabsStore.getState().views[id]?.ready)
         for (const tab of previous.tabs) {
           if (tab.workspaceId === id && !state.tabs.some((current) => current.id === tab.id))
@@ -208,6 +237,11 @@ export function ensureWorkspaceTabs(id: string, closed?: ReadonlySet<string>): P
         (state.tabs !== previous.tabs && ownTabsChanged(id, state.tabs, previous.tabs))
       )
         reconcile(id);
+    }),
+    useBrowserStore.subscribe((state, previous) => {
+      if (state.byWorkspace[id]?.open !== previous.byWorkspace[id]?.open) {
+        reconcile(id);
+      }
     })
   );
   const interaction = runtime.interaction;
@@ -231,12 +265,16 @@ export function ensureWorkspaceTabs(id: string, closed?: ReadonlySet<string>): P
         } else if (tab.kind === 'terminal') void useTerminalsStore.getState().create(id, tab);
       }
       restoreTerminalNextNumber(result.snapshot.nextTerminalNumber);
-      const keys = liveTabs(id).map(workspaceTabKey);
+      const keys = uiTabKeys(id);
       const restoredOrder = result.snapshot.tabs
         .map(workspaceTabKey)
         .filter((key) => keys.includes(key));
+      const order = [...restoredOrder];
+      for (const key of keys) {
+        if (!order.includes(key)) insertTabKey(order, key);
+      }
       updateView(id, {
-        order: [...restoredOrder, ...keys.filter((key) => !restoredOrder.includes(key))],
+        order,
         sessionId:
           useWorkspaceTabsStore.getState().views[id]?.sessionId ?? result.snapshot.sessionId,
       });
@@ -359,6 +397,7 @@ export function forgetWorkspaceTabs(id: string) {
     for (const unsubscribe of runtime.unsubscribes) unsubscribe();
   }
   forgetWorkspaceTerminals(id);
+  useBrowserStore.getState().forgetWorkspace(id);
   const files = filesStoreFor(id, window.fynvra.files);
   for (const file of files.getState().opened) files.getState().closeFile(file.id, true);
   diffTabsStoreFor(id).setState({ opened: [], selectedId: null });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   ApprovalGateRequest,
   ApprovalPolicyHooks,
+  BrowserHost,
   ConfigHost,
   MemoryHost,
   OrchestrationHost,
@@ -32,6 +33,7 @@ import {
 } from '@shared/types/chat';
 import { ApprovalBroker } from './approvals';
 import {
+  browserHostProxy,
   configHostProxy,
   createHostInvoker,
   type HostCall,
@@ -99,6 +101,8 @@ export interface OpenSessionInput {
   triageHost?: TriageHost | null;
   /** spec 带 memory 且不是档位会话时才有：project_memory_* 经 host-invoke（kind: 'memory'）转给 Main */
   memoryHost?: MemoryHost | null;
+  /** 普通非档位会话都有：browser_inspect 经 host-invoke（kind: 'browser'）转给 Main */
+  browserHost?: BrowserHost | null;
   /** 审批门的人工审批通道；supervisor 提供，缺失时需审批的工具调用一律拒绝。 */
   approval?: ApprovalPolicyHooks;
   /** 端点拒绝 max_tokens 后会话已降到它报的上限并静默重发：报给 Main 写回设置，不在界面上显示 */
@@ -414,6 +418,8 @@ export class SessionSupervisor {
         triageHost: spec.profile === 'triage' ? triageHostProxy(call('telegram')) : null,
         // 档位会话一律没有记忆（与 agent-runtime 的拦截互为纵深防御）
         memoryHost: spec.memory && !spec.profile ? memoryHostProxy(call('memory')) : null,
+        // 档位会话禁用内置浏览器
+        browserHost: spec.profile ? null : browserHostProxy(call('browser')),
         approval: {
           request: (request, signal) => this.requestApproval(identity, request, signal),
           timeoutMs: this.#approvalTimeoutMs,

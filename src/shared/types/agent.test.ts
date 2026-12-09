@@ -873,6 +873,18 @@ describe('项目记忆与 complete-text 协议', () => {
     expect(parseAgentWorkerEvent(event)).toEqual(event);
   });
 
+  it('host-invoke 接受 kind browser', () => {
+    const event = {
+      type: 'host-invoke',
+      identity,
+      callId: 'c2',
+      kind: 'browser',
+      method: 'inspect',
+      input: { url: 'http://localhost:5173' },
+    };
+    expect(parseAgentWorkerEvent(event)).toEqual(event);
+  });
+
   const completeText = {
     type: 'complete-text',
     requestId: 'complete-1',
