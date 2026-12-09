@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { createAgyApi } from './domains/agy';
 import { createAppDialogApi } from './domains/appDialog';
 import { createAppPluginsApi } from './domains/appPlugins';
+import { createBrowserApi } from './domains/browser';
 import { createFilesApi } from './domains/files';
 import { createGitApi } from './domains/git';
 import { createInstructionsApi } from './domains/instructions';
@@ -61,6 +62,7 @@ const api: FynvraApi = {
   }),
   providers: createProvidersApi(ipcRenderer, subscribe),
   agy: createAgyApi(ipcRenderer, subscribe),
+  browser: createBrowserApi(ipcRenderer, subscribe),
   roles: createRolesApi(ipcRenderer, subscribe),
   workflows: createWorkflowsApi(ipcRenderer),
   skills: createSkillsApi(ipcRenderer, subscribe),

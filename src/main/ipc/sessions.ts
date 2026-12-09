@@ -64,6 +64,7 @@ import {
   type SessionStore,
 } from '../services/sessions/sessionStore';
 import { sendToAllWindows } from '../windows/createAppWindow';
+import { getBrowserService } from './browser';
 import { getInstructionRegistry } from './instructions';
 import { getMcpRegistry } from './mcp';
 import { getMemoryService, noteMemoryUserPrompt } from './memory';
@@ -203,6 +204,12 @@ function createAppAgentHost(): AgentHostService {
     memory: {
       specFor: (caller) => getMemoryService().specFor(caller),
       handle: (...args) => getMemoryService().handle(...args),
+    },
+    browser: {
+      invoke: (workspaceId, method, input, signal) =>
+        method === 'inspect'
+          ? getBrowserService().inspect(workspaceId, input, signal)
+          : Promise.resolve({ ok: false, error: `unknown browser method: ${method}` }),
     },
     config: createConfigHost({
       skills: getSkillRegistry(),

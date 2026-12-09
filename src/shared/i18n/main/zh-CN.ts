@@ -416,4 +416,10 @@ export const mainZhCN = {
     invalidBinary: '所选文件不是可用的普通可执行文件',
     reservedId: 'agy-cli 是内置保留服务 id，请使用其他名称',
   },
+  browser: {
+    invalidUrl: '无效的网页地址：{error}',
+    noPage: '内置浏览器当前尚未打开页面',
+    captureUnavailable: '当前无法截取页面图像，请确保预览页面已加载并可见',
+    actionFailed: '浏览器操作失败：{error}',
+  },
 };

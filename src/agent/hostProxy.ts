@@ -1,4 +1,5 @@
 import type {
+  BrowserHost,
   ConfigHost,
   CreateRoleSessionOptions,
   HostResult,
@@ -183,6 +184,11 @@ export type TriageHost = NonNullable<CreateRoleSessionOptions['triageHost']>;
 /** triage_report 背后的宿主（kind: 'telegram'，method: 'triageReport'）；消息由 Main 发，不在 agent 进程里发 */
 export function triageHostProxy(call: HostCall): TriageHost {
   return { triageReport: (report, signal) => forward(call('triageReport', report, signal)) };
+}
+
+/** browser_inspect 背后的宿主（kind: 'browser'，method: 'inspect'） */
+export function browserHostProxy(call: HostCall): BrowserHost {
+  return { inspect: (input, signal) => forward(call('inspect', input, signal)) };
 }
 
 /** worker 工具背后的 WorkerHost：位置参数打包成对象转发（kind: 'worker'） */

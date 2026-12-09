@@ -231,7 +231,7 @@ export interface SpawnSessionSpec {
  * host-invoke 的目标：编排工具背后的 OrchestrationHost、worker 工具背后的 WorkerHost，
  * 或 fynvra_config 背后的 Main 配置宿主（所有会话都有）。
  */
-export type HostKind = 'orchestration' | 'worker' | 'config' | 'telegram' | 'memory';
+export type HostKind = 'orchestration' | 'worker' | 'config' | 'telegram' | 'memory' | 'browser';
 
 /** 配置 Fynvra 的 agent 工具名（与 agent-runtime 的 CONFIG_TOOL_NAME 相同） */
 export const CONFIG_TOOL_NAME = 'fynvra_config';
@@ -459,6 +459,7 @@ const HOST_KIND_SET: Record<HostKind, true> = {
   config: true,
   telegram: true,
   memory: true,
+  browser: true,
 };
 const LOG_LEVEL_SET: Record<LogLevel, true> = { info: true, warn: true, error: true };
 

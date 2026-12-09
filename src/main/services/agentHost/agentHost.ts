@@ -207,6 +207,15 @@ export interface AgentHostDeps {
   telegram?: TelegramHostDeps;
   /** 项目记忆桥；缺省时会话不带记忆，memory 调用一律失败 */
   memory?: AgentHostMemoryBridge;
+  /** 内置开发预览浏览器桥；缺省时 browser 调用一律失败 */
+  browser?: {
+    invoke(
+      workspaceId: string,
+      method: string,
+      input: unknown,
+      signal: AbortSignal
+    ): Promise<HostCallResult>;
+  };
   /**
    * 删除带 worktree 的会话前删掉它的 worktree 与分支（生产为 OrchestrationService.removeSessionWorktree）；
    * 失败时会话保留。缺省只删注册表记录
@@ -1565,6 +1574,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         result = deps.memory
           ? await deps.memory.handle(memoryCallerOf(stored), method, input, controller.signal)
           : fail('project memory is unavailable');
+      } else if (kind === 'browser') {
+        result =
+          stored.profile !== undefined
+            ? fail(`${stored.profile} session: built-in browser is not available`)
+            : deps.browser
+              ? await deps.browser.invoke(stored.workspaceId, method, input, controller.signal)
+              : fail('built-in browser is unavailable');
       } else if (kind === 'orchestration') {
         result = await invokeOrchestration(stored, method, input, controller.signal);
       } else if (kind === 'telegram') {

@@ -8,6 +8,7 @@ import appIcon from '../../resources/icon.png?asset';
 import { configureMainLocale, translate } from './i18n';
 import { registerIpcHandlers } from './ipc';
 import { getAppPluginRuntime, shutdownAppPlugins, startAppPlugins } from './ipc/appPlugins';
+import { disposeAllBrowsers } from './ipc/browser';
 import { getGitSetup } from './ipc/git';
 import { getMemoryService } from './ipc/memory';
 import { getOrchestrationRegistry } from './ipc/orchestration';
@@ -140,7 +141,10 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', quitGuard.beforeQuit);
   app.on('window-all-closed', quitGuard.allWindowsClosed);
-  app.on('will-quit', () => getUpdateService().stop());
+  app.on('will-quit', () => {
+    getUpdateService().stop();
+    disposeAllBrowsers();
+  });
 
   app
     .whenReady()

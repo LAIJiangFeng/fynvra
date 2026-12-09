@@ -19,12 +19,14 @@ describe('agy hostTools', () => {
       { name: 'web_fetch', description: 'Fetch web' },
       { name: 'dispatch_task', description: 'Dispatch worker task' },
       { name: 'report_done', description: 'Report task done' },
+      { name: 'browser_inspect', description: 'Inspect built-in browser' },
       { name: 'mcp__github__search', description: 'Search GitHub repositories' },
     ];
 
     expect(isExposedToAgy('read')).toBe(false);
     expect(isExposedToAgy('bash')).toBe(false);
     expect(isExposedToAgy('dispatch_task')).toBe(true);
+    expect(isExposedToAgy('browser_inspect')).toBe(true);
 
     const set = agyHostTools(tools);
     const eagerNames = set.eager.map((t) => t.name);
@@ -32,6 +34,7 @@ describe('agy hostTools', () => {
 
     expect(eagerNames).toContain('dispatch_task');
     expect(eagerNames).toContain('report_done');
+    expect(eagerNames).toContain('browser_inspect');
     expect(eagerNames).toContain(FYNVRA_TOOL_SEARCH);
     expect(eagerNames).toContain(FYNVRA_TOOL_CALL);
     expect(eagerNames).not.toContain('read');

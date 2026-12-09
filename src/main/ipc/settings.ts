@@ -52,6 +52,7 @@ export function getSettingsFile(): SettingsFile {
 
 let confirmDangerousActionsListener: ((enabled: boolean) => void) | undefined;
 let agyEnabledListener: (() => void) | undefined;
+let networkProxyListener: (() => void) | undefined;
 
 /** agent host 建好时登记：「危险操作需要确认」改了就推给已打开的会话（不在这里 import sessions，避免依赖环） */
 export function onConfirmDangerousActionsChanged(listener: (enabled: boolean) => void): void {
@@ -60,6 +61,10 @@ export function onConfirmDangerousActionsChanged(listener: (enabled: boolean) =>
 
 export function onAgyEnabledChanged(listener: () => void): void {
   agyEnabledListener = listener;
+}
+
+export function onNetworkProxyChanged(listener: () => void): void {
+  networkProxyListener = listener;
 }
 
 /** 原生主题跟随设置：窗口首帧背景、系统对话框与 prefers-color-scheme 一并切换。 */
@@ -205,6 +210,7 @@ export function registerSettingsHandlers(): void {
       if (changed) {
         if (Object.hasOwn(patch, 'networkProxy')) {
           for (const test of networkTests.values()) test.abort();
+          networkProxyListener?.();
         }
         applyNativeTheme(settings.preferences.theme);
         if (Object.hasOwn(patch, 'confirmDangerousActions')) {
