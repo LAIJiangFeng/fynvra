@@ -23,17 +23,20 @@ const StripContext = createContext<{
   dragged: RefObject<string | null>;
   target: { key: string; after: boolean } | null;
   setTarget(target: { key: string; after: boolean } | null): void;
+  onDragChange?(tabKey: string | null): void;
   onContextMenu?(tabKey: string, x: number, y: number): void;
 } | null>(null);
 
 export function WorkspaceTabStrip({
   workspaceId,
   onTabContextMenu,
+  onTabDragChange,
   children,
 }: {
   workspaceId: string;
   /** orderedKeys 为界面实际显示顺序 */
   onTabContextMenu?(tabKey: string, orderedKeys: string[], x: number, y: number): void;
+  onTabDragChange?(tabKey: string | null): void;
   children: ReactNode;
 }) {
   const order = useWorkspaceTabsStore((state) => state.views[workspaceId]?.order);
@@ -42,6 +45,8 @@ export function WorkspaceTabStrip({
   const scroll = useRef<HTMLFieldSetElement>(null);
   const speed = useRef(0);
   const frame = useRef(0);
+  const onDragChangeRef = useRef(onTabDragChange);
+  onDragChangeRef.current = onTabDragChange;
   const scrollWhileDragging = () => {
     frame.current = 0;
     if (!dragged.current || !scroll.current || !speed.current) return;
@@ -53,6 +58,7 @@ export function WorkspaceTabStrip({
       cancelAnimationFrame(frame.current);
       dragged.current = null;
       speed.current = 0;
+      onDragChangeRef.current?.(null);
     },
     []
   );
@@ -91,6 +97,7 @@ export function WorkspaceTabStrip({
         dragged,
         target,
         setTarget,
+        onDragChange: onTabDragChange,
         onContextMenu: onTabContextMenu
           ? (tabKey, x, y) =>
               onTabContextMenu(
@@ -129,10 +136,14 @@ export function WorkspaceTabStrip({
           dragged.current = null;
           speed.current = 0;
           setTarget(null);
+          onDragChangeRef.current?.(null);
         }}
         onDrop={(event) => {
           event.preventDefault();
+          dragged.current = null;
           speed.current = 0;
+          setTarget(null);
+          onDragChangeRef.current?.(null);
         }}
       >
         {tabs}
@@ -146,7 +157,7 @@ export function WorkspaceTab({ tabKey, children }: { tabKey: string; children: R
   const t = useT();
   const suppressClick = useRef(false);
   if (!context) return children;
-  const { workspaceId, dragged, target, setTarget, onContextMenu } = context;
+  const { workspaceId, dragged, target, setTarget, onDragChange, onContextMenu } = context;
   const accepted = (types: readonly string[]) => !!dragged.current && types.includes(MIME);
   return (
     <fieldset
@@ -172,6 +183,7 @@ export function WorkspaceTab({ tabKey, children }: { tabKey: string; children: R
       }}
       onDragStart={(event) => {
         dragged.current = tabKey;
+        onDragChange?.(tabKey);
         suppressClick.current = true;
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData(MIME, workspaceId);

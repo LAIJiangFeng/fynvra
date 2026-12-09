@@ -22,6 +22,22 @@ export const SETTINGS_VERSION = 1;
 export const THEME_MODES = ['light', 'dark', 'system'] as const;
 export type ThemeMode = (typeof THEME_MODES)[number];
 
+export const BROWSER_LAYOUT_MODES = ['split', 'tab'] as const;
+export type BrowserLayoutMode = (typeof BROWSER_LAYOUT_MODES)[number];
+
+export function isBrowserLayoutMode(value: unknown): value is BrowserLayoutMode {
+  return typeof value === 'string' && (BROWSER_LAYOUT_MODES as readonly string[]).includes(value);
+}
+
+/** 生效的内置浏览器布局模式：没写过（或不合法）时默认左右分屏 */
+export function browserLayoutModeOf(
+  preferences: Pick<Preferences, 'browserLayoutMode'>
+): BrowserLayoutMode {
+  return isBrowserLayoutMode(preferences.browserLayoutMode)
+    ? preferences.browserLayoutMode
+    : 'split';
+}
+
 /** 闲置多少天后归档；0 为关闭 */
 export const ARCHIVE_IDLE_DAYS = [0, 7, 14, 30, 90] as const;
 export type ArchiveIdleDays = (typeof ARCHIVE_IDLE_DAYS)[number];
@@ -146,6 +162,8 @@ export interface Preferences {
   sidePanelOpen: boolean;
   /** 左栏（工作区 / 会话）是否展开；没写过时展开（读取用 {@link sidebarOpenOf}） */
   sidebarOpen?: boolean;
+  /** 内置浏览器布局模式：左右分屏或中央顶部标签页；没写过时默认左右分屏（读取用 {@link browserLayoutModeOf}） */
+  browserLayoutMode?: BrowserLayoutMode;
   // --- sessions ---（Main 的归档扫描按它执行；没写过时取 DEFAULT_SESSION_PREFERENCES）
   /** 超过这么多天没有更新的会话移入「已归档」 */
   archiveIdleDays?: ArchiveIdleDays;
@@ -625,6 +643,9 @@ export function parsePreferences(raw: unknown): Preferences {
     sidePanelOpen:
       typeof sidePanelOpen === 'boolean' ? sidePanelOpen : DEFAULT_PREFERENCES.sidePanelOpen,
     ...(typeof sidebarOpen === 'boolean' ? { sidebarOpen } : {}),
+    ...(isBrowserLayoutMode(record?.browserLayoutMode)
+      ? { browserLayoutMode: record.browserLayoutMode }
+      : {}),
     ...(Array.isArray(record?.openWithApps)
       ? { openWithApps: parseOpenWithApps(record.openWithApps) }
       : {}),
@@ -737,6 +758,10 @@ export function parsePreferencesPatch(raw: unknown): Partial<Preferences> | null
       case 'sidebarOpen':
         if (typeof value !== 'boolean') return null;
         patch.sidebarOpen = value;
+        break;
+      case 'browserLayoutMode':
+        if (!isBrowserLayoutMode(value)) return null;
+        patch.browserLayoutMode = value;
         break;
       case 'webFetchAllowLoopback':
       case 'confirmDangerousActions':

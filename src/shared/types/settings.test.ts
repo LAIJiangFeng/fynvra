@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ARCHIVE_IDLE_DAYS,
+  browserLayoutModeOf,
   compactionThresholdTokensOf,
   createDefaultSettings,
   DEFAULT_PREFERENCES,
@@ -520,5 +521,39 @@ describe('preferences.language（界面语言）', () => {
     });
     expect(parsePreferencesPatch({ language: 'en-US' })).toBeNull();
     expect(parsePreferencesPatch({ language: null })).toBeNull();
+  });
+});
+
+// --- browserLayoutMode ---
+describe('preferences.browserLayoutMode（内置浏览器布局模式）', () => {
+  it('默认缺省为 split，保留合法的 split / tab 并丢弃非法值', () => {
+    expect(browserLayoutModeOf(DEFAULT_PREFERENCES)).toBe('split');
+    expect(parsePreferences({})).not.toHaveProperty('browserLayoutMode');
+    for (const browserLayoutMode of ['split', 'tab'] as const) {
+      expect(parsePreferences({ browserLayoutMode })).toEqual({
+        ...DEFAULT_PREFERENCES,
+        browserLayoutMode,
+      });
+      expect(browserLayoutModeOf(parsePreferences({ browserLayoutMode }))).toBe(browserLayoutMode);
+    }
+    for (const invalid of ['sidebar', '', null, 1, false]) {
+      expect(parsePreferences({ browserLayoutMode: invalid })).not.toHaveProperty(
+        'browserLayoutMode'
+      );
+      expect(browserLayoutModeOf(parsePreferences({ browserLayoutMode: invalid }))).toBe('split');
+    }
+  });
+
+  it('parsePreferencesPatch 接受 split / tab，拒绝非法值', () => {
+    expect(parsePreferencesPatch({ browserLayoutMode: 'tab' })).toEqual({
+      browserLayoutMode: 'tab',
+    });
+    expect(parsePreferencesPatch({ theme: 'dark', browserLayoutMode: 'split' })).toEqual({
+      theme: 'dark',
+      browserLayoutMode: 'split',
+    });
+    for (const invalid of ['sidebar', '', null, undefined, 1]) {
+      expect(parsePreferencesPatch({ browserLayoutMode: invalid })).toBeNull();
+    }
   });
 });
