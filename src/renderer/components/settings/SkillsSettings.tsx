@@ -1,13 +1,16 @@
 import type { SkillEntry } from '@shared/types/llm';
-import { FolderPlus, ScanSearch, Sparkles, Trash2 } from 'lucide-react';
+import { ChevronRight, FolderPlus, ScanSearch, Sparkles, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
+import { summarizeSkillDescription } from '@/lib/skillSummary';
+import { cn } from '@/lib/utils';
 import { useSkillsStore } from '@/stores/skills';
-import { EmptyState, InlineMessage, SettingsCard, SettingsSection } from './common';
+import { EmptyState, InlineMessage, SettingsSection } from './common';
+import { SkillDetailDialog } from './SkillDetailDialog';
 import { SkillScanDialog } from './SkillScanDialog';
 
 type Status = { tone: 'error' | 'success'; text: string };
@@ -20,6 +23,7 @@ export function SkillsSettings() {
   const [status, setStatus] = useState<Status | null>(null);
   const [adding, setAdding] = useState(false);
   const [scanSession, setScanSession] = useState<number | null>(null);
+  const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const sessions = useRef(0);
   const t = useT();
 
@@ -76,18 +80,23 @@ export function SkillsSettings() {
           </Button>
         </EmptyState>
       ) : (
-        <SettingsCard>
-          <ul className="divide-y">
-            {skills.map((skill) => (
-              <SkillRow
-                key={skill.id}
-                skill={skill}
-                onError={(text) => setStatus({ tone: 'error', text })}
-              />
-            ))}
-          </ul>
-        </SettingsCard>
+        <ul className="flex min-w-0 flex-col gap-2">
+          {skills.map((skill) => (
+            <SkillCard
+              key={skill.id}
+              skill={skill}
+              onOpen={() => setActiveSkillId(skill.id)}
+              onError={(text) => setStatus({ tone: 'error', text })}
+            />
+          ))}
+        </ul>
       )}
+
+      <SkillDetailDialog
+        skillId={activeSkillId}
+        onClose={() => setActiveSkillId(null)}
+        onError={(text) => setStatus({ tone: 'error', text })}
+      />
 
       <SkillScanDialog
         session={scanSession}
@@ -98,52 +107,82 @@ export function SkillsSettings() {
   );
 }
 
-function SkillRow({ skill, onError }: { skill: SkillEntry; onError: (message: string) => void }) {
+function SkillCard({
+  skill,
+  onOpen,
+  onError,
+}: {
+  skill: SkillEntry;
+  onOpen: () => void;
+  onError: (message: string) => void;
+}) {
   const toggle = useSkillsStore((state) => state.toggle);
   const remove = useSkillsStore((state) => state.remove);
   const t = useT();
+  const summary = summarizeSkillDescription(skill.description);
 
   return (
-    <li className="flex items-start gap-3 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-sm">{skill.name}</span>
-          {!skill.enabled && <Badge>{t('common.disabled')}</Badge>}
-        </div>
-        {skill.description && (
-          <p className="line-clamp-2 text-muted-foreground text-xs">{skill.description}</p>
+    <li className="relative flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-lg border bg-card px-4 py-3 text-card-foreground transition-colors hover:bg-accent/40">
+      <button
+        type="button"
+        aria-label={t('settings.skills.viewDetail', { name: skill.name })}
+        className="absolute inset-0 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        onClick={onOpen}
+      />
+      <span
+        className={cn(
+          'grid size-9 shrink-0 place-items-center rounded-lg border',
+          skill.enabled
+            ? 'border-primary/20 bg-primary/10 text-primary'
+            : 'bg-muted text-muted-foreground'
         )}
-        <p className="truncate font-mono text-[11px] text-muted-foreground" title={skill.path}>
-          {skill.path}
+      >
+        <Sparkles className="size-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium text-sm">{skill.name}</span>
+          {!skill.enabled && <Badge variant="outline">{t('common.disabled')}</Badge>}
+        </div>
+        <p className="mt-0.5 truncate text-muted-foreground text-xs">
+          {summary || t('settings.skills.noDescription')}
         </p>
       </div>
-      <Switch
-        className="mt-1"
-        checked={skill.enabled}
-        aria-label={t('common.enableItem', { name: skill.name })}
-        onCheckedChange={async (enabled) => {
-          const result = await toggle(skill.id, enabled);
-          if (!result.ok) onError(result.error);
-        }}
-      />
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t('common.removeItem', { name: skill.name })}
-            />
-          }
-          onClick={async () => {
-            const result = await remove(skill.id);
+      {/* 叠在铺满卡片的 button 之上；阻止冒泡，开关和移除不触发打开详情 */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: 只拦截冒泡，不是交互元素 */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: 同上 */}
+      <div
+        className="relative z-10 flex shrink-0 items-center gap-1.5"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <Switch
+          checked={skill.enabled}
+          aria-label={t('common.enableItem', { name: skill.name })}
+          onCheckedChange={async (enabled) => {
+            const result = await toggle(skill.id, enabled);
             if (!result.ok) onError(result.error);
           }}
-        >
-          <Trash2 />
-        </TooltipTrigger>
-        <TooltipContent>{t('settings.skills.removeHint')}</TooltipContent>
-      </Tooltip>
+        />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('common.removeItem', { name: skill.name })}
+              />
+            }
+            onClick={async () => {
+              const result = await remove(skill.id);
+              if (!result.ok) onError(result.error);
+            }}
+          >
+            <Trash2 />
+          </TooltipTrigger>
+          <TooltipContent>{t('settings.skills.removeHint')}</TooltipContent>
+        </Tooltip>
+      </div>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </li>
   );
 }

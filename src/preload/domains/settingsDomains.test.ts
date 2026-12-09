@@ -36,6 +36,8 @@ describe('settings 领域的 preload API', () => {
 
     await skills.add();
     expect(invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.SKILLS_ADD);
+    await skills.read('pdf');
+    expect(invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.SKILLS_READ, 'pdf');
     await skills.add({ candidateIds: ['claude:pdf'] });
     expect(invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.SKILLS_ADD, {
       candidateIds: ['claude:pdf'],

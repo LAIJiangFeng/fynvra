@@ -1,14 +1,24 @@
 import type { McpServerEntryView } from '@shared/types/llm';
-import { HardDriveDownload, KeyRound, Pencil, Plug, Plus, Trash2 } from 'lucide-react';
+import { HardDriveDownload, MoreHorizontal, Pencil, Plug, Plus, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { useT } from '@/i18n/I18nProvider';
+import { confirmDialog } from '@/lib/appDialog';
 import { useMcpStore } from '@/stores/mcp';
 import { EmptyState, InlineMessage, SettingsCard, SettingsSection } from './common';
+import { McpBrandIcon } from './McpBrandIcon';
 import { McpDialog, type McpEditing } from './McpDialog';
 import { McpImportDialog } from './McpImportDialog';
+import { detectMcpBrand, mcpConciseSubtitle } from './mcpBrand';
 import { draftFromServer, emptyMcpDraft, type McpDraft } from './mcpForm';
 import { maskSecrets } from './secretMask';
 
@@ -101,88 +111,92 @@ function McpRow({
 }) {
   const toggle = useMcpStore((state) => state.toggle);
   const remove = useMcpStore((state) => state.remove);
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const t = useT();
-  // 参数、URL 里的密钥打码显示；编辑弹窗里仍是原值
-  const summary = maskSecrets(server.url ?? [server.command, ...(server.args ?? [])].join(' '));
-  const secretKeys = [...server.envKeys, ...server.headerKeys];
+
+  const fullSummary = maskSecrets(server.url ?? [server.command, ...(server.args ?? [])].join(' '));
+  const subtitle = mcpConciseSubtitle(server) || t(`settings.mcp.transports.${server.transport}`);
+  const brand = detectMcpBrand(server);
+
+  const handleRemove = async () => {
+    const confirmed = await confirmDialog({
+      message: t('settings.mcp.removeConfirm', { name: server.name }),
+      detail: t('settings.mcp.removeConsequence'),
+      confirmLabel: t('common.delete'),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const result = await remove(server.id);
+    if (!result.ok) onError(result.error);
+  };
 
   return (
-    <li className="flex items-start gap-3 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium text-sm">{server.name}</span>
-          <Badge variant="outline">{t(`settings.mcp.transports.${server.transport}`)}</Badge>
-          {!server.enabled && <Badge>{t('common.disabled')}</Badge>}
-        </div>
-        <p className="truncate font-mono text-muted-foreground text-xs" title={summary}>
-          {summary}
-        </p>
-        {secretKeys.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-1">
-            {secretKeys.map((key) => (
-              <Badge
-                key={key}
-                variant="outline"
-                className="font-mono"
-                title={t('settings.mcp.keySaved')}
-              >
-                <KeyRound />
-                {key}
-              </Badge>
-            ))}
-          </div>
-        )}
-        {confirmingRemove && (
-          <div className="mt-2 flex items-center gap-2">
-            <span className="text-muted-foreground text-xs">
-              {t('settings.mcp.removeConsequence')}
-            </span>
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={async () => {
-                const result = await remove(server.id);
-                if (!result.ok) {
-                  setConfirmingRemove(false);
-                  onError(result.error);
-                }
-              }}
-            >
-              {t('common.confirmDelete')}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmingRemove(false)}>
-              {t('common.cancel')}
-            </Button>
-          </div>
-        )}
-      </div>
-      <Switch
-        className="mt-1"
-        checked={server.enabled}
-        aria-label={t('common.enableItem', { name: server.name })}
-        onCheckedChange={async (enabled) => {
-          const result = await toggle(server.id, enabled);
-          if (!result.ok) onError(result.error);
-        }}
-      />
-      <Button
-        variant="ghost"
-        size="icon-xs"
+    <li className="relative flex items-center gap-3.5 px-4 py-3 transition-colors hover:bg-accent/40">
+      <button
+        type="button"
         aria-label={t('common.editItem', { name: server.name })}
         onClick={onEdit}
+        className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+      />
+      <McpBrandIcon brand={brand} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate font-medium text-sm">{server.name}</span>
+          {!server.enabled && <Badge variant="outline">{t('common.disabled')}</Badge>}
+        </div>
+        <p className="mt-0.5 truncate text-muted-foreground text-xs" title={fullSummary}>
+          {subtitle}
+        </p>
+      </div>
+      {/* 叠在铺满行内的 button 之上；阻止冒泡，开关、删除和更多菜单不触发编辑弹层 */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: 只拦截冒泡，不是交互元素 */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: 同上 */}
+      <div
+        className="relative z-10 flex shrink-0 items-center gap-1.5"
+        onClick={(event) => event.stopPropagation()}
       >
-        <Pencil />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={t('common.deleteItem', { name: server.name })}
-        className="text-destructive hover:text-destructive"
-        onClick={() => setConfirmingRemove(true)}
-      >
-        <Trash2 />
-      </Button>
+        <Switch
+          checked={server.enabled}
+          aria-label={t('common.enableItem', { name: server.name })}
+          onCheckedChange={async (enabled) => {
+            const result = await toggle(server.id, enabled);
+            if (!result.ok) onError(result.error);
+          }}
+        />
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t('common.deleteItem', { name: server.name })}
+          title={t('common.deleteItem', { name: server.name })}
+          className="text-muted-foreground hover:text-destructive"
+          onClick={() => void handleRemove()}
+        >
+          <Trash2 />
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('settings.mcp.moreActions', { name: server.name })}
+              />
+            }
+          >
+            <MoreHorizontal className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={onEdit}>
+              <Pencil />
+              {t('common.edit')}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={() => void handleRemove()}>
+              <Trash2 />
+              {t('common.delete')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </li>
   );
 }

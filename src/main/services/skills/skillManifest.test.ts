@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseSkillFrontmatter, readSkillManifest } from './skillManifest';
+import {
+  MAX_SKILL_FILE_BYTES,
+  parseSkillFrontmatter,
+  readSkillDetail,
+  readSkillManifest,
+  splitSkillFrontmatterBody,
+} from './skillManifest';
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -97,5 +103,55 @@ describe('readSkillManifest', () => {
     expect(await readSkillManifest(dir)).toMatchObject({ ok: false });
     writeFileSync(join(dir, 'file.txt'), 'x');
     expect(await readSkillManifest(join(dir, 'file.txt'))).toMatchObject({ ok: false });
+  });
+});
+
+describe('splitSkillFrontmatterBody & readSkillDetail', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'fynvra-skill-detail-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('剥离 frontmatter 提取正文；没有 frontmatter 时返回原文', () => {
+    expect(
+      splitSkillFrontmatterBody(
+        `${BOM}---\nname: demo\ndescription: hi\n---\n\n# Heading\nBody line\n`
+      )
+    ).toBe('# Heading\nBody line');
+    expect(splitSkillFrontmatterBody('  # Plain\nPrompt text  ')).toBe('# Plain\nPrompt text');
+  });
+
+  it('readSkillDetail 读取完整未截断描述与提示词正文', async () => {
+    const skillDir = join(dir, 'long-skill');
+    mkdirSync(skillDir);
+    const longDesc = 'd'.repeat(1500);
+    const rawContent = `---\nname: long-skill\ndescription: ${longDesc}\n---\n\n## Prompt\nDo X.`;
+    writeFileSync(join(skillDir, 'SKILL.md'), rawContent);
+
+    const result = await readSkillDetail(skillDir);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.detail.name).toBe('long-skill');
+      expect(result.detail.description).toHaveLength(1500);
+      expect(result.detail.body).toBe('## Prompt\nDo X.');
+      expect(result.detail.raw).toBe(rawContent);
+    }
+  });
+
+  it('readSkillDetail 对缺失或超大 SKILL.md 返回错误', async () => {
+    expect(await readSkillDetail(dir)).toMatchObject({ ok: false });
+
+    const bigDir = join(dir, 'big-skill');
+    mkdirSync(bigDir);
+    writeFileSync(join(bigDir, 'SKILL.md'), 'x'.repeat(MAX_SKILL_FILE_BYTES + 1));
+    expect(await readSkillDetail(bigDir)).toEqual({
+      ok: false,
+      error: 'SKILL.md 太大（超过 512 KB），不予显示',
+    });
   });
 });
