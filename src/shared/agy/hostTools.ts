@@ -38,6 +38,8 @@ const CORE_TOOL_PRIORITY: readonly string[] = [
   'open_pull_request',
   'reject_work',
   'cleanup_worktree',
+  // 主工作区 Git 版本控制工具
+  'git',
   'write_plan',
   'write_doc',
   // Memory & config

@@ -150,13 +150,20 @@ async function open(overrides: Partial<CreateRoleSessionOptions> & { role: Role 
 }
 
 describe('createRoleSession tool policies', () => {
-  it('gives the orchestrator only read-only and orchestration tools plus write_plan and write_doc', async () => {
+  it('gives the orchestrator only read-only, git and orchestration tools plus write_plan and write_doc', async () => {
     const { session } = await open({
       role: role({ id: 'orchestrator', tools: 'orchestrator', approvalMode: 'full' }),
       host: orchestrationHost(),
     });
     expect(session.getActiveToolNames().sort()).toEqual(
-      [...READONLY_TOOLS, ...ORCHESTRATION_TOOLS, 'write_plan', 'write_doc', 'web_fetch'].sort()
+      [
+        ...READONLY_TOOLS,
+        'git',
+        ...ORCHESTRATION_TOOLS,
+        'write_plan',
+        'write_doc',
+        'web_fetch',
+      ].sort()
     );
   });
 
@@ -174,6 +181,7 @@ describe('createRoleSession tool policies', () => {
     expect(session.getActiveToolNames().sort()).toEqual(
       [...READONLY_TOOLS, 'web_fetch', 'ask_coordinator', 'report_done'].sort()
     );
+    expect(session.getActiveToolNames()).not.toContain('git');
   });
 
   it('gives an all-tools worker the pi default tools plus the worker tools', async () => {
@@ -673,6 +681,45 @@ describe('command environment injection through real pi tools', () => {
       expect(transform).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('orchestrator 的 git 工具注入 commandEnv 与非交互环境变量，readonly 不注册 git 工具', async () => {
+    const readonlySession = await open({ role: role({ tools: 'readonly' }) });
+    expect(readonlySession.session.getActiveToolNames()).not.toContain('git');
+
+    const exec = vi.fn(async () => ({ code: 0, stdout: ' M src/a.ts\n', stderr: '' }));
+    const transform = vi.fn((env: NodeJS.ProcessEnv) => ({
+      ...env,
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+    }));
+    const { session } = await open({
+      role: role({ id: 'orchestrator', tools: 'orchestrator', approvalMode: 'full' }),
+      host: orchestrationHost(),
+      commandEnv: transform,
+      exec,
+    });
+    expect(session.getActiveToolNames()).toContain('git');
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall('git', { args: ['add', '-A'] }), {
+        stopReason: 'toolUse',
+      }),
+      fauxAssistantMessage('done'),
+    ]);
+    await session.prompt('Stage changes.');
+    expect(transform).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith(
+      'git',
+      ['--no-pager', 'add', '-A'],
+      workdir,
+      expect.objectContaining({
+        env: expect.objectContaining({
+          HTTP_PROXY: 'http://127.0.0.1:7890',
+          GIT_TERMINAL_PROMPT: '0',
+          GCM_INTERACTIVE: 'never',
+          GIT_EDITOR: ':',
+        }),
+      })
+    );
+  });
 });
 
 describe('createRoleSession approval gate', () => {
@@ -1184,8 +1231,8 @@ describe('createRoleSession restricted coordinator', () => {
   const coordinator = () =>
     role({ id: 'orchestrator', tools: 'orchestrator', approvalMode: 'full' });
 
-  it('drops git_readonly, web_fetch, write_plan and write_doc, which a normal coordinator keeps', async () => {
-    const excluded = ['git_readonly', 'web_fetch', 'write_plan', 'write_doc'];
+  it('drops git, git_readonly, web_fetch, write_plan and write_doc, which a normal coordinator keeps', async () => {
+    const excluded = ['git', 'git_readonly', 'web_fetch', 'write_plan', 'write_doc'];
     const normal = await open({ role: coordinator(), host: orchestrationHost() });
     expect(normal.session.getActiveToolNames()).toEqual(expect.arrayContaining(excluded));
     const restricted = await open({

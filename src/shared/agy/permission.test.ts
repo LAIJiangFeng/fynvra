@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { agyPermissionOutcome, agySessionModeFor, decideAgyPermission } from './permission';
+import {
+  agyPermissionOutcome,
+  agySessionModeFor,
+  decideAgyPermission,
+  isAllowedOrchestratorGitCommand,
+} from './permission';
 import type { AgyPermissionOption, AgyPermissionRequest } from './types';
 
 const OPTIONS: AgyPermissionOption[] = [
@@ -56,7 +61,7 @@ describe('decideAgyPermission', () => {
     ).toEqual({ kind: 'selected', optionId: 'reject-once' });
   });
 
-  it('rejects direct edits and commands for orchestrator and readonly roles', () => {
+  it('rejects direct edits and non-git commands for orchestrator and all edits/commands for readonly roles', () => {
     for (const roleTools of ['orchestrator', 'readonly'] as const) {
       expect(
         decideAgyPermission({
@@ -82,6 +87,108 @@ describe('decideAgyPermission', () => {
         })
       ).toEqual({ kind: 'selected', optionId: 'reject-once' });
     }
+
+    // 分派者对非 Git 命令（如 npm test / 混入非 Git 段）仍拒绝；readonly 角色连 git 命令也拒绝
+    expect(
+      decideAgyPermission({
+        request: req({
+          kind: 'execute',
+          name: 'run_command',
+          rawInput: { CommandLine: 'npm test' },
+        }),
+        roleTools: 'orchestrator',
+        isWorker: false,
+        approvalMode: 'full',
+        planMode: false,
+        confirmDangerousActions: false,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'selected', optionId: 'reject-once' });
+
+    for (const cmd of ['git status', 'git commit -m "x"']) {
+      expect(
+        decideAgyPermission({
+          request: req({ kind: 'execute', name: 'run_command', rawInput: { CommandLine: cmd } }),
+          roleTools: 'readonly',
+          isWorker: false,
+          approvalMode: 'full',
+          planMode: false,
+          confirmDangerousActions: false,
+          workspaceRoot: 'D:/repo',
+        })
+      ).toEqual({ kind: 'selected', optionId: 'reject-once' });
+    }
+  });
+
+  it('allows valid git commands for orchestrator under approvalMode, planMode and protected baseline', () => {
+    for (const cmd of [
+      'git status',
+      'git add -A; git commit -m "fix: a; b"',
+      'cd D:/repo; git add -A; git commit -m "x"',
+      'if ($LASTEXITCODE -eq 0) { git commit -m "x" }',
+    ]) {
+      expect(
+        decideAgyPermission({
+          request: req({ kind: 'execute', name: 'run_command', rawInput: { CommandLine: cmd } }),
+          roleTools: 'orchestrator',
+          isWorker: false,
+          approvalMode: 'full',
+          planMode: false,
+          confirmDangerousActions: false,
+          workspaceRoot: 'D:/repo',
+        })
+      ).toEqual({ kind: 'selected', optionId: 'allow-once' });
+    }
+
+    // supervised 与 planMode 下按规则询问而非拒绝
+    expect(
+      decideAgyPermission({
+        request: req({
+          kind: 'execute',
+          name: 'run_command',
+          rawInput: { CommandLine: 'git commit -m "x"' },
+        }),
+        roleTools: 'orchestrator',
+        isWorker: false,
+        approvalMode: 'supervised',
+        planMode: false,
+        confirmDangerousActions: false,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'ask' });
+
+    expect(
+      decideAgyPermission({
+        request: req({
+          kind: 'execute',
+          name: 'run_command',
+          rawInput: { CommandLine: 'git status' },
+        }),
+        roleTools: 'orchestrator',
+        isWorker: false,
+        approvalMode: 'full',
+        planMode: true,
+        confirmDangerousActions: false,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'ask' });
+
+    // 开启确认危险操作时，git push 命中保护底线
+    expect(
+      decideAgyPermission({
+        request: req({
+          kind: 'execute',
+          name: 'run_command',
+          rawInput: { CommandLine: 'git push origin main' },
+        }),
+        roleTools: 'orchestrator',
+        isWorker: false,
+        approvalMode: 'full',
+        planMode: false,
+        confirmDangerousActions: true,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'ask', protectedAction: 'git push' });
   });
 
   it('enforces planMode Markdown restriction and protected command baseline', () => {
@@ -131,5 +238,76 @@ describe('decideAgyPermission', () => {
     });
     expect(agySessionModeFor(true)).toBe('plan');
     expect(agySessionModeFor(false)).toBe('default');
+  });
+});
+
+describe('isAllowedOrchestratorGitCommand', () => {
+  it('放行合法的单一与串联 git 命令、PowerShell 条件包裹与只读查看管道', () => {
+    const allowed = [
+      'git status',
+      'git add -A; git commit -m "fix: a; b"',
+      'git add -A && git commit -m "feat: ok"',
+      'git commit -m "fix \\"quote\\"; part2"',
+      'git commit -m "line1\n\nline2"',
+      "git commit -m 'keep `tick` and $(expr) and > pipe literal'",
+      "git commit -m 'it''s fine; ok'",
+      'cd D:\\repo; git add -A; git commit -m "x"',
+      'Set-Location "D:\\my repo"; git -c core.ignorecase=false mv Foo.txt foo.txt',
+      'Push-Location D:/repo; git status; Pop-Location',
+      'sl D:/repo; git diff --stat',
+      'if ($?) { git commit -m "x" }',
+      'if ($LASTEXITCODE -eq 0) { git commit -m "x" }',
+      'git add -A; if ($?) { git commit -m "fix: {braces}; ok" }',
+      '& git status',
+      '& "C:\\Program Files\\Git\\cmd\\git.exe" status --short',
+      '/usr/bin/git log --oneline -5',
+      'git status 2>&1 | Out-String',
+      'git rev-parse --verify HEAD 2>$null',
+      'git status 1>&2',
+      'git status >/dev/null 2>&1',
+      'git log --oneline | head -n 10',
+      'git log --oneline | tail -n 10',
+      'git log --oneline | cat',
+      'git log --oneline | Select-Object -First 5',
+      'git status | Select-String "modified"',
+    ];
+    for (const cmd of allowed) {
+      expect(isAllowedOrchestratorGitCommand(cmd)).toBe(true);
+    }
+  });
+
+  it('拦截非 git 命令、命令替换、文件重定向、恶意管道与不安全条件分支', () => {
+    const rejected: (string | undefined)[] = [
+      undefined,
+      '',
+      '   ',
+      'dir',
+      'npm test',
+      'cd D:/repo',
+      'git status; dir',
+      'cd D:/repo; pnpm test',
+      'git status `whoami`',
+      'git status $(whoami)',
+      'git commit -m "$(whoami)"',
+      'git commit -m "`whoami`"',
+      'git status > out.txt',
+      'git log >> out.txt',
+      'git status 2> err.txt',
+      'git status < input.txt',
+      'git status & calc',
+      'git status | ForEach-Object { $_ }',
+      'git status | iex',
+      'git status | grep foo',
+      'if ($?) { git commit -m "x" } else { dir }',
+      'if (whoami) { git status }',
+      'if ($?) { npm test }',
+      'git status; { calc }',
+      'git commit -m "unclosed',
+      'git status --% ; calc',
+      'git status; “calc”',
+    ];
+    for (const cmd of rejected) {
+      expect(isAllowedOrchestratorGitCommand(cmd)).toBe(false);
+    }
   });
 });

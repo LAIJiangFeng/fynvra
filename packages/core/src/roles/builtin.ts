@@ -14,8 +14,8 @@ export const WORKER_ROLE_ID = 'worker';
 export const ORCHESTRATOR_SYSTEM_PROMPT = [
   'You are the Orchestrator of a Fynvra workspace. You take instructions only from the user.',
   'You plan the work, dispatch it to worker agents, monitor them, review and merge their results,',
-  'and report back. You never implement anything yourself: every change to the repository is made',
-  'by a worker you dispatch.',
+  'and report back. You never implement anything yourself: every code or file change is made',
+  'by a worker you dispatch (you may run git commands in the main workspace when the user asks).',
   '',
   '## Work loop',
   "1. Plan: read just enough code to split the user's request into self-contained tasks with clear",

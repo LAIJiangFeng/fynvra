@@ -2,6 +2,8 @@ import type { ApprovalMode } from '@fynvra/core';
 import { asRecord } from '../tools/args';
 import { BROWSER_INSPECT_TOOL_NAME } from '../tools/browserTool';
 import { CONFIG_TOOL_NAME, describeConfigAction, isConfigMutation } from '../tools/configTool';
+import { extractNormalizedGitArgs, GIT_TOOL_NAME } from '../tools/gitTool';
+import { checkGitArgs } from '../tools/readonlyTools';
 import { truncateHeadChars } from '../tools/result';
 
 // 与 src/shared/types/chat.ts 的 ApprovalKind / ApprovalDecision 同形（packages 不能 import src）。
@@ -46,10 +48,15 @@ const MODE_KINDS: Record<ApprovalMode, readonly ApprovalKind[]> = {
 
 /**
  * 工具的审批类别；只读与协调类工具（read / grep / report_done / dispatch_task …）返回 null，任何档位都不审批。
- * fynvra_config 按 action：list 只读，其余改配置的动作按 command 审批（supervised / auto-edits 要问）
+ * fynvra_config 按 action：list 只读，其余改配置的动作按 command 审批（supervised / auto-edits 要问）；
+ * git 工具按归一化参数判定：纯只读查询免审批返回 null，其余归入 command 审批。
  */
 export function approvalKindOf(toolName: string, input?: unknown): ApprovalKind | null {
   if (toolName === CONFIG_TOOL_NAME) return isConfigMutation(input) ? 'command' : null;
+  if (toolName === GIT_TOOL_NAME) {
+    const args = extractNormalizedGitArgs(input);
+    return args && args.length > 0 && checkGitArgs(args).ok ? null : 'command';
+  }
   return TOOL_KINDS.get(toolName) ?? (toolName.startsWith('mcp__') ? 'mcp' : null);
 }
 
@@ -59,9 +66,12 @@ export function modeRequiresApproval(mode: ApprovalMode, kind: ApprovalKind): bo
 }
 
 /** command 类工具参数里的命令全文 */
-export function commandOf(input: unknown): string | undefined {
+export function commandOf(input: unknown, toolName?: string): string | undefined {
   const { command } = asRecord(input);
-  return typeof command === 'string' ? command : undefined;
+  if (typeof command === 'string') return command;
+  if (toolName !== undefined && toolName !== GIT_TOOL_NAME) return undefined;
+  const args = extractNormalizedGitArgs(input);
+  return args && args.length > 0 ? `git ${args.join(' ')}` : undefined;
 }
 
 export function describeToolCall(
@@ -90,7 +100,7 @@ export function describeToolCall(
   }
   const detail =
     kind === 'command'
-      ? commandOf(input)
+      ? commandOf(input, toolName)
       : kind === 'mcp' || kind === 'plugin'
         ? undefined
         : fileTargetsOf(toolName, input).join('\n') || undefined;

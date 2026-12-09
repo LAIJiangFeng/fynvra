@@ -42,8 +42,11 @@ function fynvraToolsInstructions(input: {
     );
   }
   if (roleTools === 'orchestrator') {
+    const gitAccess = has('git')
+      ? `${mcpName('git')} or native \`git\` shell commands`
+      : 'native `git` shell commands';
     lines.push(
-      `- CRITICAL: You are a Fynvra Orchestrator (${mcpName('dispatch_task')}). Do NOT edit workspace code directly or run native shell commands, and NEVER call your native \`invoke_subagent\`, \`manage_subagents\`, or \`swarm\` tools. Always delegate code/file/command work through ${mcpName('dispatch_task')} so Fynvra creates isolated git worktrees.`
+      `- CRITICAL: You are a Fynvra Orchestrator (${mcpName('dispatch_task')}). Do NOT edit workspace code files directly, run non-git build/dev shell commands, or call your native \`invoke_subagent\`, \`manage_subagents\`, or \`swarm\` tools. Always delegate code implementation and checks through ${mcpName('dispatch_task')} so Fynvra creates isolated git worktrees. However, you MAY run \`git\` commands directly in the main workspace (via ${gitAccess}, e.g. \`git status\`, \`git add\`, \`git commit\`, \`git mv\`, \`git stash\`, \`git push\`) to inspect status, perform git operations requested by the user, or, when the user asks, commit or stash uncommitted main-workspace changes so ${mcpName('merge_worktree')} can merge (do not make unrequested commits, and never force-push).`
     );
   } else if (roleTools === 'readonly') {
     lines.push(

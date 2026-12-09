@@ -558,6 +558,7 @@ export const zhCN = {
       grep: '搜索',
       find: '查找文件',
       ls: '列目录',
+      git: 'Git',
       git_readonly: 'Git',
       browser_inspect: '浏览预览',
       dispatch_task: '派发任务',

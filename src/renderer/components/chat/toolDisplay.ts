@@ -28,6 +28,7 @@ const TOOLS = {
   grep: { family: 'builtin', keys: ['pattern'] },
   find: { family: 'builtin', keys: ['pattern'] },
   ls: { family: 'builtin', keys: ['path'] },
+  git: { family: 'builtin', keys: ['args'] },
   git_readonly: { family: 'builtin', keys: ['args'] },
   browser_inspect: { family: 'builtin', keys: ['url'] },
   dispatch_task: { family: 'orchestration', keys: ['title'] },

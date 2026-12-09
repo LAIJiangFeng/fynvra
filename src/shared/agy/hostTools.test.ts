@@ -18,6 +18,7 @@ describe('agy hostTools', () => {
       { name: 'bash', description: 'Run shell' },
       { name: 'web_fetch', description: 'Fetch web' },
       { name: 'dispatch_task', description: 'Dispatch worker task' },
+      { name: 'git', description: 'Run git command' },
       { name: 'report_done', description: 'Report task done' },
       { name: 'browser_inspect', description: 'Inspect built-in browser' },
       { name: 'mcp__github__search', description: 'Search GitHub repositories' },
@@ -25,6 +26,8 @@ describe('agy hostTools', () => {
 
     expect(isExposedToAgy('read')).toBe(false);
     expect(isExposedToAgy('bash')).toBe(false);
+    expect(isExposedToAgy('git_readonly')).toBe(false);
+    expect(isExposedToAgy('git')).toBe(true);
     expect(isExposedToAgy('dispatch_task')).toBe(true);
     expect(isExposedToAgy('browser_inspect')).toBe(true);
 
@@ -33,6 +36,7 @@ describe('agy hostTools', () => {
     const lazyNames = set.lazy.map((t) => t.name);
 
     expect(eagerNames).toContain('dispatch_task');
+    expect(eagerNames).toContain('git');
     expect(eagerNames).toContain('report_done');
     expect(eagerNames).toContain('browser_inspect');
     expect(eagerNames).toContain(FYNVRA_TOOL_SEARCH);

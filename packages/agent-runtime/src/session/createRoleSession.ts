@@ -43,6 +43,7 @@ import { RESTRICTED_COORDINATOR_PROMPT } from '../prompts/restrictedPrompt';
 import { TRIAGE_PROMPT } from '../prompts/triagePrompt';
 import { createBrowserInspectTool } from '../tools/browserTool';
 import { createConfigTool } from '../tools/configTool';
+import { createGitTool, GIT_NON_INTERACTIVE_ENV } from '../tools/gitTool';
 import { createMemoryTools } from '../tools/memoryTools';
 import {
   createOrchestrationTools,
@@ -164,10 +165,11 @@ export interface CreateRoleSessionOptions {
 }
 
 /**
- * restricted 会话不注册的工具：git_readonly 不受受限命令规则约束（`git diff --no-index`、`git show HEAD:.env`
- * 能读到仓库外或敏感文件）；web_fetch / browser_inspect 联网；write_plan / write_doc 写到 cwd 之外的 `.fynvra/plans`
+ * restricted 会话不注册的工具：git_readonly / git 不受受限命令规则约束（`git diff --no-index`、`git show HEAD:.env`
+ * 能读到仓库外或敏感文件，git 工具无受限路径白名单）；web_fetch / browser_inspect 联网；write_plan / write_doc 写到 cwd 之外的 `.fynvra/plans`
  */
 const RESTRICTED_EXCLUDED_TOOLS = new Set([
+  'git',
   'git_readonly',
   'web_fetch',
   'browser_inspect',
@@ -377,8 +379,9 @@ function selectTools(
       ? (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
           pickRestrictedEnv(options.commandEnv ? options.commandEnv(env) : env)
       : options.commandEnv;
+  const customExec = options.exec;
   const exec =
-    options.exec ??
+    customExec ??
     (commandEnv
       ? (((cmd, args, dir, config) =>
           nodeExec(cmd, args, dir, {
@@ -386,6 +389,16 @@ function selectTools(
             env: commandEnv(process.env),
           })) satisfies ExecFn)
       : undefined);
+  // 为主工作区 git 工具合并代理/命令环境变量及非交互变量，防止无 TTY 时卡死
+  const gitEnv = (base: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+    ...(commandEnv ? commandEnv(base) : base),
+    ...GIT_NON_INTERACTIVE_ENV,
+  });
+  const gitExec: ExecFn = (cmd, args, dir, config) =>
+    (customExec ?? nodeExec)(cmd, args, dir, {
+      ...config,
+      env: gitEnv(config?.env ?? process.env),
+    });
   const workerTools = [
     ...(workerToolset?.tools ?? []),
     ...(options.configHost ? [createConfigTool(options.configHost)] : []),
@@ -417,11 +430,12 @@ function selectTools(
           `role "${role.id}" uses the orchestrator tool policy and needs an OrchestrationHost`
         );
       }
-      // noTools: 'builtin' 关掉 pi 的 read/bash/edit/write，只读工具以 customTools 重新注册
+      // noTools: 'builtin' 关掉 pi 的 read/bash/edit/write，只读工具与主工作区 git 工具以 customTools 重新注册
       return {
         noTools: 'builtin',
         customTools: [
           ...createReadonlyTools(cwd, exec ? { exec } : {}),
+          createGitTool(cwd, gitExec),
           ...createOrchestrationTools(options.host, {
             ...(options.roles ? { roles: options.roles } : {}),
             ...(options.workflows ? { workflows: options.workflows } : {}),
