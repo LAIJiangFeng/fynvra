@@ -4,7 +4,7 @@ import type { Role } from '@fynvra/core';
 import type { CompactionStrategy } from '@shared/types/settings';
 
 /**
- * 会话的 pi 设置：与 agent-runtime 的默认相同（内存设置，不读 ~/.pi 与项目 .pi；关掉安装遥测），
+ * 会话的 pi 设置：与 agent-runtime 的默认相同（内存设置，不读 ~/.pi 与项目 .pi；默认关闭遥测分析），
  * 另外按 spawn-session 的 shellPath 指定 bash 工具的 shell（pi 以 -c 执行）。
  * 仅显式 native 启用 SDK 原生自动压缩；Magic Context 通过自己的 context hooks 整理历史，
  * 插件未就绪或失败时也不启用原生摘要。Main 和 worker 的缺省策略均为 Magic。
@@ -18,7 +18,6 @@ export function createSessionSettings(
   compactionThresholdTokens?: number
 ): SettingsManager {
   const settings = SettingsManager.inMemory({
-    enableInstallTelemetry: false,
     ...(shellPath ? { shellPath } : {}),
     compaction: { enabled: compactionStrategy === 'native' },
     // 断网/服务抖动时同一轮内多撑一会：退避 2,4,8,16,32,60×5 秒，共约 6 分钟（pi 默认 3 次约 14 秒）

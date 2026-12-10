@@ -1,4 +1,3 @@
-import { type Static, StringEnum, type TSchema, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import {
   checkRestrictedCommand,
@@ -11,6 +10,7 @@ import {
   workflowNodeLabel,
   workflowProgressLine,
 } from '@fynvra/core';
+import { type Static, type TSchema, Type } from 'typebox';
 import type {
   CleanupWorktreeInput,
   CleanupWorktreeOutput,
@@ -39,6 +39,7 @@ import {
   type Parsed,
   pick,
   requiredText,
+  stringEnum,
   stringList,
   trimmed,
 } from './args';
@@ -183,7 +184,7 @@ export function createOrchestrationTools(
             })
           ),
           until: Type.Optional(
-            StringEnum(['any', 'all'] as const, {
+            stringEnum(['any', 'all'] as const, {
               description:
                 "'all' (default): return when every running worker has settled. 'any': return on the first worker_done.",
               default: 'all',
@@ -576,7 +577,7 @@ function dispatchTaskSchema(
         })
       ),
       thinking: Type.Optional(
-        StringEnum([...THINKING_LEVELS], {
+        stringEnum([...THINKING_LEVELS], {
           description:
             'Thinking level for the worker. Only set it when the user names one; omitted = the default of the model, role or your session.',
         })

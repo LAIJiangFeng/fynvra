@@ -87,8 +87,8 @@ describe('createPiSessionFactory', () => {
     expect(mocks.createRoleSession).toHaveBeenCalledTimes(1);
     const { settingsManager, inPlace } = mocks.createRoleSession.mock.calls[0]?.[0] ?? {};
     expect(settingsManager?.getShellPath()).toBe('D:\\Software\\Git\\bin\\bash.exe');
-    // 仍是 agent-runtime 默认的隔离设置
-    expect(settingsManager?.getEnableInstallTelemetry()).toBe(false);
+    // 仍是 agent-runtime 默认的隔离设置（默认关闭遥测分析）
+    expect(settingsManager?.getEnableAnalytics()).toBe(false);
     expect(inPlace).toBeUndefined();
 
     // 工作区没有 git：inPlace 原样交给 createRoleSession（提示词按它追加）

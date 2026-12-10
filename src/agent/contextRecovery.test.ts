@@ -104,7 +104,6 @@ async function setup(
         keepRecentTokens: 500,
       },
       retry: { enabled: maxRetries > 0, maxRetries, baseDelayMs: 1000 },
-      enableInstallTelemetry: false,
     }),
   };
   const created = await createRoleSession(options);

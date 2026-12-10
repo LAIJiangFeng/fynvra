@@ -1,5 +1,5 @@
-import { type Static, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import { type ExecFn, nodeExec } from '../exec';
 import { asRecord, compact, pick } from './args';
 import type { GitArgsCheck } from './readonlyTools';

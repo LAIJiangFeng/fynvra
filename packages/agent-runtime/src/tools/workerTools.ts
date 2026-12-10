@@ -1,7 +1,7 @@
-import { type Static, StringEnum, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import type { DispatchOutcome, WorkerHost } from '../host';
-import { asRecord, compact, pick, requiredText, stringList, trimmed } from './args';
+import { asRecord, compact, pick, requiredText, stringEnum, stringList, trimmed } from './args';
 import { errorResult, safely, textResult } from './result';
 
 export const ASK_TIMEOUT_DEFAULT_MS = 600_000;
@@ -48,7 +48,7 @@ const askSchema = Type.Object(
 
 const reportSchema = Type.Object(
   {
-    outcome: StringEnum(['succeeded', 'failed'] as const, {
+    outcome: stringEnum(['succeeded', 'failed'] as const, {
       description:
         "'succeeded' when the task is done and verified; 'failed' when you could not complete it.",
     }),

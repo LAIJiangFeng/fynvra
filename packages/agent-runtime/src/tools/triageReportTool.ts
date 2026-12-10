@@ -1,7 +1,7 @@
-import { type Static, StringEnum, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import type { HostResult } from '../host';
-import { asRecord } from './args';
+import { asRecord, stringEnum } from './args';
 import { errorResult, safely, textResult } from './result';
 
 export const TRIAGE_REPORT_TOOL_NAME = 'triage_report';
@@ -37,7 +37,7 @@ export interface TriageHost {
 
 const triageSchema = Type.Object(
   {
-    kind: StringEnum(TRIAGE_KINDS, {
+    kind: stringEnum(TRIAGE_KINDS, {
       description:
         'bug: something that used to or should work is broken; feature: a new capability; question: a question or casual chat; invalid: spam, abuse or off-topic.',
     }),

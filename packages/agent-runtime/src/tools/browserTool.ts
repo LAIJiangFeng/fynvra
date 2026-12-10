@@ -1,5 +1,5 @@
-import { type Static, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import type { BrowserHost, BrowserInspectInput } from '../host';
 import { asRecord, clamp, compact, integerish, pick, trimmed } from './args';
 import { errorResult, safely, type ToolResult, textResult, truncateHeadChars } from './result';
