@@ -239,6 +239,57 @@ describe('decideAgyPermission', () => {
     expect(agySessionModeFor(true)).toBe('plan');
     expect(agySessionModeFor(false)).toBe('default');
   });
+
+  it('在所有审批模式、计划模式与角色下一律自动拒绝原生 ask_question', () => {
+    const requests: AgyPermissionRequest[] = [
+      req({ name: 'ask_question', rawInput: { questions: [{ question: '选哪个？' }] } }),
+      req({ name: 'ASK_QUESTION' }),
+      req({ title: 'Running ask_question' }),
+      req({ title: 'Run ask_question?' }),
+    ];
+    const approvalModes = ['full', 'supervised', 'auto-edits'] as const;
+    const rolePolicies = ['all', 'orchestrator', 'readonly'] as const;
+
+    for (const request of requests) {
+      for (const approvalMode of approvalModes) {
+        for (const roleTools of rolePolicies) {
+          for (const planMode of [false, true]) {
+            for (const isWorker of [false, true]) {
+              expect(
+                decideAgyPermission({
+                  request,
+                  roleTools,
+                  isWorker,
+                  approvalMode,
+                  planMode,
+                  confirmDangerousActions: false,
+                  workspaceRoot: 'D:/repo',
+                  ownMcpTools: ['ask_coordinator', 'report_done'],
+                })
+              ).toEqual({ kind: 'selected', optionId: 'reject-once' });
+            }
+          }
+        }
+      }
+    }
+
+    // 自有宿主 MCP 提问工具 mcp_fynvra_ask_coordinator 仍正常放行
+    expect(
+      decideAgyPermission({
+        request: req({
+          name: 'mcp_fynvra_ask_coordinator',
+          title: 'Run mcp_fynvra_ask_coordinator',
+        }),
+        roleTools: 'all',
+        isWorker: true,
+        approvalMode: 'supervised',
+        planMode: false,
+        confirmDangerousActions: true,
+        workspaceRoot: 'D:/repo',
+        ownMcpTools: ['ask_coordinator'],
+      })
+    ).toEqual({ kind: 'selected', optionId: 'allow-once' });
+  });
 });
 
 describe('isAllowedOrchestratorGitCommand', () => {

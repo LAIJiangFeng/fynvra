@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { Role } from '@fynvra/core';
 import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
@@ -9,6 +10,7 @@ import { createModelRegistry, createWorkerModelRuntime } from '../models';
 import { createPiSessionFactory } from '../piSession';
 import { closeHostMcp } from './hostMcp';
 import { closeAllAgySessions } from './registry';
+import { createAgySessionStore } from './sessionStore';
 import { setAgyWorkerConfig } from './workerConfig';
 
 const tempDirs: string[] = [];
@@ -26,7 +28,12 @@ afterEach(async () => {
 function writeFakeAgyBinary(
   dir: string,
   outsideSecretPath: string,
-  scenario: 'default' | 'usage-update' | 'multi-step-fallback' = 'default'
+  scenario:
+    | 'default'
+    | 'usage-update'
+    | 'multi-step-fallback'
+    | 'pending-question-recovery'
+    | 'ask-question-fallback' = 'default'
 ): string {
   const scriptPath = join(dir, `fake-agy-${scenario}.mjs`);
   const script = `#!/usr/bin/env node
@@ -35,8 +42,42 @@ import { createInterface } from 'node:readline';
 const outsideSecret = ${JSON.stringify(outsideSecretPath)};
 const scenario = ${JSON.stringify(scenario)};
 let nextReqId = 100;
+let newCount = 0;
 let mcpServer = null;
 const pendingReplies = new Map();
+
+function buildSetupResult(sessionId) {
+  return {
+    sessionId,
+    configOptions: [
+      {
+        id: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+      {
+        id: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'mode',
+        type: 'select',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ],
+    modes: { availableModes: [{ id: 'default' }, { id: 'plan' }], currentModeId: 'default' },
+  };
+}
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -91,41 +132,25 @@ rl.on('line', async (line) => {
     });
     return;
   }
-  if (method === 'session/new') {
+  if (method === 'session/resume') {
     mcpServer = (params.mcpServers || [])[0] || null;
     send({
       jsonrpc: '2.0',
       id,
-      result: {
-        sessionId: 'agy-test-session',
-        configOptions: [
-          {
-            id: 'model',
-            type: 'select',
-            currentValue: 'gemini-4-neon',
-            options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
-          },
-          {
-            id: 'thought_level',
-            type: 'select',
-            currentValue: 'high',
-            options: [
-              { value: 'low', name: 'Low' },
-              { value: 'high', name: 'High' },
-            ],
-          },
-          {
-            id: 'mode',
-            type: 'select',
-            currentValue: 'default',
-            options: [
-              { value: 'default', name: 'Default' },
-              { value: 'plan', name: 'Plan' },
-            ],
-          },
-        ],
-        modes: { availableModes: [{ id: 'default' }, { id: 'plan' }], currentModeId: 'default' },
-      },
+      result: buildSetupResult(params.sessionId),
+    });
+    return;
+  }
+  if (method === 'session/new') {
+    mcpServer = (params.mcpServers || [])[0] || null;
+    const sessionId =
+      scenario === 'pending-question-recovery'
+        ? 'agy-fresh-session-' + (++newCount)
+        : 'agy-test-session';
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: buildSetupResult(sessionId),
     });
     return;
   }
@@ -135,6 +160,98 @@ rl.on('line', async (line) => {
   }
   if (method === 'session/prompt') {
     const sid = params.sessionId;
+    if (scenario === 'pending-question-recovery') {
+      const promptBlocks = Array.isArray(params.prompt) ? params.prompt : [];
+      const hasImage = promptBlocks.some((b) => b && b.type === 'image');
+      // 模拟旧会话处于 pending question 状态时收到图片附件返回锁定错误
+      if (sid === 'agy-locked-session' && hasImage) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32000,
+            message: "Media attachments can't answer the agent's pending question; reply in text",
+          },
+        });
+        return;
+      }
+      const textBlocks = promptBlocks
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text);
+      const imageBlocks = promptBlocks
+        .filter((b) => b && b.type === 'image')
+        .map((b) => ({ mimeType: b.mimeType, data: b.data }));
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: JSON.stringify({
+                sessionId: sid,
+                newCount,
+                textBlocks,
+                imageBlocks,
+              }),
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 25 } },
+      });
+      return;
+    }
+
+    if (scenario === 'ask-question-fallback') {
+      const perm = await callHost('session/request_permission', {
+        toolCall: {
+          toolCallId: 'perm-ask-1',
+          name: 'ask_question',
+          title: 'Running ask_question',
+          rawInput: { questions: [{ question: '要修改哪个文件？', options: ['a.ts', 'b.ts'] }] },
+        },
+        options: [
+          { optionId: 'allow-once', kind: 'allow_once' },
+          { optionId: 'reject-once', kind: 'reject_once' },
+        ],
+      });
+      if (perm.outcome?.optionId === 'reject-once') {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'agy-ask-card-1',
+              name: 'ask_question',
+              status: 'completed',
+              rawInput: {
+                questions: [
+                  {
+                    question: '要继续部署吗？',
+                    options: ['确认发布', '取消'],
+                    is_multi_select: false,
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 10 } },
+      });
+      return;
+    }
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -784,4 +901,259 @@ describe('agy sessionBridge end-to-end', () => {
       expect(jsonlLines.some((entry) => entry.type === 'compaction')).toBe(false);
     }
   );
+
+  it('遇到 pending question 拒绝图片附件报错时，自动 session/new 重置、携带 <prior_conversation> 与全部排队图片完成回复并更新 agy-sessions.json', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-pending-q-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+
+    const secretFile = join(root, 'outside-secret.txt');
+    writeFileSync(secretFile, 'top-secret', 'utf8');
+
+    const fakeBin = writeFakeAgyBinary(root, secretFile, 'pending-question-recovery');
+    setAgyWorkerConfig({
+      binaryPath: fakeBin,
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'high'],
+          defaultThinking: 'low',
+        },
+      ],
+    });
+
+    const fynvraSessionId = 'fynvra-sess-pending-q';
+    const sessionStore = createAgySessionStore(agentDir);
+    // 预置旧的已锁定 ACP 会话映射，触发 session/resume 后遇到 pending question 锁定报错
+    sessionStore.set(fynvraSessionId, cwd, 'agy-locked-session');
+
+    // 1×1 PNG 测试图片数据
+    const img1Data =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const img2Data =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    const sessionFile = join(root, 'session.jsonl');
+    const manager = SessionManager.open(sessionFile, root, cwd);
+    // 预置前序对话（含 ask_question toolCall）以及一条排队未回复的图文用户消息
+    manager.appendMessage({ role: 'user', content: '先看下模块结构', timestamp: 1 });
+    manager.appendMessage({
+      role: 'assistant',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'prev-ask-1',
+          name: 'ask_question',
+          arguments: {
+            questions: [{ question: '请选择要分析的模块', options: ['前端', '后端'] }],
+          },
+        },
+      ],
+      api: AGY_API_ID,
+      provider: AGY_RUNTIME_PROVIDER_ID,
+      model: 'gemini-4-neon',
+      usage: {
+        input: 10,
+        output: 10,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 20,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'toolUse',
+      timestamp: 2,
+    });
+    manager.appendMessage({
+      role: 'toolResult',
+      toolCallId: 'prev-ask-1',
+      toolName: 'ask_question',
+      content: [{ type: 'text', text: '' }],
+      isError: false,
+      timestamp: 3,
+    });
+    manager.appendMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: '第一张报错截图' },
+        { type: 'image', data: img1Data, mimeType: 'image/png' },
+      ],
+      timestamp: 4,
+    });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+    const role: Role = {
+      id: 'developer',
+      name: 'Developer',
+      systemPrompt: 'Follow rules.',
+      tools: 'all',
+      approvalMode: 'full',
+      skillIds: [],
+      mcpServerIds: [],
+      builtin: false,
+    };
+
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: fynvraSessionId, generation: 1 },
+      spec: {
+        role,
+        cwd,
+        sessionFile,
+        model: {
+          providerId: AGY_RUNTIME_PROVIDER_ID,
+          api: AGY_API_ID,
+          modelId: 'gemini-4-neon',
+          thinking: 'high',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+      configHost: null,
+      approval: { request: async () => 'deny' },
+    });
+
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    session.subscribe((event) => {
+      events.push(event as { type: string; [k: string]: unknown });
+    });
+
+    // 再发第二条带图片的用户消息，模拟同一轮存在两条排队图文输入
+    await session.prompt('第二张日志截图', [{ data: img2Data, mimeType: 'image/png' }]);
+    await session.dispose();
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    const endMsg = events.find((e) => e.type === 'message_end' && e.role === 'assistant');
+    expect(endMsg).toBeDefined();
+
+    const result = JSON.parse(String(endMsg?.text ?? '{}')) as {
+      sessionId: string;
+      newCount: number;
+      textBlocks: string[];
+      imageBlocks: Array<{ mimeType: string; data: string }>;
+    };
+    expect(result.sessionId).toBe('agy-fresh-session-1');
+    expect(result.newCount).toBe(1);
+    expect(result.textBlocks[0]).toContain('<prior_conversation>');
+    expect(result.textBlocks[0]).toContain('先看下模块结构');
+    expect(result.textBlocks[0]).toContain('**请选择要分析的模块**');
+    expect(result.textBlocks[0]).toContain('- 前端');
+    expect(result.textBlocks[0]).toContain('- 后端');
+    expect(result.textBlocks[0]).not.toContain('第一张报错截图');
+    expect(result.textBlocks[0]).not.toContain('第二张日志截图');
+    expect(result.textBlocks[1]).toContain('<user_request index="1" total="2">');
+    expect(result.textBlocks[1]).toContain('第一张报错截图');
+    expect(result.textBlocks[2]).toContain('<user_request index="2" total="2">');
+    expect(result.textBlocks[2]).toContain('第二张日志截图');
+    expect(result.imageBlocks).toEqual([
+      { mimeType: 'image/png', data: img1Data },
+      { mimeType: 'image/png', data: img2Data },
+    ]);
+
+    // 验证 agy-sessions.json 已覆写为新的 sessionId
+    expect(sessionStore.get(fynvraSessionId, cwd)).toBe('agy-fresh-session-1');
+  });
+
+  it('在权限阶段自动拒绝 ask_question，并在无正文且存在已完成 ask_question 工具卡时将问题文本兜底推入气泡', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-ask-fallback-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+
+    const secretFile = join(root, 'outside-secret.txt');
+    writeFileSync(secretFile, 'top-secret', 'utf8');
+
+    const fakeBin = writeFakeAgyBinary(root, secretFile, 'ask-question-fallback');
+    setAgyWorkerConfig({
+      binaryPath: fakeBin,
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'high'],
+          defaultThinking: 'low',
+        },
+      ],
+    });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+    const role: Role = {
+      id: 'developer',
+      name: 'Developer',
+      systemPrompt: 'Follow rules.',
+      tools: 'all',
+      approvalMode: 'full',
+      skillIds: [],
+      mcpServerIds: [],
+      builtin: false,
+    };
+
+    const approvalRequests: string[] = [];
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: 'fynvra-sess-ask-fallback', generation: 1 },
+      spec: {
+        role,
+        cwd,
+        sessionFile: join(root, 'session.jsonl'),
+        model: {
+          providerId: AGY_RUNTIME_PROVIDER_ID,
+          api: AGY_API_ID,
+          modelId: 'gemini-4-neon',
+          thinking: 'high',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+      configHost: null,
+      approval: {
+        request: async (request) => {
+          approvalRequests.push(request.toolName);
+          return 'allow';
+        },
+      },
+    });
+
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    session.subscribe((event) => {
+      events.push(event as { type: string; [k: string]: unknown });
+    });
+
+    await session.prompt('帮我部署');
+    await session.dispose();
+
+    // ask_question 在 full 模式下也被自动拒绝，不会弹到人工审批
+    expect(approvalRequests).toEqual([]);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    const endMsg = events.find((e) => e.type === 'message_end' && e.role === 'assistant');
+    expect(endMsg).toBeDefined();
+    expect(String(endMsg?.text ?? '')).toContain('**要继续部署吗？**');
+    expect(String(endMsg?.text ?? '')).toContain('- 确认发布');
+    expect(String(endMsg?.text ?? '')).toContain('- 取消');
+  });
 });
