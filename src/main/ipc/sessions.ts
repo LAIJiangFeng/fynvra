@@ -42,6 +42,7 @@ import { getAgyService } from '../services/agyProbe';
 import { channelReportHost } from '../services/channels/instance';
 import { savedNetworkProxy } from '../services/commandNetwork';
 import { createConfigHost } from '../services/configHost/configHost';
+import { getPiUltraService } from '../services/piUltraProbe';
 import { toProviderView } from '../services/providers/providerStore';
 import { createModelResolver } from '../services/providers/resolveModel';
 import { createSessionArchive, type SessionArchive } from '../services/sessions/archive';
@@ -72,7 +73,12 @@ import { getOrchestrationRegistry } from './orchestration';
 import { getPluginRegistry, installPlugin, setPluginEnabled } from './plugins';
 import { getModelLimitsProber, getProviderStore } from './providers';
 import { getRoleStore } from './roles';
-import { getSettingsFile, onAgyEnabledChanged, onConfirmDangerousActionsChanged } from './settings';
+import {
+  getSettingsFile,
+  onAgyEnabledChanged,
+  onConfirmDangerousActionsChanged,
+  onPiUltraEnabledChanged,
+} from './settings';
 import { getSkillRegistry } from './skills';
 import { getWorkflowRegistry } from './workflows';
 import { getWorkspaceService } from './workspaces';
@@ -102,6 +108,7 @@ export function getAgentHost(): AgentHostService {
     agentHost = host;
     onConfirmDangerousActionsChanged((enabled) => host.setConfirmDangerousActions(enabled));
     onAgyEnabledChanged(() => host.syncAgyConfig());
+    onPiUltraEnabledChanged(() => host.syncPiUltraConfig());
   }
   return agentHost;
 }
@@ -158,8 +165,9 @@ function createAppAgentHost(): AgentHostService {
     attachments: getSessionAttachments(),
     workspaces: getWorkspaceService(),
     roles: getRoleStore(),
-    models: createModelResolver({ agy: getAgyService() }),
+    models: createModelResolver({ agy: getAgyService(), piUltra: getPiUltraService() }),
     agy: getAgyService(),
+    piUltra: getPiUltraService(),
     // 脱敏视图：model-options 不带 key；reasoning 标记也从这里取
     providers: { list: async () => (await getProviderStore().list()).map(toProviderView) },
     modelLimits: getModelLimitsProber(),

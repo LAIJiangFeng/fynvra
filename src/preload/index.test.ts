@@ -37,6 +37,7 @@ describe('preload bridge', () => {
       'memory',
       'notifications',
       'orchestration',
+      'piUltra',
       'plugins',
       'providers',
       'roles',
@@ -275,5 +276,47 @@ describe('preload bridge', () => {
       IPC_CHANNELS.BROWSER_CAPTURE_SHORTCUT,
       listener
     );
+  });
+
+  it('Google AI Ultra (Pi CLI) 出口封装 IPC 并隔离 IpcRendererEvent', async () => {
+    expect(Object.keys(api.piUltra).sort()).toEqual([
+      'cancelLogin',
+      'login',
+      'onChanged',
+      'pickBinary',
+      'status',
+    ]);
+
+    await api.piUltra.status();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_STATUS);
+    await api.piUltra.status({ refresh: true });
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_STATUS, { refresh: true });
+    await api.piUltra.status({ refresh: true, autoLogin: true, extra: 'ignored' } as never);
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_STATUS, {
+      refresh: true,
+      autoLogin: true,
+    });
+
+    await api.piUltra.pickBinary();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_PICK_BINARY);
+    await api.piUltra.pickBinary({ reset: true });
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_PICK_BINARY, {
+      reset: true,
+    });
+
+    await api.piUltra.login();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_LOGIN);
+    await api.piUltra.cancelLogin();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.PI_ULTRA_CANCEL_LOGIN);
+
+    const callback = vi.fn();
+    const unsubscribe = api.piUltra.onChanged(callback);
+    const [channel, listener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(channel).toBe(IPC_CHANNELS.PI_ULTRA_CHANGED);
+    listener({ sender: { send: vi.fn() } }, { extra: 1 });
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith();
+    unsubscribe();
+    expect(mocks.removeListener).toHaveBeenCalledWith(IPC_CHANNELS.PI_ULTRA_CHANGED, listener);
   });
 });

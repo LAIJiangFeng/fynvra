@@ -2,6 +2,7 @@ import { join, resolve } from 'node:path';
 import { optimizer } from '@electron-toolkit/utils';
 import { ORCHESTRATOR_ROLE_ID } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
+import { IPC_CHANNELS } from '@shared/types/ipc';
 import { watchdogPreferencesOf } from '@shared/types/settings';
 import { app, BrowserWindow, dialog, session } from 'electron';
 import appIcon from '../../resources/icon.png?asset';
@@ -31,12 +32,13 @@ import {
   createWorktreesRootResolver,
   fallbackWorktreesRoot,
 } from './services/orchestration/worktreesRoot';
+import { getPiUltraService } from './services/piUltraProbe';
 import { collectAppSecrets } from './services/secrets';
 import { loadLoginShellPath } from './services/shellEnv';
 import { createSystemProxyResolver, setSystemProxy } from './services/systemProxy';
 import { getUpdateService } from './services/updates';
 import { registerCloseBehavior } from './windows/closeBehavior';
-import { createAppWindow } from './windows/createAppWindow';
+import { createAppWindow, sendToAllWindows } from './windows/createAppWindow';
 import { createQuitGuard } from './windows/quitGuard';
 
 /** 退出时等 agent worker 关闭会话（MCP 连接、bash 进程组）的上限 */
@@ -144,6 +146,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     getUpdateService().stop();
     disposeAllBrowsers();
+    getPiUltraService().dispose();
   });
 
   app
@@ -236,6 +239,16 @@ if (!app.requestSingleInstanceLock()) {
         .catch((error: unknown) => console.error('[fynvra] 渠道宿主启动失败', error));
       startProjectMemory();
       agentHost.start();
+      // 启动后台静默校验官方 pi CLI 登录态（带 --no-refresh，不阻塞应用主流程启动）
+      void getPiUltraService()
+        .verifyInBackground()
+        .then((changed) => {
+          if (!changed) return;
+          agentHost.syncPiUltraConfig();
+          sendToAllWindows(IPC_CHANNELS.PI_ULTRA_CHANGED);
+          sendToAllWindows(IPC_CHANNELS.PROVIDERS_CHANGED);
+        })
+        .catch(() => undefined);
       // 会话记录已加载：先清一次渠道副本，之后每 6 小时一次
       void pruneChannelCopies();
       const pruneTimer = setInterval(

@@ -207,4 +207,55 @@ describe('createModelResolver', () => {
       await resolver.resolve({ providerId: 'agy-cli', modelId: 'gemini-4-neon' })
     ).toMatchObject({ ok: false });
   });
+
+  it('resolves pi-google-ai-ultra models when enabled and falls back cleanly when disabled', async () => {
+    let enabled = true;
+    const offered = [
+      {
+        id: 'gemini-4-carbon',
+        name: 'Gemini 4 Carbon',
+        thinkingLevels: ['low', 'medium', 'high'] as const,
+        defaultThinking: 'medium' as const,
+      },
+    ];
+    const resolver = createModelResolver({
+      providers: { list: async () => [] },
+      piUltra: { enabled: () => enabled, offeredModels: () => offered },
+    });
+
+    expect(
+      await resolver.resolve({
+        providerId: 'pi-google-ai-ultra',
+        modelId: 'gemini-4-carbon',
+        thinking: 'high',
+      } as Parameters<typeof resolver.resolve>[0])
+    ).toEqual({
+      ok: true,
+      model: {
+        providerId: 'fynvra-pi-google-ai-ultra',
+        api: 'pi-ultra-rpc',
+        modelId: 'gemini-4-carbon',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        thinking: 'high',
+      },
+      ref: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon' },
+    });
+
+    expect(await resolver.resolve(undefined)).toMatchObject({
+      ok: true,
+      model: {
+        providerId: 'fynvra-pi-google-ai-ultra',
+        api: 'pi-ultra-rpc',
+        modelId: 'gemini-4-carbon',
+      },
+      ref: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon' },
+    });
+
+    enabled = false;
+    expect(await resolver.resolve(undefined)).toMatchObject({ ok: false });
+    expect(
+      await resolver.resolve({ providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon' })
+    ).toMatchObject({ ok: false });
+  });
 });

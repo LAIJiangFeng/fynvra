@@ -12,6 +12,7 @@ import type { MagicContextFallbackReason, Role } from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
 import { supportsFastMode, withFastServiceTier } from '@shared/modelFast';
 import { commandEnvironment } from '@shared/networkProxy';
+import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
 import type {
   AgentMcpServer,
   PluginProviderSpec,
@@ -27,6 +28,8 @@ import { createContextRecovery } from './contextRecovery';
 import { createMagicContextCompaction } from './magicContext';
 import { installMaxTokensRetry } from './maxTokensRetry';
 import type { WorkerResolvedModel } from './models';
+import { closePiUltraSession } from './piUltra/registry';
+import { attachPiUltraBridgeToSession } from './piUltra/sessionBridge';
 import { createSessionSettings, roleWithShellPrompt } from './shell';
 import { createSnapcompactExtension } from './snapcompact/snapcompact';
 import type { CompleteTextInput, OpenSession } from './supervisor';
@@ -122,8 +125,13 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
             onFallback: (reason) => {
               magicFailed = true;
               recoveryGate?.fallBack();
-              // agy-acp 由 agy CLI 自身管理上下文，不发射 magic-context 回退警告事件。
-              if (activeModel.model?.api === AGY_API_ID) return;
+              // agy-acp 与 pi-ultra-rpc 均由外部 CLI 管理上下文，不发射 magic-context 回退警告事件。
+              if (
+                activeModel.model?.api === AGY_API_ID ||
+                activeModel.model?.api === PI_ULTRA_API_ID
+              ) {
+                return;
+              }
               if (emitFallback) emitFallback(reason);
               else pendingFallback ??= reason;
             },
@@ -141,6 +149,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       getSessionManager: () => sessionManager,
       active: () =>
         activeModel.model?.api !== AGY_API_ID &&
+        activeModel.model?.api !== PI_ULTRA_API_ID &&
         (strategy === 'native' || magicFailed || recoveryGate?.manualCompacting() === true),
       log: logContext,
     });
@@ -247,11 +256,20 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           onContextUpdated: () => recoveryGate?.publish(),
         })
       : undefined;
+    const piUltraBridge = !spec.profile
+      ? attachPiUltraBridgeToSession({
+          session,
+          sessionId: identity.sessionId,
+          agentDir: options.agentDir,
+          spec,
+        })
+      : undefined;
     const recovery = createContextRecovery({
       session,
       strategy,
       ...(magic ? { magicReady: () => magic.assertReady() } : {}),
-      compactionDisabled: () => activeModel.model?.api === AGY_API_ID,
+      compactionDisabled: () =>
+        activeModel.model?.api === AGY_API_ID || activeModel.model?.api === PI_ULTRA_API_ID,
       timeoutMs,
       contextWindow: () => {
         if (activeModel.model?.api === AGY_API_ID) {
@@ -275,7 +293,9 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
             event.type === 'message_end' &&
             event.message.role === 'assistant' &&
             activeModel.model?.api !== AGY_API_ID &&
+            activeModel.model?.api !== PI_ULTRA_API_ID &&
             event.message.api !== AGY_API_ID &&
+            event.message.api !== PI_ULTRA_API_ID &&
             isContextOverflow(event.message, activeModel.model?.contextWindow)
           ) {
             magic.suspend('context');
@@ -328,7 +348,9 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         if (pendingFallback) {
           const reason = pendingFallback;
           pendingFallback = undefined;
-          if (activeModel.model?.api !== AGY_API_ID) emitWarning(reason);
+          if (activeModel.model?.api !== AGY_API_ID && activeModel.model?.api !== PI_ULTRA_API_ID) {
+            emitWarning(reason);
+          }
         }
         return {
           unsubscribe: () => {
@@ -353,8 +375,12 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         setFastMode(next.fastMode === true);
         activeModel = resolved;
         agyBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
+        piUltraBridge?.onModelChanged(resolved.model?.api);
         if (resolved.model?.api !== AGY_API_ID) {
           void closeAgySession(identity.sessionId);
+        }
+        if (resolved.model?.api !== PI_ULTRA_API_ID) {
+          void closePiUltraSession(identity.sessionId);
         }
         options.onModelSelected?.(identity.sessionId, resolved);
         recovery.syncAutoCompaction();
@@ -377,7 +403,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       },
       isIdle: () => recovery.isIdle(),
       suggestReply: ({ signal }) =>
-        activeModel.model?.api === AGY_API_ID
+        activeModel.model?.api === AGY_API_ID || activeModel.model?.api === PI_ULTRA_API_ID
           ? Promise.resolve('')
           : suggestReply(session, activeModel, signal),
       dispose: async () => {
@@ -390,6 +416,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           await created.dispose();
         } finally {
           await agyBridge?.dispose();
+          await piUltraBridge?.dispose();
           unsubscribeMagicOverflow?.();
           subscription.unsubscribe();
         }
@@ -474,8 +501,8 @@ export async function completeText(
   input: Omit<CompleteTextInput, 'model'>,
   signal: AbortSignal
 ): Promise<string> {
-  if (model.model.api === AGY_API_ID) {
-    throw new Error('agy-acp does not support stateless text completion');
+  if (model.model.api === AGY_API_ID || model.model.api === PI_ULTRA_API_ID) {
+    throw new Error(`${model.model.api} does not support stateless text completion`);
   }
   const { thinking } = input;
   if (thinking !== undefined && !getSupportedThinkingLevels(model.model).includes(thinking)) {

@@ -1,5 +1,6 @@
 import type { AgyStatusView } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
+import type { PiUltraStatusView } from '@shared/piUltra/types';
 import type { ModelProviderOption } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
 import type { ModelProviderView, ProviderImportSource } from '@shared/types/llm';
@@ -19,6 +20,7 @@ export interface ProvidersState {
   /** 已脱敏：只有 hasApiKey 与末 4 位 */
   providers: ModelProviderView[];
   agy: AgyStatusView | null;
+  piUltra: PiUltraStatusView | null;
   loaded: boolean;
   /** 最近一次读取失败的原因 */
   error: string | null;
@@ -60,25 +62,34 @@ async function safely<T>(call: () => Promise<T>): Promise<T | { ok: false; error
 export const useProvidersStore = create<ProvidersState>()((set, get) => ({
   providers: [],
   agy: null,
+  piUltra: null,
   loaded: false,
   error: null,
   modelOptions: null,
   modelOptionsError: null,
 
   async refresh() {
-    const [result, agyResult] = await Promise.all([
+    const [result, agyResult, piUltraResult] = await Promise.all([
       safely(() => api.list()),
       window.fynvra.agy ? safely(() => window.fynvra.agy.status()) : Promise.resolve(null),
+      window.fynvra.piUltra ? safely(() => window.fynvra.piUltra.status()) : Promise.resolve(null),
     ]);
     const agyPatch = agyResult?.ok ? { agy: agyResult.status } : {};
+    const piUltraPatch = piUltraResult?.ok ? { piUltra: piUltraResult.status } : {};
     set(
       result.ok
-        ? { providers: result.providers, ...agyPatch, loaded: true, error: null }
-        : { ...agyPatch, loaded: true, error: result.error }
+        ? {
+            providers: result.providers,
+            ...agyPatch,
+            ...piUltraPatch,
+            loaded: true,
+            error: null,
+          }
+        : { ...agyPatch, ...piUltraPatch, loaded: true, error: result.error }
     );
-    // 读过档位：服务变了（开关推理、停用、加减模型、填 key、agy 状态变化）跟着重读
+    // 读过档位：服务变了（开关推理、停用、加减模型、填 key、agy / pi-ultra 状态变化）跟着重读
     const { modelOptions, modelOptionsError } = get();
-    if ((result.ok || agyResult?.ok) && (modelOptions || modelOptionsError)) {
+    if ((result.ok || agyResult?.ok || piUltraResult?.ok) && (modelOptions || modelOptionsError)) {
       void get().loadModelOptions();
     }
   },
@@ -126,6 +137,9 @@ api.onChanged(() => {
   void useProvidersStore.getState().refresh();
 });
 window.fynvra.agy?.onChanged(() => {
+  void useProvidersStore.getState().refresh();
+});
+window.fynvra.piUltra?.onChanged(() => {
   void useProvidersStore.getState().refresh();
 });
 void useProvidersStore.getState().refresh();

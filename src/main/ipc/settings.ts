@@ -52,6 +52,7 @@ export function getSettingsFile(): SettingsFile {
 
 let confirmDangerousActionsListener: ((enabled: boolean) => void) | undefined;
 let agyEnabledListener: (() => void) | undefined;
+let piUltraEnabledListener: (() => void) | undefined;
 let networkProxyListener: (() => void) | undefined;
 
 /** agent host 建好时登记：「危险操作需要确认」改了就推给已打开的会话（不在这里 import sessions，避免依赖环） */
@@ -61,6 +62,11 @@ export function onConfirmDangerousActionsChanged(listener: (enabled: boolean) =>
 
 export function onAgyEnabledChanged(listener: () => void): void {
   agyEnabledListener = listener;
+}
+
+/** `preferences.piUltraEnabled` 变更时通知 agent host 同步状态 */
+export function onPiUltraEnabledChanged(listener: () => void): void {
+  piUltraEnabledListener = listener;
 }
 
 export function onNetworkProxyChanged(listener: () => void): void {
@@ -219,6 +225,11 @@ export function registerSettingsHandlers(): void {
         if (Object.hasOwn(patch, 'agyEnabled')) {
           agyEnabledListener?.();
           sendToAllWindows(IPC_CHANNELS.AGY_CHANGED);
+          sendToAllWindows(IPC_CHANNELS.PROVIDERS_CHANGED);
+        }
+        if (Object.hasOwn(patch, 'piUltraEnabled')) {
+          piUltraEnabledListener?.();
+          sendToAllWindows(IPC_CHANNELS.PI_ULTRA_CHANGED);
           sendToAllWindows(IPC_CHANNELS.PROVIDERS_CHANGED);
         }
         sendToAllWindows(IPC_CHANNELS.SETTINGS_CHANGED);

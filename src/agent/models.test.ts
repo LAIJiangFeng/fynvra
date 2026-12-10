@@ -12,6 +12,7 @@ import { stream, streamSimple } from '@earendil-works/pi-ai/api/anthropic-messag
 import { streamSimple as streamResponses } from '@earendil-works/pi-ai/api/openai-responses';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@fynvra/core';
+import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { ModelQuery } from '@shared/types/agent';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -879,5 +880,49 @@ describe('findClosestModel', () => {
     expect(findClosestModel(entries('gpt-5', 'gpt-6-sol'), 'gpt-oss-999b')).toBeUndefined();
     expect(findClosestModel(entries('o3', 'o4-mini'), 'o5')).toBeUndefined();
     expect(findClosestModel(entries('gpt-6-sol'), 'gpt-6-nova')?.id).toBe('gpt-6-sol');
+  });
+
+  it('resolves and describes Google AI Ultra (Pi CLI) models with exact thinking levels', async () => {
+    const registry = createModelRegistry(runtime);
+    const carbonHigh = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'high',
+    });
+    expect(carbonHigh.model.api).toBe(PI_ULTRA_API_ID);
+    expect(carbonHigh.windowSource).toBe('catalog');
+    expect(carbonHigh.thinking).toBe('high');
+
+    // 不支持的档位由 pickThinkingLevel 回落到模型默认档位 medium
+    const carbonUnsupported = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'xhigh',
+    });
+    expect(carbonUnsupported.thinking).toBe('medium');
+
+    const neonXhigh = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-neon',
+      thinking: 'xhigh',
+    });
+    expect(neonXhigh.thinking).toBe('xhigh');
+
+    const flash = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-3.5-flash-lite',
+      thinking: 'minimal',
+    });
+    expect(flash.thinking).toBe('minimal');
+
+    expect(registry.describe({ api: PI_ULTRA_API_ID, modelId: 'gemini-4-neon' })).toEqual({
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+      defaultThinking: 'medium',
+      source: 'catalog',
+    });
   });
 });

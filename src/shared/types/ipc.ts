@@ -344,6 +344,18 @@ export const IPC_CHANNELS = {
   /** Main → Renderer：`agy` 状态或模型缓存已变化 */
   AGY_CHANGED: 'agy:changed',
 
+  // --- pi-ultra ---
+  /** `{ refresh?: boolean }` → `PiUltraStatusView`；refresh=true 时实测本机 `pi` CLI */
+  PI_ULTRA_STATUS: 'pi-ultra:status',
+  /** 无参 / `{}` 弹文件框选择 `pi` 可执行文件；`{ reset: true }` 恢复自动检测 */
+  PI_ULTRA_PICK_BINARY: 'pi-ultra:pick-binary',
+  /** 无参 / `{}`：启动后台 OAuth 登录或重开在途授权页 */
+  PI_ULTRA_LOGIN: 'pi-ultra:login',
+  /** 无参 / `{}`：取消当前在途的后台登录进程 */
+  PI_ULTRA_CANCEL_LOGIN: 'pi-ultra:cancel-login',
+  /** Main → Renderer：`pi-ultra` 状态或模型缓存已变化 */
+  PI_ULTRA_CHANGED: 'pi-ultra:changed',
+
   // --- browser ---
   /** `{ workspaceId }` → `{ state: BrowserStateView }` */
   BROWSER_STATE: 'browser:state',

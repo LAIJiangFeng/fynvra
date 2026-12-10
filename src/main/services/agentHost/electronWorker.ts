@@ -13,10 +13,13 @@ export function forkAgentWorker(
   agentDir: string,
   compactionThresholdTokens?: number
 ): WorkerProcess {
+  // 在覆写 Fynvra 内部 PI_CODING_AGENT_DIR 前保留外部宿主变量，供官方 pi CLI 子进程还原用户认证目录
+  const hostPiAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
   const child = utilityProcess.fork(agentWorkerPath, [], {
     serviceName: 'fynvra-agent-worker',
     env: {
       ...process.env,
+      ...(hostPiAgentDir ? { FYNVRA_HOST_PI_AGENT_DIR: hostPiAgentDir } : {}),
       PI_CODING_AGENT_DIR: agentDir,
       ...prepareMagicContextHost(compactionThresholdTokens),
     },

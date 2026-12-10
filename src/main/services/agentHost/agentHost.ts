@@ -25,6 +25,12 @@ import type { AgyModelEntry } from '@shared/agy/types';
 import { asRecord, errorMessage } from '@shared/guards';
 import type { Locale } from '@shared/i18n';
 import { supportsFastMode } from '@shared/modelFast';
+import {
+  PI_ULTRA_API_ID,
+  PI_ULTRA_PROVIDER_ID,
+  PI_ULTRA_PROVIDER_NAME,
+} from '@shared/piUltra/constants';
+import type { PiUltraModelEntry } from '@shared/piUltra/types';
 import type {
   AgentApprovalRequest,
   AgentCommand,
@@ -190,6 +196,12 @@ export interface AgentHostDeps {
     binaryPath(): string | undefined;
     offeredModels(): readonly AgyModelEntry[];
   };
+  /** 本机官方 `pi` CLI Google AI Ultra 状态供给（`pi-google-ai-ultra`） */
+  piUltra?: {
+    enabled(): boolean;
+    binaryPath(): string | undefined;
+    offeredModels(): readonly PiUltraModelEntry[];
+  };
   /**
    * 插件可见的模型服务（生产为 providers.json 里已启用、有 key、有模型的服务，带 key 明文）；
    * 只在角色挂了插件时读取并下发。缺省不下发
@@ -313,6 +325,8 @@ export interface AgentHostService extends AgentHost {
   start(): void;
   /** Push updated `agy` CLI configuration to the running worker (no-op when worker is stopped). */
   syncAgyConfig(): void;
+  /** 将最新的 `pi` CLI 可执行文件路径同步给运行中的 Agent Worker */
+  syncPiUltraConfig(): void;
   /** 关闭 worker（先让它关闭全部会话）并落盘注册表 */
   shutdown(timeoutMs: number): Promise<void>;
   list(workspaceId: string): SessionSummary[];
@@ -587,6 +601,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     onEvent: (event) => handleEvent(event),
     onStarted: () => {
       syncAgyConfig();
+      syncPiUltraConfig();
       respawnSessions();
     },
     onCrash: ({ code, reason, willRestart }) =>
@@ -603,6 +618,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       type: 'set-agy-config',
       ...(binaryPath ? { binaryPath } : {}),
       models: [...deps.agy.offeredModels()],
+    });
+  }
+
+  function syncPiUltraConfig(): void {
+    if (!deps.piUltra) return;
+    if (client.state !== 'starting' && client.state !== 'ready') return;
+    const binaryPath = deps.piUltra.binaryPath();
+    send({
+      type: 'set-pi-ultra-config',
+      ...(binaryPath ? { binaryPath } : {}),
     });
   }
 
@@ -820,6 +845,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (profile !== undefined && resolved.model.api === AGY_API_ID) {
         return fail(translate('agy.profileForbidden'));
       }
+      if (profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
+        return fail(translate('piUltra.profileForbidden'));
+      }
       const model = withReasoning(resolved.model, await reasoningOf(resolved.ref));
       // 档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读
       const resources: RoleResources = profile
@@ -996,6 +1024,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
             .offeredModels()
             .map((entry) => ({ providerId: AGY_PROVIDER_ID, modelId: entry.id }))
         : []),
+      ...(deps.piUltra?.enabled()
+        ? deps.piUltra
+            .offeredModels()
+            .map((entry) => ({ providerId: PI_ULTRA_PROVIDER_ID, modelId: entry.id }))
+        : []),
     ];
     const key = wanted.trim().toLowerCase();
     const matches = options.filter(
@@ -1023,15 +1056,18 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 派发时指定的思考档位必须在模型支持的档位里（不支持推理的模型只接受 off） */
   async function checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<Result> {
     const name = qualifiedModelId(ref);
-    if (ref.providerId === AGY_PROVIDER_ID) {
-      if (!deps.agy?.enabled()) {
-        return fail(`cannot check thinking levels of ${name}: agy provider is disabled`);
+    if (ref.providerId === AGY_PROVIDER_ID || ref.providerId === PI_ULTRA_PROVIDER_ID) {
+      const isPiUltra = ref.providerId === PI_ULTRA_PROVIDER_ID;
+      const source = isPiUltra ? deps.piUltra : deps.agy;
+      const label = isPiUltra ? 'piUltra' : 'agy';
+      if (!source?.enabled()) {
+        return fail(`cannot check thinking levels of ${name}: ${label} provider is disabled`);
       }
-      const entry = deps.agy.offeredModels().find((candidate) => candidate.id === ref.modelId);
+      const entry = source.offeredModels().find((candidate) => candidate.id === ref.modelId);
       if (!entry) {
         return fail(`cannot check thinking levels of ${name}: it is not in the configured models`);
       }
-      const levels = entry.thinkingLevels;
+      const levels: readonly string[] = entry.thinkingLevels;
       if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) {
         return { ok: true };
       }
@@ -1127,12 +1163,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   async function completionModelOf(
     input: CompleteTextInput
   ): Promise<Result<{ model: ResolvedModelSpec; ref: ModelRef }>> {
+    const isCliApi = (api: string) => api === AGY_API_ID || api === PI_ULTRA_API_ID;
     if (input.model) {
       const resolved = await deps.models.resolve({
         providerId: input.model.providerId,
         modelId: input.model.modelId,
       });
-      if (resolved.ok && resolved.model.api !== AGY_API_ID) return resolved;
+      if (resolved.ok && !isCliApi(resolved.model.api)) return resolved;
       log(
         'warn',
         `text completion: model ${qualifiedModelId(input.model)} unavailable, falling back to the session model`
@@ -1141,9 +1178,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const stored = input.sessionId !== undefined ? deps.store.get(input.sessionId) : undefined;
     if (stored?.model) {
       const resolved = await deps.models.resolve(stored.model);
-      if (resolved.ok && resolved.model.api !== AGY_API_ID) return resolved;
-      if (resolved.ok && resolved.model.api === AGY_API_ID) {
-        return fail('agy-acp does not support stateless text completion');
+      if (resolved.ok && !isCliApi(resolved.model.api)) return resolved;
+      if (resolved.ok && isCliApi(resolved.model.api)) {
+        return fail(`${resolved.model.api} does not support stateless text completion`);
       }
     }
     return fail('no model is available for text completion');
@@ -1259,7 +1296,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
    * pi 目录里有的不探测：目录值不写进设置，随 pi 目录更新
    */
   function probeModelLimits(ref: ModelRef): void {
-    if (!deps.modelLimits || ref.providerId === AGY_PROVIDER_ID) return;
+    if (
+      !deps.modelLimits ||
+      ref.providerId === AGY_PROVIDER_ID ||
+      ref.providerId === PI_ULTRA_PROVIDER_ID
+    ) {
+      return;
+    }
     void deps.modelLimits
       .ensure(ref.providerId, ref.modelId)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -1269,7 +1312,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** worker 已按端点报的最大输出静默重发：写回设置（与 learn 同一口径：只降不升、不超过窗口），再推给活会话 */
   function learnMaxOutput(state: LiveSession, maxOutput: number): void {
     const ref = state.modelRef;
-    if (!deps.modelLimits || !ref || ref.providerId === AGY_PROVIDER_ID) return;
+    if (
+      !deps.modelLimits ||
+      !ref ||
+      ref.providerId === AGY_PROVIDER_ID ||
+      ref.providerId === PI_ULTRA_PROVIDER_ID
+    ) {
+      return;
+    }
     void deps.modelLimits
       .learnMaxOutput(ref.providerId, ref.modelId, maxOutput)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -1279,7 +1329,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 模型请求因上下文超限或 max_tokens 超范围失败：从报错里学服务端的真实上限，写回后推给活会话 */
   function learnModelLimits(state: LiveSession, message: string): void {
     const ref = state.modelRef;
-    if (!deps.modelLimits || !ref || ref.providerId === AGY_PROVIDER_ID) return;
+    if (
+      !deps.modelLimits ||
+      !ref ||
+      ref.providerId === AGY_PROVIDER_ID ||
+      ref.providerId === PI_ULTRA_PROVIDER_ID
+    ) {
+      return;
+    }
     void deps.modelLimits
       .learn(ref.providerId, ref.modelId, message)
       .then((updated) => (updated ? pushModelLimits(ref) : undefined))
@@ -2048,6 +2105,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (stored.profile !== undefined && resolved.model.api === AGY_API_ID) {
       return fail(translate('agy.profileForbidden'));
     }
+    if (stored.profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
+      return fail(translate('piUltra.profileForbidden'));
+    }
     const reasoning = await reasoningOf(resolved.ref);
     const current = deps.store.get(sessionId);
     if (!current) return fail(translate('common.sessionNotFound'));
@@ -2189,6 +2249,21 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         })),
       });
     }
+    const piUltraModels = deps.piUltra?.enabled() ? deps.piUltra.offeredModels() : [];
+    if (piUltraModels.length > 0) {
+      providers.push({
+        providerId: PI_ULTRA_PROVIDER_ID,
+        name: PI_ULTRA_PROVIDER_NAME,
+        api: PI_ULTRA_API_ID,
+        models: piUltraModels.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          thinkingLevels: [...entry.thinkingLevels],
+          defaultThinking: entry.defaultThinking,
+          source: 'catalog' as const,
+        })),
+      });
+    }
     const lastUsed = workspaceId ? deps.lastModels?.get(workspaceId) : undefined;
     return { ok: true, providers, ...(lastUsed ? { lastUsed } : {}) };
   }
@@ -2288,6 +2363,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const resolved = await deps.models.resolve(requested && bareRef(requested));
     if (!resolved.ok) return resolved;
     if (resolved.model.api === AGY_API_ID) return fail(translate('agy.profileForbidden'));
+    if (resolved.model.api === PI_ULTRA_API_ID) return fail(translate('piUltra.profileForbidden'));
     return {
       ok: true,
       model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
@@ -2329,6 +2405,12 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         resolved.model.api === AGY_API_ID
       ) {
         return fail(translate('agy.profileForbidden'));
+      }
+      if (
+        (parent === undefined || parent.profile === 'restricted') &&
+        resolved.model.api === PI_ULTRA_API_ID
+      ) {
+        return fail(translate('piUltra.profileForbidden'));
       }
       if (input.thinking !== undefined) {
         const supported = await checkThinking(resolved.ref, input.thinking);
@@ -2476,6 +2558,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       client.start();
     },
     syncAgyConfig,
+    syncPiUltraConfig,
     async shutdown(timeoutMs) {
       for (const stored of deps.store.all()) {
         const state = live.get(stored.id);

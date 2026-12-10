@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils';
 import { useProvidersStore } from '@/stores/providers';
 import { AgyCliCard } from './AgyCliCard';
 import { EmptyState, InlineMessage, SettingsSection } from './common';
+import { PiUltraCliCard } from './PiUltraCliCard';
 import { ProviderBrandIcon } from './ProviderBrandIcon';
 import { ProviderDialog, type ProviderEditing } from './ProviderDialog';
 import { type ImportStatus, ProviderImportDialog } from './ProviderImportDialog';
@@ -96,6 +97,7 @@ export function ProvidersSettings() {
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
 
       <AgyCliCard />
+      <PiUltraCliCard />
 
       {loaded && providers.length === 0 ? (
         <EmptyState icon={Boxes} title={t('settings.providers.empty')}>

@@ -9,6 +9,7 @@ import { registerMcpHandlers } from './mcp';
 import { registerMemoryHandlers } from './memory';
 import { registerNotificationHandlers } from './notifications';
 import { registerOrchestrationHandlers } from './orchestration';
+import { registerPiUltraHandlers } from './piUltra';
 import { registerPluginHandlers } from './plugins';
 import { registerProviderHandlers } from './providers';
 import { registerRoleHandlers } from './roles';
@@ -38,6 +39,7 @@ export function registerIpcHandlers(): void {
   registerSessionHandlers();
   registerProviderHandlers();
   registerAgyHandlers();
+  registerPiUltraHandlers();
   registerRoleHandlers();
   registerWorkflowHandlers();
   registerSkillHandlers();

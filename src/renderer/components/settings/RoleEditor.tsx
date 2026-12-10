@@ -53,6 +53,7 @@ import {
   roleThinking,
   thinkingOptions,
   withAgyModelOptions,
+  withPiUltraModelOptions,
   withRoleModel,
 } from './roleModel';
 import { roleToJson } from './roleTransfer';
@@ -90,6 +91,7 @@ export function RoleEditor({
   const remove = useRolesStore((state) => state.remove);
   const modelOptions = useProvidersStore((state) => state.modelOptions);
   const agy = useProvidersStore((state) => state.agy);
+  const piUltra = useProvidersStore((state) => state.piUltra);
   const modelOptionsError = useProvidersStore((state) => state.modelOptionsError);
   const loadModelOptions = useProvidersStore((state) => state.loadModelOptions);
   const [draft, setDraft] = useState(initial);
@@ -105,7 +107,10 @@ export function RoleEditor({
   const approvalItems = toItems(APPROVAL_MODES, (mode) => t(`approval.modes.${mode}`));
   const builtin = isBuiltinRoleId(initial.id);
   const dirty = isNew || JSON.stringify(draft) !== JSON.stringify(initial);
-  const options = withAgyModelOptions(modelOptions?.options ?? null, agy);
+  const options = withPiUltraModelOptions(
+    withAgyModelOptions(modelOptions?.options ?? null, agy),
+    piUltra
+  );
   const thinking = roleThinking(draft.model, options, modelOptionsError !== null);
 
   // 每个模型可选的思考档位：与新建会话、模型选择器同一份（sessions:model-options）
@@ -446,10 +451,11 @@ function ModelField({
 }) {
   const providers = useProvidersStore((state) => state.providers);
   const agy = useProvidersStore((state) => state.agy);
+  const piUltra = useProvidersStore((state) => state.piUltra);
   const t = useT();
   const current = modelValue(role.model);
   const followSession = t('settings.roles.followSession');
-  const groups = roleModelProviders(providers, agy, options);
+  const groups = roleModelProviders(providers, agy, options, piUltra);
   const choices = groups.flatMap((provider) =>
     provider.models.map((model) => ({
       value: `${provider.id}:${model.id}`,

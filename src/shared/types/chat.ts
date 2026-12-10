@@ -8,6 +8,7 @@ import {
 } from '@fynvra/core'; // 事件类型由 Task 10 挪进 core；src/shared 不得 import agent-runtime
 import type { AgyApiId } from '../agy/constants';
 import { asRecord } from '../guards';
+import type { PiUltraApiId } from '../piUltra/constants';
 import type { ProviderApi } from './llm';
 
 export type SessionStatus = 'idle' | 'running' | 'waiting-approval' | 'error';
@@ -367,7 +368,7 @@ export interface ModelOption extends ModelThinkingCapability {
 export interface ModelProviderOption {
   providerId: string;
   name: string;
-  api: ProviderApi | AgyApiId;
+  api: ProviderApi | AgyApiId | PiUltraApiId;
   models: ModelOption[];
 }
 export interface ModelOptions {

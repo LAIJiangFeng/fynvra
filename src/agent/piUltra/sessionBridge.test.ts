@@ -1,0 +1,582 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Role } from '@fynvra/core';
+import { PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
+import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
+import type { SpawnSessionSpec } from '@shared/types/agent';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createModelRegistry, createWorkerModelRuntime } from '../models';
+import { createPiSessionFactory } from '../piSession';
+import { closePiUltraBridgeServer } from './bridgeServer';
+import { probePiUltraAuth } from './probe';
+import { closeAllPiUltraSessions } from './registry';
+import { setPiUltraWorkerConfig } from './workerConfig';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  setPiUltraWorkerConfig({});
+  await closeAllPiUltraSessions();
+  await closePiUltraBridgeServer();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface FakePiOptions {
+  version: string;
+  authStatus: 'ready' | 'not_ready' | 'invalid';
+  authReason?: string;
+  captureLogPath?: string;
+  scenario?: 'normal' | 'abort-wait';
+}
+
+function writeFakePiScript(dir: string, options: FakePiOptions): string {
+  const scriptPath = join(dir, 'fake-pi-cli.mjs');
+  const script = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const args = process.argv.slice(2);
+const captureLog = ${JSON.stringify(options.captureLogPath ?? '')};
+const scenario = ${JSON.stringify(options.scenario ?? 'normal')};
+
+if (captureLog) {
+  appendFileSync(
+    captureLog,
+    JSON.stringify({
+      args,
+      piAgentDir: process.env.PI_CODING_AGENT_DIR ?? null,
+      hostAgentDir: process.env.FYNVRA_HOST_PI_AGENT_DIR ?? null,
+      piOffline: process.env.PI_OFFLINE ?? null,
+    }) + '\\n',
+    'utf8'
+  );
+}
+
+if (args.includes('--version')) {
+  process.stdout.write(${JSON.stringify(options.version)} + '\\n');
+  process.exit(0);
+}
+
+if (args[0] === 'auth' && args[1] === 'check') {
+  const status = ${JSON.stringify(options.authStatus)};
+  const reason = ${JSON.stringify(options.authReason ?? '')};
+  process.stdout.write(
+    JSON.stringify({
+      provider: 'google-ai-ultra',
+      status,
+      ...(reason ? { reason } : {}),
+    }) + '\\n'
+  );
+  process.exit(status === 'ready' ? 0 : status === 'not_ready' ? 1 : 2);
+}
+
+if (!args.includes('--mode') || !args.includes('rpc')) {
+  process.stderr.write('unexpected args: ' + args.join(' '));
+  process.exit(2);
+}
+
+// 校验必须带有隔离旗标与显式 -e 宿主扩展路径
+const extIndex = args.indexOf('-e');
+if (extIndex < 0 || !args[extIndex + 1]) {
+  process.stderr.write('missing -e bridge extension path');
+  process.exit(2);
+}
+if (!args.includes('--no-builtin-tools') || !args.includes('--no-extensions')) {
+  process.stderr.write('missing --no-builtin-tools or --no-extensions');
+  process.exit(2);
+}
+
+const extPath = args[extIndex + 1];
+const sessionIdx = args.indexOf('--session');
+const rpcSessionFile = sessionIdx >= 0 ? args[sessionIdx + 1] : '';
+
+// 验证未携带 Bearer Token 访问回环桥被 401 拒绝
+const bridgeUrl = process.env.FYNVRA_PI_ULTRA_BRIDGE_URL;
+const unauthStatus = await new Promise((resolve, reject) => {
+  const req = http.get(bridgeUrl + '/bootstrap', (res) => {
+    res.resume();
+    resolve(res.statusCode);
+  });
+  req.on('error', reject);
+});
+
+const registeredTools = new Map();
+const eventHandlers = new Map();
+const mockPi = {
+  registerTool(def) {
+    registeredTools.set(def.name, def);
+  },
+  on(eventName, handler) {
+    const list = eventHandlers.get(eventName) || [];
+    list.push(handler);
+    eventHandlers.set(eventName, list);
+  },
+};
+
+const extModule = await import(pathToFileURL(extPath).href);
+await extModule.default(mockPi);
+
+function emit(payload) {
+  process.stdout.write(JSON.stringify(payload) + '\\n');
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let aborted = false;
+
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const cmd = JSON.parse(trimmed);
+
+  if (cmd.type === 'set_model' || cmd.type === 'set_thinking_level') {
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true });
+    return;
+  }
+
+  if (cmd.type === 'abort') {
+    aborted = true;
+    emit({ id: cmd.id, type: 'response', command: 'abort', success: true });
+    emit({ type: 'agent_end', messages: [], aborted: true, willRetry: false });
+    return;
+  }
+
+  if (cmd.type !== 'prompt') {
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: false, error: 'unsupported' });
+    return;
+  }
+
+  emit({
+    id: cmd.id,
+    type: 'response',
+    command: 'prompt',
+    success: true,
+    data: { disposition: 'started' },
+  });
+
+  if (rpcSessionFile) {
+    writeFileSync(rpcSessionFile, JSON.stringify({ role: 'user', message: cmd.message }) + '\\n', 'utf8');
+  }
+
+  // 执行 before_agent_start 获取实时 systemPrompt（含 Plan 模式切换变化）
+  let effectiveSystemPrompt = '';
+  for (const fn of eventHandlers.get('before_agent_start') || []) {
+    const out = await fn({});
+    if (out && typeof out.systemPrompt === 'string') effectiveSystemPrompt = out.systemPrompt;
+  }
+
+  if (scenario === 'abort-wait') {
+    emit({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_start' },
+    });
+    emit({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_delta', delta: 'Waiting before abort...' },
+    });
+    return;
+  }
+
+  // Turn 阶段 1：思考增量
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } });
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_delta', delta: 'Checking bridged tools...' },
+  });
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_end', content: 'Checking bridged tools...' },
+  });
+
+  // 执行 read、edit、被 ApprovalGate 拦截的 bash、以及 fynvra_config
+  const callBridgedTool = async (callId, toolName, toolArgs) => {
+    emit({ type: 'tool_execution_start', toolCallId: callId, toolName, args: toolArgs });
+    const def = registeredTools.get(toolName);
+    if (!def) {
+      const missingRes = { content: [{ type: 'text', text: 'missing ' + toolName }], isError: true };
+      emit({ type: 'tool_execution_end', toolCallId: callId, toolName, result: missingRes, isError: true });
+      return missingRes;
+    }
+    const res = await def.execute(callId, toolArgs, new AbortController().signal);
+    emit({ type: 'tool_execution_end', toolCallId: callId, toolName, result: res, isError: res.isError === true });
+    return res;
+  };
+
+  const readRes = await callBridgedTool('rpc-call-1', 'read', { path: 'sample.txt' });
+  const editRes = await callBridgedTool('rpc-call-2', 'write', {
+    path: 'created-by-pi.txt',
+    content: 'created via rpc host bridge',
+  });
+  const bashBlockedRes = await callBridgedTool('rpc-call-3', 'bash', {
+    command: 'git push origin main',
+  });
+  const configRes = await callBridgedTool('rpc-call-4', 'fynvra_config', {
+    target: 'role',
+    action: 'list',
+  });
+
+  if (aborted) return;
+
+  const summary = {
+    unauthStatus,
+    promptSeen: cmd.message,
+    imagesCount: Array.isArray(cmd.images) ? cmd.images.length : 0,
+    hasPlanHint: effectiveSystemPrompt.includes('Plan mode'),
+    readText: readRes?.content?.[0]?.text ?? '',
+    writeError: editRes?.isError === true,
+    bashBlocked: bashBlockedRes?.isError === true,
+    bashReason: bashBlockedRes?.content?.[0]?.text ?? '',
+    hasConfigTool: registeredTools.has('fynvra_config'),
+    configError: configRes?.isError === true,
+  };
+
+  const replyText = JSON.stringify(summary);
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_start' } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: replyText } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_end', content: replyText } });
+
+  const usage = {
+    input: 1200,
+    output: 180,
+    cacheRead: 300,
+    cacheWrite: 0,
+    totalTokens: 1680,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  emit({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      usage,
+    },
+  });
+  emit({ type: 'agent_end', messages: [], willRetry: false });
+});
+`;
+  writeFileSync(scriptPath, script, 'utf8');
+  return scriptPath;
+}
+
+describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
+  it('probePiUltraAuth 隔离 PI_CODING_AGENT_DIR 并识别版本号与各类认证状态', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-probe-e2e-'));
+    tempDirs.push(dir);
+    const captureLogPath = join(dir, 'probe-calls.jsonl');
+
+    const tooOldBin = writeFakePiScript(dir, {
+      version: '1.8.9',
+      authStatus: 'ready',
+      captureLogPath,
+    });
+    expect(
+      await probePiUltraAuth({
+        customBinaryPath: tooOldBin,
+        env: { PI_CODING_AGENT_DIR: '/fynvra/internal/agent' },
+      })
+    ).toMatchObject({
+      status: 'too-old',
+      version: '1.8.9',
+      models: [],
+    });
+
+    const signedOutBin = writeFakePiScript(dir, {
+      version: '1.9.0',
+      authStatus: 'not_ready',
+      authReason: 'missing_oauth',
+      captureLogPath,
+    });
+    expect(
+      await probePiUltraAuth({
+        customBinaryPath: signedOutBin,
+        noRefresh: true,
+        env: {
+          PI_CODING_AGENT_DIR: '/fynvra/internal/agent',
+          FYNVRA_HOST_PI_AGENT_DIR: '/users/real-home/.pi/agent',
+        },
+      })
+    ).toMatchObject({
+      status: 'signed-out',
+      version: '1.9.0',
+      reason: 'missing_oauth',
+      models: [],
+    });
+
+    const readyBin = writeFakePiScript(dir, {
+      version: '1.9.0',
+      authStatus: 'ready',
+      captureLogPath,
+    });
+    const readyResult = await probePiUltraAuth({
+      customBinaryPath: readyBin,
+      env: { PI_CODING_AGENT_DIR: '/fynvra/internal/agent' },
+    });
+    expect(readyResult).toMatchObject({
+      status: 'signed-in',
+      version: '1.9.0',
+      binarySource: 'custom',
+      models: PI_ULTRA_MODELS,
+    });
+
+    const records = readFileSync(captureLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            args: string[];
+            piAgentDir: string | null;
+            piOffline: string | null;
+          }
+      );
+    // 第一行来自 tooOld，后面来自 signedOut(--no-refresh) 与 ready
+    expect(
+      records.some(
+        (r) => r.args.includes('--no-refresh') && r.piAgentDir === '/users/real-home/.pi/agent'
+      )
+    ).toBe(true);
+    expect(
+      records.some((r) => r.args[0] === 'auth' && r.piAgentDir === null && r.piOffline === '1')
+    ).toBe(true);
+
+    expect(
+      await probePiUltraAuth({
+        customBinaryPath: join(dir, 'missing-binary.exe'),
+      })
+    ).toMatchObject({ status: 'not-installed', binarySource: 'none', models: [] });
+  });
+
+  it('通过 pi --mode rpc 与 -e 桥接扩展打通工具执行、ApprovalGate 三档审批、Plan 提示同步与 jsonl 持久化', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-pi-ultra-rpc-e2e-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(join(cwd, 'sample.txt'), 'hello ultra workspace', 'utf8');
+
+    const fakePi = writeFakePiScript(root, {
+      version: '1.9.0',
+      authStatus: 'ready',
+    });
+    setPiUltraWorkerConfig({ binaryPath: fakePi });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+
+    const role: Role = {
+      id: 'developer',
+      name: 'Developer',
+      systemPrompt: 'Follow strict Fynvra test rules.',
+      tools: 'all',
+      approvalMode: 'auto-edits',
+      skillIds: [],
+      mcpServerIds: [],
+      builtin: false,
+    };
+
+    const sessionFile = join(root, 'session.jsonl');
+    const spec: SpawnSessionSpec = {
+      role,
+      cwd,
+      sessionFile,
+      model: {
+        providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+        api: PI_ULTRA_API_ID,
+        modelId: 'gemini-4-carbon',
+        thinking: 'high',
+      },
+      skills: [],
+      mcpServers: [],
+      worker: false,
+      roles: [],
+      compactionStrategy: 'off',
+    };
+
+    const approvalRequests: string[] = [];
+    const hostConfigure = vi.fn(async (input: unknown) => ({
+      ok: true as const,
+      result: { input, ok: true },
+    }));
+
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: 'ultra-e2e-1', generation: 1 },
+      spec,
+      host: null,
+      workerHost: null,
+      configHost: { configure: hostConfigure },
+      approval: {
+        request: async (request) => {
+          approvalRequests.push(`${request.toolName}:${request.detail}`);
+          return 'deny';
+        },
+      },
+    });
+
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    session.subscribe((event) => {
+      events.push(event as { type: string; [k: string]: unknown });
+    });
+
+    // 合法的 1x1 透明 PNG，确保可通过 pi 图像缩放预处理并直传给 RPC 子进程
+    const valid1x1PngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    await session.prompt('Run RPC host bridge turn', [
+      { data: valid1x1PngBase64, mimeType: 'image/png' },
+    ]);
+
+    expect(events.find((e) => e.type === 'error')).toBeUndefined();
+    expect(approvalRequests).toEqual(['bash:git push origin main']);
+    expect(hostConfigure).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(cwd, 'created-by-pi.txt'), 'utf8')).toBe(
+      'created via rpc host bridge'
+    );
+
+    // 每个工具只发射一次 tool_start / tool_end（RPC stdout 与回环桥不重复）
+    const toolStarts = events.filter((e) => e.type === 'tool_start');
+    expect(toolStarts.map((e) => e.toolName)).toEqual(['read', 'write', 'bash', 'fynvra_config']);
+    expect(
+      events.some((e) => e.type === 'thinking_delta' && e.delta === 'Checking bridged tools...')
+    ).toBe(true);
+
+    const endMsg = events.findLast((e) => e.type === 'message_end' && e.role === 'assistant');
+    expect(endMsg).toBeDefined();
+    const summary1 = JSON.parse(String(endMsg?.text ?? '{}')) as Record<string, unknown>;
+    expect(summary1).toEqual({
+      unauthStatus: 401,
+      promptSeen: 'Run RPC host bridge turn',
+      imagesCount: 1,
+      hasPlanHint: false,
+      readText: 'hello ultra workspace',
+      writeError: false,
+      bashBlocked: true,
+      bashReason: expect.any(String),
+      hasConfigTool: true,
+      configError: false,
+    });
+
+    // 第二轮切换 Plan 模式与模型，验证 before_agent_start 实时同步 systemPrompt
+    session.setPlanMode?.(true);
+    await session.setModel({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-neon',
+      thinking: 'xhigh',
+    });
+    await session.prompt('Turn 2 in plan mode');
+
+    const endMsg2 = events.findLast((e) => e.type === 'message_end' && e.role === 'assistant');
+    const summary2 = JSON.parse(String(endMsg2?.text ?? '{}')) as Record<string, unknown>;
+    expect(summary2.hasPlanHint).toBe(true);
+
+    await session.dispose();
+
+    // 验证 jsonl 中工具调用与结果按时序落盘
+    const jsonlLines = readFileSync(sessionFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { type: string; message?: { role?: string } });
+    const messageRoles = jsonlLines
+      .filter((entry) => entry.type === 'message')
+      .map((entry) => entry.message?.role);
+    expect(messageRoles).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'system',
+      'user',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+      'toolResult',
+      'assistant',
+    ]);
+  });
+
+  it('会话中止时向 RPC 子进程发送 abort 并优雅结束当前回合', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-pi-ultra-abort-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'workspace');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+
+    const fakePi = writeFakePiScript(root, {
+      version: '1.9.0',
+      authStatus: 'ready',
+      scenario: 'abort-wait',
+    });
+    setPiUltraWorkerConfig({ binaryPath: fakePi });
+
+    const runtime = await createWorkerModelRuntime(agentDir);
+    const registry = createModelRegistry(runtime);
+    const factory = createPiSessionFactory({
+      agentDir,
+      resolveModel: (modelSpec) => registry.resolve(modelSpec),
+    });
+
+    const session = await factory({
+      identity: { sessionId: 'ultra-abort-1', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          tools: 'all',
+          approvalMode: 'auto-edits',
+          skillIds: [],
+          mcpServerIds: [],
+          builtin: false,
+        },
+        cwd,
+        sessionFile: join(root, 'abort.jsonl'),
+        model: {
+          providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+          api: PI_ULTRA_API_ID,
+          modelId: 'gemini-3.5-flash-lite',
+          thinking: 'minimal',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+    });
+
+    const events: Array<{ type: string }> = [];
+    session.subscribe((ev) => events.push(ev));
+
+    const turnPromise = session.prompt('Trigger abort test');
+    // 等待 thinking_delta 发出后再触发中止
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'thinking_delta')).toBe(true));
+    await session.abort();
+    await turnPromise;
+    await session.dispose();
+
+    expect(events.some((e) => e.type === 'message_end')).toBe(true);
+  });
+});

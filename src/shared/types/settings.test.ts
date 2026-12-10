@@ -556,4 +556,19 @@ describe('preferences.browserLayoutMode（内置浏览器布局模式）', () =>
       expect(parsePreferencesPatch({ browserLayoutMode: invalid })).toBeNull();
     }
   });
+
+  it('piUltraEnabled 允许从 Renderer 更新，piBinaryPath 拒绝 Renderer 注入且仅从磁盘保留绝对路径', () => {
+    expect(parsePreferencesPatch({ piUltraEnabled: false })).toEqual({ piUltraEnabled: false });
+    expect(parsePreferencesPatch({ piUltraEnabled: true })).toEqual({ piUltraEnabled: true });
+    expect(parsePreferencesPatch({ piUltraEnabled: 'yes' })).toBeNull();
+    expect(parsePreferencesPatch({ piBinaryPath: 'C:/bin/pi.cmd' })).toBeNull();
+
+    expect(
+      parsePreferences({ piUltraEnabled: false, piBinaryPath: 'C:\\tools\\pi.cmd' })
+    ).toMatchObject({
+      piUltraEnabled: false,
+      piBinaryPath: 'C:\\tools\\pi.cmd',
+    });
+    expect(parsePreferences({ piBinaryPath: 'relative/pi' })).not.toHaveProperty('piBinaryPath');
+  });
 });

@@ -1,6 +1,7 @@
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { asRecord } from '@shared/guards';
 import { isProviderApi } from '@shared/modelCatalog';
+import { PI_ULTRA_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { ModelEntry } from '@shared/types/llm';
 import type { ProviderUpsertInput } from '../../../preload/domains/providers';
 import { translate } from '../../i18n';
@@ -47,6 +48,7 @@ function readUpsert(raw: unknown): ProviderUpsertInput {
   const { id, name, api, enabled } = record;
   check(id === undefined || isRegistryId(id), translate('providers.invalidId'));
   check(id !== AGY_PROVIDER_ID, translate('agy.reservedId'));
+  check(id !== PI_ULTRA_PROVIDER_ID, translate('piUltra.reservedId'));
   check(typeof name === 'string' && name.trim() !== '', translate('validation.nameEmpty'));
   check(
     name.trim().length <= MAX_NAME_LENGTH,

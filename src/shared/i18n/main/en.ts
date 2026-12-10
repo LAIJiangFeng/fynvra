@@ -440,6 +440,28 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     invalidBinary: 'The selected file is not a valid regular executable file',
     reservedId: 'agy-cli is a reserved built-in provider id',
   },
+  piUltra: {
+    disabled: 'Google AI Ultra (Pi CLI) is disabled in Settings',
+    notInstalled:
+      'No usable official pi CLI executable was found; install @earendil-works/pi-coding-agent >= {min} globally or pick its path in Settings',
+    tooOld: 'Local pi CLI version ({version}) is too old; upgrade to {min} or newer',
+    signedOut:
+      'pi CLI is not signed in to Google AI Ultra; click "Sign in with browser" in Settings → Providers to sign in',
+    loginTimeout:
+      'Timed out waiting for pi CLI to generate the Google authorization link; check your network or pi CLI and try again',
+    loginCanceled: 'Canceled Google AI Ultra browser sign-in',
+    loginFailed: 'Google AI Ultra sign-in failed: {error}',
+    loginExitedEarly: 'pi CLI login process exited unexpectedly (exit code {code})',
+    modelsEmpty:
+      'Google AI Ultra (Pi CLI) is not signed in yet; check status in Settings → Providers',
+    modelMissing: 'Google AI Ultra (Pi CLI) does not provide model {model}',
+    profileForbidden:
+      'Restricted channel sessions (triage / duty) cannot use local Google AI Ultra (Pi CLI); select an API provider instead',
+    pickBinary: 'Choose pi executable',
+    executableFilter: 'Executable',
+    invalidBinary: 'The selected file is not a valid regular executable file',
+    reservedId: 'pi-google-ai-ultra is a reserved built-in provider id',
+  },
   browser: {
     invalidUrl: 'Invalid URL: {error}',
     noPage: 'No page is currently open in the built-in browser',
