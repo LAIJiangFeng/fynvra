@@ -256,4 +256,24 @@ describe('preload bridge', () => {
       listener
     );
   });
+
+  it('内置浏览器截图快捷键订阅只透传含字符串 workspaceId 的载荷且能解绑', () => {
+    const callback = vi.fn();
+    const unsubscribe = api.browser.onCaptureShortcut(callback);
+    const [channel, listener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(channel).toBe(IPC_CHANNELS.BROWSER_CAPTURE_SHORTCUT);
+
+    listener({ sender: { send: vi.fn() } }, null);
+    listener({ sender: { send: vi.fn() } }, { workspaceId: 123 });
+    expect(callback).not.toHaveBeenCalled();
+
+    listener({ sender: { send: vi.fn() } }, { workspaceId: 'ws-1', extra: 'ignored' });
+    expect(callback).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-1' });
+
+    unsubscribe();
+    expect(mocks.removeListener).toHaveBeenCalledWith(
+      IPC_CHANNELS.BROWSER_CAPTURE_SHORTCUT,
+      listener
+    );
+  });
 });

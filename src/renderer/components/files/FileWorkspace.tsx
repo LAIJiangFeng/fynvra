@@ -537,6 +537,7 @@ export function FileWorkspace({
                 dragging={draggingTabKey !== null}
                 onToggleLayoutMode={switchToSplitMode}
                 onFocusChat={showChat}
+                onRevealBrowser={showBrowser}
               />
             </div>
           )}

@@ -31,6 +31,7 @@ const TOOLS = {
   git: { family: 'builtin', keys: ['args'] },
   git_readonly: { family: 'builtin', keys: ['args'] },
   browser_inspect: { family: 'builtin', keys: ['url'] },
+  ask_question: { family: 'builtin', keys: ['question', 'questions'] },
   dispatch_task: { family: 'orchestration', keys: ['title'] },
   write_plan: { family: 'orchestration', keys: ['title'] },
   list_workers: { family: 'orchestration', keys: [] },
@@ -132,8 +133,18 @@ export function reportDoneView(args: unknown): ReportDoneView {
 
 function textOf(value: unknown): string {
   if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return stringsOf(value).join(' ');
-  return '';
+  if (!Array.isArray(value)) return '';
+  const parts: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      parts.push(item);
+      continue;
+    }
+    // 兼容 ask_question 等结构化数组参数（questions: [{ question: '...' }]），提取问题文本作为单行摘要
+    const question = asRecord(item)?.question;
+    if (typeof question === 'string') parts.push(question);
+  }
+  return parts.join(' ');
 }
 
 function stringsOf(value: unknown): string[] {

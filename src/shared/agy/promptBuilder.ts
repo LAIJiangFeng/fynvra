@@ -9,11 +9,11 @@ const PRIOR_MSG_MAX_CHARS = 2_000;
 
 const DEFAULT_INSTRUCTIONS = `## Fynvra interaction mode: Default
 
-Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until Fynvra supplies a different interaction-mode instruction.`;
+Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. NEVER call the native \`ask_question\` tool (Fynvra has no native \`ask_question\` UI control, and calling it blocks subsequent media/image attachments); when you must ask the user a question, write it directly in your reply body as plain Markdown text. Treat this mode as active until Fynvra supplies a different interaction-mode instruction.`;
 
 const PLAN_INSTRUCTIONS = `## Fynvra interaction mode: Plan
 
-Investigate with read-only actions and do not edit code files or execute implementation work. When the user asks for a written plan or Markdown document, follow the Fynvra instructions for write_plan / write_doc. Treat this mode as active until Fynvra supplies a different interaction-mode instruction.`;
+Investigate with read-only actions and do not edit code files or execute implementation work. When the user asks for a written plan or Markdown document, follow the Fynvra instructions for write_plan / write_doc. NEVER call the native \`ask_question\` tool (Fynvra has no native \`ask_question\` UI control, and calling it blocks subsequent media/image attachments); when you must ask the user a question, write it directly in your reply body as plain Markdown text. Treat this mode as active until Fynvra supplies a different interaction-mode instruction.`;
 
 const mcpName = (tool: string) => `\`mcp_${AGY_MCP_SERVER_NAME}_${tool}\``;
 
@@ -55,7 +55,7 @@ function fynvraToolsInstructions(input: {
   }
   if (isWorker) {
     lines.push(
-      `- CRITICAL: You are a Fynvra worker in your assigned task directory. Do NOT spawn native subagents (\`invoke_subagent\`, \`swarm\`). Call ${mcpName('ask_coordinator')} when blocked on a user decision, and call ${mcpName('report_done')} exactly once when finished.`
+      `- CRITICAL: You are a Fynvra worker in your assigned task directory. Do NOT spawn native subagents (\`invoke_subagent\`, \`swarm\`) and NEVER call the native \`ask_question\` tool. Call ${mcpName('ask_coordinator')} when blocked on a user decision, and call ${mcpName('report_done')} exactly once when finished.`
     );
   }
   return lines.join('\n');
@@ -89,43 +89,119 @@ function imagesOfContent(content: unknown): AgyPromptContentBlock[] {
   return images;
 }
 
-function lastUserMessage(messages: readonly AgyPromptMessage[]): AgyPromptMessage | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === 'user') return messages[i];
+function optionTextOf(opt: unknown): string {
+  if (typeof opt === 'string') return opt.trim();
+  const record = asRecord(opt);
+  if (!record) return '';
+  for (const key of ['label', 'text', 'title', 'name', 'value']) {
+    if (typeof record[key] === 'string' && record[key].trim()) {
+      return record[key].trim();
+    }
   }
-  return undefined;
+  return '';
+}
+
+/**
+ * 解析 `ask_question` 工具参数 `{ questions: [{ question, options, is_multi_select }] }`
+ * 为可读 Markdown 文本（含问题标题与选项列表），用于跨会话历史摘要与无正文回复兜底。
+ */
+export function formatAskQuestionArgs(args: unknown): string {
+  const row = asRecord(args);
+  if (!row || !Array.isArray(row.questions)) return '';
+
+  const parsed: Array<{ question: string; options: string[]; isMulti: boolean }> = [];
+  for (const item of row.questions) {
+    const q = asRecord(item);
+    if (!q || typeof q.question !== 'string') continue;
+    const question = q.question.trim();
+    if (!question) continue;
+    const options = Array.isArray(q.options) ? q.options.map(optionTextOf).filter(Boolean) : [];
+    parsed.push({ question, options, isMulti: q.is_multi_select === true });
+  }
+  if (parsed.length === 0) return '';
+
+  const numbered = parsed.length > 1;
+  return parsed
+    .map((item, idx) => {
+      const prefix = numbered ? `${idx + 1}. ` : '';
+      const suffix = item.isMulti ? '（可多选）' : '';
+      const lines = [`${prefix}**${item.question}**${suffix}`];
+      for (const opt of item.options) {
+        lines.push(`- ${opt}`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n\n');
 }
 
 export function userTextOf(message: AgyPromptMessage | undefined): string {
   return textOfContent(message?.content);
 }
 
-/** Trailing user messages after the last assistant/toolResult message (used to adopt steered turns). */
-export function trailingUserTexts(messages: readonly AgyPromptMessage[]): string[] {
-  const texts: string[] = [];
+/**
+ * 收集最后一条 `assistant` 或 `toolResult` 之后的全部连续 `user` 消息（按时间正序）；
+ * 若列表不含 `assistant`/`toolResult`，则按原序返回其中的全部 `user` 消息。
+ */
+export function trailingUserMessages(messages: readonly AgyPromptMessage[]): AgyPromptMessage[] {
+  const trailing: AgyPromptMessage[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message?.role === 'assistant' || message?.role === 'toolResult') break;
-    if (message?.role === 'user') texts.unshift(userTextOf(message));
+    if (message?.role === 'user') trailing.unshift(message);
   }
-  return texts;
+  return trailing;
+}
+
+/** 保留兼容导出：提取当前轮尾部连续 `user` 消息的纯文本列表。 */
+export function trailingUserTexts(messages: readonly AgyPromptMessage[]): string[] {
+  return trailingUserMessages(messages).map(userTextOf);
+}
+
+/** 提取历史消息在摘要中的可读正文（含 `assistant` 消息内 `ask_question` 调用格式化结果） */
+function priorMessageText(msg: AgyPromptMessage): string {
+  const parts: string[] = [];
+  const text = textOfContent(msg.content).trim();
+  if (text) parts.push(text);
+  if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+    for (const block of msg.content) {
+      const row = asRecord(block);
+      if (row?.type === 'toolCall' && row.name === 'ask_question') {
+        const formatted = formatAskQuestionArgs(row.arguments).trim();
+        if (formatted) parts.push(formatted);
+      }
+    }
+  }
+  return parts.join('\n\n').trim();
 }
 
 /**
- * When a Fynvra session started on a non-agy model and switched mid-session to a fresh agy session,
- * format a bounded digest of prior turns so agy has conversation continuity.
+ * 构造前序对话摘要：
+ * - 排除当前轮全部尾部 `user` 消息（避免 steer/排队多条消息被重复写入 `<prior_conversation>`）；
+ * - 将历史 `assistant` 消息中的 `ask_question` 工具调用一并转为可读文本，确保会话重置后模型记得刚问过的问题。
  */
 export function buildPriorConversationDigest(messages: readonly AgyPromptMessage[]): string {
-  const lastUser = lastUserMessage(messages);
-  const prior = messages.filter(
-    (msg) => msg !== lastUser && (msg.role === 'user' || msg.role === 'assistant')
-  );
+  // 找到与 trailingUserMessages 一致的切分边界，排除全部尾部 user 消息（即便引用复用也不会误删更早消息）
+  const trailing = trailingUserMessages(messages);
+  const trailingSet = new Set<AgyPromptMessage>(trailing);
+  let lastTurnEnd = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = messages[i]?.role;
+    if (role === 'assistant' || role === 'toolResult') {
+      lastTurnEnd = i;
+      break;
+    }
+  }
+  const prior = messages.filter((msg, index) => {
+    if (msg.role !== 'user' && msg.role !== 'assistant') return false;
+    if (msg.role === 'user' && index > lastTurnEnd && trailingSet.has(msg)) return false;
+    return true;
+  });
   if (prior.length === 0) return '';
   const kept: string[] = [];
   let total = 0;
   for (let i = prior.length - 1; i >= 0; i -= 1) {
     const msg = prior[i] as AgyPromptMessage;
-    const raw = textOfContent(msg.content).trim();
+    const raw = priorMessageText(msg);
     if (!raw) continue;
     const clipped =
       raw.length > PRIOR_MSG_MAX_CHARS ? `${raw.slice(0, PRIOR_MSG_MAX_CHARS - 1)}…` : raw;
@@ -139,28 +215,17 @@ export function buildPriorConversationDigest(messages: readonly AgyPromptMessage
   return `<prior_conversation>\nEarlier turns in this session before switching to this model:\n${kept.join('\n\n')}\n</prior_conversation>`;
 }
 
-export function buildAgyPrompt(input: {
+/** 构造 `<fynvra_instructions>` 与 `<prior_conversation>` 前缀段落 */
+function buildPrefixSections(input: {
   messages: readonly AgyPromptMessage[];
   interactionMode: AgyInteractionMode;
   includeInstructions: boolean;
-  includeRuntimeInfo: boolean;
   includePriorHistory?: boolean;
-  modelLabel: string;
   roleTools: ToolPolicy;
   isWorker: boolean;
   fynvraTools?: readonly string[];
   systemAppend?: string;
-}): AgyPromptContentBlock[] {
-  const user = lastUserMessage(input.messages);
-  const text = textOfContent(user?.content);
-  const images = imagesOfContent(user?.content);
-  if (text.trimStart().startsWith('/')) {
-    const blocks: AgyPromptContentBlock[] = [];
-    if (text) blocks.push({ type: 'text', text });
-    blocks.push(...images);
-    return blocks;
-  }
-
+}): string[] {
   const sections: string[] = [];
   if (input.includeInstructions) {
     const instructions = [
@@ -180,16 +245,69 @@ export function buildAgyPrompt(input: {
     const digest = buildPriorConversationDigest(input.messages);
     if (digest) sections.push(digest);
   }
-  if (sections.length > 0) {
-    sections.push(`<user_request>\n${text}\n</user_request>`);
-  } else if (text) {
-    sections.push(text);
+  return sections;
+}
+
+export function buildAgyPrompt(input: {
+  messages: readonly AgyPromptMessage[];
+  interactionMode: AgyInteractionMode;
+  includeInstructions: boolean;
+  includeRuntimeInfo: boolean;
+  includePriorHistory?: boolean;
+  modelLabel: string;
+  roleTools: ToolPolicy;
+  isWorker: boolean;
+  fynvraTools?: readonly string[];
+  systemAppend?: string;
+}): AgyPromptContentBlock[] {
+  const users = trailingUserMessages(input.messages);
+
+  // 单条（或空）用户消息保持原有输出格式完全兼容，包括斜杠命令直传
+  if (users.length <= 1) {
+    const user = users[0];
+    const text = textOfContent(user?.content);
+    const images = imagesOfContent(user?.content);
+    if (text.trimStart().startsWith('/')) {
+      const blocks: AgyPromptContentBlock[] = [];
+      if (text) blocks.push({ type: 'text', text });
+      blocks.push(...images);
+      return blocks;
+    }
+
+    const sections = buildPrefixSections(input);
+    if (sections.length > 0) {
+      sections.push(`<user_request>\n${text}\n</user_request>`);
+    } else if (text) {
+      sections.push(text);
+    }
+
+    const body = sections.join('\n\n');
+    const blocks: AgyPromptContentBlock[] = [];
+    if (body) blocks.push({ type: 'text', text: body });
+    blocks.push(...images);
+    if (input.includeRuntimeInfo) {
+      blocks.push({ type: 'text', text: agyRuntimeInfoText(input.modelLabel) });
+    }
+    return blocks;
   }
 
-  const body = sections.join('\n\n');
+  // 同一轮包含多条排队/steer 用户消息时，按时间正序交错保留每条正文及其图片附件
+  const prefixSections = buildPrefixSections(input);
   const blocks: AgyPromptContentBlock[] = [];
-  if (body) blocks.push({ type: 'text', text: body });
-  blocks.push(...images);
+  if (prefixSections.length > 0) {
+    blocks.push({ type: 'text', text: prefixSections.join('\n\n') });
+  }
+  for (let i = 0; i < users.length; i += 1) {
+    const user = users[i];
+    const text = textOfContent(user?.content);
+    const images = imagesOfContent(user?.content);
+    const msgText =
+      prefixSections.length > 0
+        ? `<user_request index="${i + 1}" total="${users.length}">\n${text}\n</user_request>`
+        : `[User message ${i + 1}/${users.length}]${text ? `\n${text}` : ''}`;
+    blocks.push({ type: 'text', text: msgText });
+    blocks.push(...images);
+  }
   if (input.includeRuntimeInfo) {
     blocks.push({ type: 'text', text: agyRuntimeInfoText(input.modelLabel) });
   }

@@ -661,7 +661,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       // 中断时宿主已丢弃它们，恢复为本地项，保持原顺序接着发出
       for (const { sessionId, event } of batch)
         if (event.type === 'message_end' && event.role === 'user')
-          markDelivered(sessionId, event.text);
+          markDelivered(sessionId, event.text, event.seq);
       for (const { sessionId, event } of batch) {
         if (event.type !== 'agent_settled') continue;
         handFailed.delete(sessionId);
@@ -780,16 +780,37 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       return run;
     }
 
-    /** 模型读到了一条已交出的消息：按交出时的正文匹配（图片提示行的处理同 reducer 确认回显），移出队列 */
-    function markDelivered(sessionId: string, text: string): void {
-      const item = queueOf(sessionId).find(
-        (candidate) =>
-          candidate.handed !== undefined &&
-          (candidate.handed === text ||
-            (candidate.images.length > 0 && stripImageHints(text) === candidate.handed))
-      );
-      if (item)
-        setQueue(sessionId, (queue) => queue.filter((candidate) => candidate.id !== item.id));
+    /** 模型读到了一条已交出的消息：按交出时的正文匹配（图片提示行的处理同 reducer 确认回显），移出队列并补回随消息交出的图片 */
+    function markDelivered(sessionId: string, text: string, seq: number): void {
+      set((state) => {
+        const queue = state.queuedBySession[sessionId] ?? [];
+        const item = queue.find(
+          (candidate) =>
+            candidate.handed !== undefined &&
+            (candidate.handed === text ||
+              (candidate.images.length > 0 && stripImageHints(text) === candidate.handed))
+        );
+        if (!item) return state;
+        const nextQueue = queue.filter((candidate) => candidate.id !== item.id);
+        const patch = queuePatch(state, sessionId, nextQueue);
+        if (item.images.length === 0) return patch;
+        const messages = state.messagesBySession[sessionId];
+        if (!messages) return patch;
+        // 运行中 steer 交出的排队消息不会预先插入乐观回显，confirmUser 落盘时也不带图片，这里按 live-${seq} 补回
+        const liveId = `live-${seq}`;
+        let updated = false;
+        const nextMessages = messages.map((msg) => {
+          if (msg.id !== liveId || msg.role !== 'user') return msg;
+          updated = true;
+          return { ...msg, text: stripImageHints(msg.text), images: item.images };
+        });
+        return updated
+          ? {
+              ...patch,
+              messagesBySession: { ...state.messagesBySession, [sessionId]: nextMessages },
+            }
+          : patch;
+      });
     }
 
     /**
@@ -883,22 +904,26 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       return get().queuedBySession[sessionId] ?? [];
     }
 
+    function queuePatch(
+      state: SessionsState,
+      sessionId: string,
+      queue: QueuedMessage[]
+    ): Partial<SessionsState> {
+      const editingId = state.editingQueuedBySession[sessionId];
+      const clearEditing = editingId !== undefined && !queue.some((item) => item.id === editingId);
+      return {
+        queuedBySession:
+          queue.length > 0
+            ? { ...state.queuedBySession, [sessionId]: queue }
+            : omitKey(state.queuedBySession, sessionId),
+        ...(clearEditing
+          ? { editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId) }
+          : {}),
+      };
+    }
+
     function setQueue(sessionId: string, update: (queue: QueuedMessage[]) => QueuedMessage[]) {
-      set((state) => {
-        const queue = update(state.queuedBySession[sessionId] ?? []);
-        const editingId = state.editingQueuedBySession[sessionId];
-        const clearEditing =
-          editingId !== undefined && !queue.some((item) => item.id === editingId);
-        return {
-          queuedBySession:
-            queue.length > 0
-              ? { ...state.queuedBySession, [sessionId]: queue }
-              : omitKey(state.queuedBySession, sessionId),
-          ...(clearEditing
-            ? { editingQueuedBySession: omitKey(state.editingQueuedBySession, sessionId) }
-            : {}),
-        };
-      });
+      set((state) => queuePatch(state, sessionId, update(state.queuedBySession[sessionId] ?? [])));
     }
 
     async function appendValidatedFiles(
@@ -1028,6 +1053,16 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           void pump(sessionId);
         }
       }
+    }
+
+    function shouldQueueMessage(sessionId: string): boolean {
+      return (
+        sending.has(sessionId) ||
+        Boolean(get().stopping[sessionId]) ||
+        isBusy(statusOf(get(), sessionId)) ||
+        recoveryBlocked(sessionId) ||
+        queueOf(sessionId).length > 0
+      );
     }
 
     /** 会话空闲后按序派送；显式停止的队列保留到下次明确发送。 */
@@ -1405,13 +1440,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         // Running, a prompt still in flight or older queued messages: queue it behind them (FIFO),
         // it is sent when the turn settles
         flushEvents();
-        if (
-          sending.has(sessionId) ||
-          get().stopping[sessionId] ||
-          isBusy(statusOf(get(), sessionId)) ||
-          recoveryBlocked(sessionId) ||
-          queueOf(sessionId).length > 0
-        ) {
+        if (shouldQueueMessage(sessionId)) {
           const item: QueuedMessage = { id: `queued-${++queueSeq}`, text: body, images, files };
           set((state) => ({
             ...clearDraft(state),

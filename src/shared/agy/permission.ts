@@ -502,6 +502,15 @@ function isNativeSubagentRequest(request: AgyPermissionRequest): boolean {
   return [...NATIVE_SUBAGENT_NAMES].some((tool) => title.includes(tool));
 }
 
+const ASK_QUESTION_TITLE_RE = /^(?:(?:running|run)\s+)?ask_question\??$/i;
+
+/** 识别 agy 原生交互工具 `ask_question`（名称或标题匹配均拦截） */
+function isAskQuestionRequest(request: AgyPermissionRequest): boolean {
+  if (request.toolCall.name?.trim().toLowerCase() === 'ask_question') return true;
+  const title = request.toolCall.title?.trim() ?? '';
+  return ASK_QUESTION_TITLE_RE.test(title);
+}
+
 /** Match dangerous commands matching Fynvra's protectedAction baseline (`rm -rf`, `git push`, etc.). */
 export function matchProtectedAgyCommand(command: string): string | undefined {
   const lower = command.toLowerCase();
@@ -539,6 +548,11 @@ export function decideAgyPermission(input: {
   if (own && input.ownMcpTools?.includes(own)) {
     const allow = selectAllow(request.options, false);
     if (allow) return { kind: 'selected', optionId: allow };
+  }
+
+  // 一律拒绝 agy 原生 ask_question：Fynvra 无原生交互控件，且调用后会话会被锁定并拒收后续图片附件
+  if (isAskQuestionRequest(request)) {
+    return rejectAction(request.options);
   }
 
   // Block native subagents/swarms when Fynvra orchestration or worker contract governs delegation.

@@ -81,6 +81,7 @@ export interface AgySession {
   getContextWindow(): number | undefined;
   setContextUsageListener(listener: ((context: AgyContextUsage) => void) | undefined): void;
   consumeFreshFlags(): { isFresh: boolean; inlineSystemAppend: boolean };
+  resetSession(systemAppend?: string): Promise<void>;
   alignSession(opts: { modelId: string; thinkingLevel?: string; planMode: boolean }): Promise<void>;
   turn(opts: {
     prompt: AgyPromptContentBlock[];
@@ -158,6 +159,7 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
   let inlineSystemAppend = false;
   let latestContextUsed: number | undefined;
   let latestContextSize: number | undefined;
+  let supportsSystemAppend = false;
   let contextUsageListener = options.onContextUsage;
 
   interface ActiveTurn {
@@ -326,6 +328,34 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     }
   });
 
+  /** 在当前存活的 ACP 连接上新建会话，重置会话状态与持久化映射以解除旧会话锁定 */
+  const createFreshSession = async (nextSystemAppend?: string): Promise<void> => {
+    const effectiveAppend = nextSystemAppend ?? options.systemAppend;
+    const createParams: Record<string, unknown> = {
+      cwd: options.cwd,
+      mcpServers: options.mcpServers,
+    };
+    if (supportsSystemAppend && effectiveAppend) {
+      createParams._meta = {
+        antigravity: { systemPrompt: { append: effectiveAppend } },
+      };
+    }
+    const newRaw = await conn.request('session/new', createParams);
+    const setup = parseSessionSetup(newRaw);
+    if (!setup) {
+      throw new Error('agy session/new did not return a sessionId');
+    }
+    options.sessionStore.set(options.fynvraSessionId, options.cwd, setup.sessionId);
+    agySessionId = setup.sessionId;
+    configOptions = setup.configOptions;
+    availableModes = setup.availableModes;
+    currentModeId = setup.currentModeId;
+    isFresh = true;
+    inlineSystemAppend = !supportsSystemAppend && Boolean(effectiveAppend);
+    latestContextUsed = undefined;
+    latestContextSize = undefined;
+  };
+
   try {
     const initRaw = await conn.request('initialize', {
       protocolVersion: 1,
@@ -334,6 +364,7 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     });
     const init = parseInitialize(initRaw);
     version = init.version;
+    supportsSystemAppend = init.supportsSystemAppend;
     if (!versionAtLeast(version, AGY_MIN_VERSION)) {
       throw new Error(
         `agy CLI ${version || 'unknown'} is below required version ${AGY_MIN_VERSION}`
@@ -344,7 +375,7 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     }
 
     const storedId = options.sessionStore.get(options.fynvraSessionId, options.cwd);
-    let setup: ReturnType<typeof parseSessionSetup> = null;
+    let resumed = false;
     if (storedId) {
       try {
         const resumeRaw = await conn.request('session/resume', {
@@ -352,42 +383,26 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
           cwd: options.cwd,
           mcpServers: options.mcpServers,
         });
-        setup = parseSessionSetup(resumeRaw) ?? {
+        const setup = parseSessionSetup(resumeRaw) ?? {
           sessionId: storedId,
           configOptions: parseConfigOptions(asRecord(resumeRaw)?.configOptions),
           availableModes: [],
         };
+        agySessionId = setup.sessionId;
+        configOptions = setup.configOptions;
+        availableModes = setup.availableModes;
+        currentModeId = setup.currentModeId;
         isFresh = false;
         inlineSystemAppend = false;
+        resumed = true;
       } catch {
-        setup = null;
+        resumed = false;
       }
     }
 
-    if (!setup) {
-      const createParams: Record<string, unknown> = {
-        cwd: options.cwd,
-        mcpServers: options.mcpServers,
-      };
-      if (init.supportsSystemAppend && options.systemAppend) {
-        createParams._meta = {
-          antigravity: { systemPrompt: { append: options.systemAppend } },
-        };
-      }
-      const newRaw = await conn.request('session/new', createParams);
-      setup = parseSessionSetup(newRaw);
-      if (!setup) {
-        throw new Error('agy session/new did not return a sessionId');
-      }
-      options.sessionStore.set(options.fynvraSessionId, options.cwd, setup.sessionId);
-      isFresh = true;
-      inlineSystemAppend = !init.supportsSystemAppend && Boolean(options.systemAppend);
+    if (!resumed) {
+      await createFreshSession(options.systemAppend);
     }
-
-    agySessionId = setup.sessionId;
-    configOptions = setup.configOptions;
-    availableModes = setup.availableModes;
-    currentModeId = setup.currentModeId;
   } catch (error) {
     closed = true;
     alive = false;
@@ -438,6 +453,11 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       isFresh = false;
       inlineSystemAppend = false;
       return flags;
+    },
+    async resetSession(nextSystemAppend) {
+      if (!alive || closed) throw new Error('agy session is closed');
+      if (activeTurn) throw new Error('agy turn is already in progress');
+      await createFreshSession(nextSystemAppend);
     },
     async alignSession({ modelId, thinkingLevel, planMode }) {
       const currentModel = configValue(configOptions, 'model');

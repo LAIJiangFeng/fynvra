@@ -1,10 +1,17 @@
+import {
+  chordFromEvent,
+  type KeybindingOverrides,
+  keyPlatformOf,
+  resolveKeybindings,
+} from '@shared/keybindings';
 import { isLoopbackBrowserUrl, normalizeBrowserInputUrl } from '@shared/types/browser';
 import {
-  type BrowserWindow,
+  BrowserWindow,
   type NativeImage,
   type Session,
   session,
   shell,
+  type WebContents,
   WebContentsView,
 } from 'electron';
 import {
@@ -56,10 +63,21 @@ export function openExternalHttpUrl(url: string): Promise<void> {
   return shell.openExternal(url);
 }
 
+/** 根据子视图反查其所属宿主窗口（`fromWebContents` 取不到时遍历子视图树） */
+function findHostWindowForView(wc: WebContents, view: WebContentsView): BrowserWindow | null {
+  const direct = BrowserWindow.fromWebContents(wc);
+  if (direct && !direct.isDestroyed()) return direct;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && win.contentView.children.includes(view)) return win;
+  }
+  return null;
+}
+
 export function createElectronBrowserView(
   workspaceId: string,
   proxyConfig: BrowserProxyConfig,
-  events: BrowserViewEvents
+  events: BrowserViewEvents,
+  options?: { getKeybindingOverrides?: () => KeybindingOverrides | undefined }
 ): BrowserViewHandle {
   const partSession = session.fromPartition(`fynvra-browser:${workspaceId}`, { cache: true });
   hardenSession(partSession);
@@ -79,6 +97,32 @@ export function createElectronBrowserView(
   });
 
   const wc = view.webContents;
+
+  // 焦点位于内置浏览器网页内部时，仍需捕获全局截图快捷键并把键盘焦点切回主界面
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat === true) return;
+    const chord = chordFromEvent({
+      key: input.key,
+      code: input.code,
+      ctrlKey: input.control,
+      altKey: input.alt,
+      shiftKey: input.shift,
+      metaKey: input.meta,
+      isComposing: input.isComposing,
+    });
+    if (chord === null) return;
+    const bindings = resolveKeybindings(
+      options?.getKeybindingOverrides?.(),
+      keyPlatformOf(process.platform)
+    );
+    if (chord !== bindings['browser-capture']) return;
+    event.preventDefault();
+    const hostWin = findHostWindowForView(wc, view);
+    if (hostWin && !hostWin.webContents.isDestroyed()) {
+      hostWin.webContents.focus();
+    }
+    events.onCaptureShortcut?.();
+  });
 
   wc.on('will-navigate', (details) => {
     if (!isAllowedBrowserProtocol(details.url)) details.preventDefault();

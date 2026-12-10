@@ -38,7 +38,7 @@ import {
   toMcpToolResultContent,
 } from '@shared/agy/hostTools';
 import { agyPermissionOutcome, decideAgyPermission } from '@shared/agy/permission';
-import { buildAgyPrompt } from '@shared/agy/promptBuilder';
+import { buildAgyPrompt, formatAskQuestionArgs } from '@shared/agy/promptBuilder';
 import {
   type AgyAppendSkill,
   agySkillReadRoots,
@@ -49,13 +49,18 @@ import {
   normalizeAgyToolName,
   stopReasonFromAgy,
 } from '@shared/agy/translator';
-import type { AgyContextUsage, AgyPromptMessage, AgyToolCard } from '@shared/agy/types';
+import type {
+  AgyContextUsage,
+  AgyPromptContentBlock,
+  AgyPromptMessage,
+  AgyToolCard,
+} from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import { type HostMcpCallResult, type HostMcpRegistration, registerHostMcpRoute } from './hostMcp';
 import { resolveAgyContextTokens } from './protocol';
 import { closeAgySession, getOrOpenAgySession } from './registry';
-import { type AgySession, openAgySession } from './session';
+import { type AgySession, type AgyTurnResult, openAgySession } from './session';
 import { createAgySessionStore } from './sessionStore';
 import { getAgyWorkerConfig } from './workerConfig';
 
@@ -142,6 +147,12 @@ function toTextAndImages(content: unknown): (TextContent | ImageContent)[] {
 
 function hasNonAgyAssistant(messages: readonly Message[]): boolean {
   return messages.some((msg) => msg.role === 'assistant' && msg.api !== AGY_API_ID);
+}
+
+/** 判断错误是否为 agy 因未答复的原生提问而拒绝媒体/图片附件的锁定报错 */
+export function isAgyPendingQuestionError(error: unknown): boolean {
+  const message = errorMessage(error);
+  return /pending question/i.test(message) || /media attachments can't answer/i.test(message);
 }
 
 function appendSkillsList(skills: readonly Skill[]): AgyAppendSkill[] {
@@ -665,87 +676,152 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
           ...(inlineSystemAppend ? { systemAppend } : {}),
         });
 
-        const turnResult = await agySession.turn({
-          prompt: promptBlocks,
-          signal: streamOptions?.signal,
-          onUpdate: ({ effects }) => {
-            for (const effect of effects) {
-              if (effect.type === 'thinking') {
-                if (!thinkingBlock) {
-                  thinkingBlock = { type: 'thinking', thinking: '' };
-                  thinkingIndex = assistantMsg.content.length;
-                  assistantMsg.content.push(thinkingBlock);
+        const runTurn = (prompt: AgyPromptContentBlock[]): Promise<AgyTurnResult> =>
+          agySession.turn({
+            prompt,
+            signal: streamOptions?.signal,
+            onUpdate: ({ effects }) => {
+              for (const effect of effects) {
+                if (effect.type === 'thinking') {
+                  if (!thinkingBlock) {
+                    thinkingBlock = { type: 'thinking', thinking: '' };
+                    thinkingIndex = assistantMsg.content.length;
+                    assistantMsg.content.push(thinkingBlock);
+                    stream.push({
+                      type: 'thinking_start',
+                      contentIndex: thinkingIndex,
+                      partial: assistantMsg,
+                    });
+                  }
+                  thinkingBlock.thinking += effect.delta;
                   stream.push({
-                    type: 'thinking_start',
+                    type: 'thinking_delta',
                     contentIndex: thinkingIndex,
+                    delta: effect.delta,
                     partial: assistantMsg,
                   });
-                }
-                thinkingBlock.thinking += effect.delta;
-                stream.push({
-                  type: 'thinking_delta',
-                  contentIndex: thinkingIndex,
-                  delta: effect.delta,
-                  partial: assistantMsg,
-                });
-              } else if (effect.type === 'text') {
-                if (!textBlock) {
-                  textBlock = { type: 'text', text: '' };
-                  textIndex = assistantMsg.content.length;
-                  assistantMsg.content.push(textBlock);
+                } else if (effect.type === 'text') {
+                  if (!textBlock) {
+                    textBlock = { type: 'text', text: '' };
+                    textIndex = assistantMsg.content.length;
+                    assistantMsg.content.push(textBlock);
+                    stream.push({
+                      type: 'text_start',
+                      contentIndex: textIndex,
+                      partial: assistantMsg,
+                    });
+                  }
+                  textBlock.text += effect.delta;
                   stream.push({
-                    type: 'text_start',
+                    type: 'text_delta',
                     contentIndex: textIndex,
+                    delta: effect.delta,
                     partial: assistantMsg,
                   });
-                }
-                textBlock.text += effect.delta;
-                stream.push({
-                  type: 'text_delta',
-                  contentIndex: textIndex,
-                  delta: effect.delta,
-                  partial: assistantMsg,
-                });
-              } else if (effect.type === 'tool') {
-                if (!tracker.order.includes(effect.id)) {
-                  tracker.order.push(effect.id);
-                }
-                if (
-                  !tracker.openNativeIds.has(effect.id) &&
-                  !tracker.finishedNativeIds.has(effect.id)
-                ) {
-                  tracker.openNativeIds.set(effect.id, { name: effect.name });
-                  emitSyntheticEvent({
-                    type: 'tool_execution_start',
-                    toolCallId: effect.id,
-                    toolName: effect.name,
-                    args: effect.args,
-                  });
-                }
-                if (effect.status === 'completed' || effect.status === 'failed') {
-                  if (tracker.openNativeIds.has(effect.id)) {
-                    tracker.openNativeIds.delete(effect.id);
-                    tracker.finishedNativeIds.add(effect.id);
+                } else if (effect.type === 'tool') {
+                  if (!tracker.order.includes(effect.id)) {
+                    tracker.order.push(effect.id);
+                  }
+                  if (
+                    !tracker.openNativeIds.has(effect.id) &&
+                    !tracker.finishedNativeIds.has(effect.id)
+                  ) {
+                    tracker.openNativeIds.set(effect.id, { name: effect.name });
                     emitSyntheticEvent({
-                      type: 'tool_execution_end',
+                      type: 'tool_execution_start',
                       toolCallId: effect.id,
                       toolName: effect.name,
-                      result: {
-                        content: [{ type: 'text', text: effect.output ?? '' }],
-                        details: {},
-                      },
-                      isError: effect.status === 'failed',
+                      args: effect.args,
                     });
+                  }
+                  if (effect.status === 'completed' || effect.status === 'failed') {
+                    if (tracker.openNativeIds.has(effect.id)) {
+                      tracker.openNativeIds.delete(effect.id);
+                      tracker.finishedNativeIds.add(effect.id);
+                      emitSyntheticEvent({
+                        type: 'tool_execution_end',
+                        toolCallId: effect.id,
+                        toolName: effect.name,
+                        result: {
+                          content: [{ type: 'text', text: effect.output ?? '' }],
+                          details: {},
+                        },
+                        isError: effect.status === 'failed',
+                      });
+                    }
                   }
                 }
               }
-            }
-          },
-        });
+            },
+          });
+
+        let turnResult: AgyTurnResult;
+        try {
+          turnResult = await runTurn(promptBlocks);
+        } catch (error) {
+          if (
+            !isAgyPendingQuestionError(error) ||
+            streamOptions?.signal?.aborted ||
+            assistantMsg.content.length > 0 ||
+            tracker.order.length > 0
+          ) {
+            throw error;
+          }
+          // 旧 ACP 会话被 pending question 锁死时，在同连接新建会话并携带历史摘要与全部用户图文重试一次
+          await agySession.resetSession(systemAppend);
+          const resetFlags = agySession.consumeFreshFlags();
+          await agySession.alignSession({
+            modelId: model.id,
+            thinkingLevel: streamOptions?.reasoning,
+            planMode: options.getPlanMode(),
+          });
+          const retryPromptBlocks = buildAgyPrompt({
+            messages: promptMessages,
+            interactionMode: options.getPlanMode() ? 'plan' : 'default',
+            includeInstructions: true,
+            includeRuntimeInfo: true,
+            includePriorHistory: true,
+            modelLabel: model.name || model.id,
+            roleTools: spec.role.tools,
+            isWorker: spec.worker,
+            fynvraTools: currentHostToolSet().eager.map((t) => t.name),
+            ...(resetFlags.inlineSystemAppend ? { systemAppend } : {}),
+          });
+          turnResult = await runTurn(retryPromptBlocks);
+        }
 
         recordNativeCards(tracker, turnResult.state.tools);
         const stopReason = stopReasonFromAgy(turnResult.stopReason);
         flushDanglingNativeTools(stopReason === 'aborted');
+        let askFallbackLength = 0;
+        // 若 agy 通过 ask_question 结束且未产出正文，将问题与选项作为文本块兜底推入气泡
+        if (turnResult.state.text.trim() === '') {
+          const askFallback = turnResult.state.tools
+            .filter((card) => card.name === 'ask_question' && card.status === 'completed')
+            .map((card) => formatAskQuestionArgs(card.args))
+            .filter(Boolean)
+            .join('\n\n');
+          if (askFallback) {
+            askFallbackLength = askFallback.length;
+            if (!textBlock) {
+              textBlock = { type: 'text', text: '' };
+              textIndex = assistantMsg.content.length;
+              assistantMsg.content.push(textBlock);
+              stream.push({
+                type: 'text_start',
+                contentIndex: textIndex,
+                partial: assistantMsg,
+              });
+            }
+            textBlock.text += askFallback;
+            stream.push({
+              type: 'text_delta',
+              contentIndex: textIndex,
+              delta: askFallback,
+              partial: assistantMsg,
+            });
+          }
+        }
         closeOpenBlocks();
 
         const settledBatch: SettledToolPair[] = [];
@@ -760,6 +836,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
 
         let turnDeltaChars =
           turnResult.state.text.length +
+          askFallbackLength +
           turnResult.state.thinking.length +
           (turnResult.servedReadChars ?? 0);
         for (const pair of settledBatch) {
