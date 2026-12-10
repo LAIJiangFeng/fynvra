@@ -8,6 +8,7 @@ import {
   SessionManager,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
+import type { ResolvedModel } from '@fynvra/agent-runtime';
 import { createRoleSession, subscribeNormalized } from '@fynvra/agent-runtime';
 import type { ContextRuntimeSnapshot, FynvraSessionEvent } from '@fynvra/core';
 import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
@@ -25,6 +26,7 @@ interface Extra {
   manualChain?: boolean;
   extensions?: InlineExtension[];
   beforeOpen?: (manager: SessionManager) => void;
+  compactionDisabled?: () => boolean;
 }
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -106,7 +108,7 @@ async function setup(
     }),
   };
   const created = await createRoleSession(options);
-  const monitored = monitor(created, strategy, extra.magicReady);
+  const monitored = monitor(created, strategy, extra.magicReady, extra.compactionDisabled);
   if (extra.manualChain) chainActive = () => monitored.recovery.manualCompacting();
   return {
     ...monitored,
@@ -121,7 +123,8 @@ async function setup(
         ...monitor(
           await createRoleSession({ ...options, sessionManager: restoredManager }),
           strategy,
-          extra.magicReady
+          extra.magicReady,
+          extra.compactionDisabled
         ),
         manager: restoredManager,
       };
@@ -131,7 +134,8 @@ async function setup(
 function monitor(
   created: Awaited<ReturnType<typeof createRoleSession>>,
   strategy: 'native' | 'magic-context' | 'off' = 'native',
-  magicReady?: Extra['magicReady']
+  magicReady?: Extra['magicReady'],
+  compactionDisabled?: Extra['compactionDisabled']
 ) {
   const session = created.session;
   const events: FynvraSessionEvent[] = [];
@@ -142,6 +146,7 @@ function monitor(
     contextWindow: () => session.model?.contextWindow ?? 0,
     log: () => {},
     ...(magicReady ? { magicReady: () => magicReady(() => recovery.fallBack()) } : {}),
+    ...(compactionDisabled ? { compactionDisabled } : {}),
   });
   const subscription = subscribeNormalized(
     session,
@@ -917,5 +922,141 @@ describe('agy-acp legacy context occupancy healing', () => {
   it('keeps non-agy-acp provider context tokens untouched', async () => {
     const env = await setup(true);
     expect(env.latest().context.tokens).toBe(9020);
+  });
+});
+
+describe('agy-acp compaction disabled guard', () => {
+  it('keeps autoCompactionEnabled off on fallBack() while disabled and syncs when switching models', async () => {
+    let disabled = true;
+    const env = await setup(false, 0, 'magic-context', {
+      compactionDisabled: () => disabled,
+    });
+    expect(env.session.autoCompactionEnabled).toBe(false);
+    expect(env.latest()).toMatchObject({
+      configuredStrategy: 'magic-context',
+      effectiveStrategy: 'off',
+    });
+    expect(env.latest().context.compactionThresholdTokens).toBeUndefined();
+
+    // 禁用期间触发 Magic 回退，绝不能打开 SDK 自动压缩
+    env.recovery.fallBack();
+    expect(env.session.autoCompactionEnabled).toBe(false);
+    expect(env.latest()).toMatchObject({
+      configuredStrategy: 'magic-context',
+      effectiveStrategy: 'off',
+    });
+    expect(env.latest().context.compactionThresholdTokens).toBeUndefined();
+
+    // 切换回普通模型后应按回退后的 native 策略开启自动压缩
+    disabled = false;
+    env.recovery.syncAutoCompaction();
+    env.recovery.publish();
+    expect(env.session.autoCompactionEnabled).toBe(true);
+    expect(env.latest()).toMatchObject({
+      configuredStrategy: 'magic-context',
+      effectiveStrategy: 'native',
+      context: { compactionThresholdTokens: 8000 },
+    });
+
+    // 再切回 agy-acp 时再次关闭
+    disabled = true;
+    env.recovery.syncAutoCompaction();
+    env.recovery.publish();
+    expect(env.session.autoCompactionEnabled).toBe(false);
+    expect(env.latest().effectiveStrategy).toBe('off');
+    expect(env.latest().context.compactionThresholdTokens).toBeUndefined();
+  });
+
+  it('rejects manual compact() when compactionDisabled is true, after the busy check', async () => {
+    const env = await setup(false, 0, 'native', {
+      compactionDisabled: () => true,
+    });
+    const compact = vi.spyOn(env.session, 'compact');
+    await expect(env.recovery.compact()).rejects.toThrow(
+      'agy-acp does not support context compaction'
+    );
+    expect(compact).not.toHaveBeenCalled();
+
+    const busy = await setup(false, 0, 'native', {
+      compactionDisabled: () => true,
+      beforeOpen: legacyLock({}),
+    });
+    await expect(busy.recovery.compact()).rejects.toThrow('busy');
+  });
+
+  it('clears legacy recovery lock on retryCompaction() without calling magicReady or compact', async () => {
+    const magicReady = vi.fn(() => new AbortController().signal);
+    const env = await setup(false, 0, 'magic-context', {
+      compactionDisabled: () => true,
+      magicReady: () => magicReady(),
+      beforeOpen: legacyLock({ pending: ['queued-on-agy'] }),
+    });
+    const compact = vi.spyOn(env.session, 'compact');
+    env.faux.setResponses([fauxAssistantMessage('resumed after legacy lock')]);
+    await env.recovery.retryCompaction();
+    expect(magicReady).not.toHaveBeenCalled();
+    expect(compact).not.toHaveBeenCalled();
+    expect(env.latest()).toMatchObject({ recoveryRequired: false, pendingPromptCount: 0 });
+    expect(usersIn(env.manager, 'queued-on-agy')).toHaveLength(1);
+  });
+
+  it('ignores sdk-cancelled compaction events without stopping turn or emitting error when disabled', async () => {
+    const env = await setup(false, 0, 'native', {
+      compactionDisabled: () => true,
+    });
+    const startedAt = Date.now();
+    env.recovery.onEvent({
+      seq: 1,
+      type: 'compaction',
+      state: {
+        operationId: 'op-agy-guard',
+        reason: 'overflow',
+        phase: 'running',
+        startedAt,
+        deadlineAt: startedAt + 30_000,
+        attempt: 1,
+        maxAttempts: 1,
+      },
+    });
+    env.recovery.onEvent({
+      seq: 2,
+      type: 'compaction',
+      state: {
+        operationId: 'op-agy-guard',
+        reason: 'overflow',
+        phase: 'cancelled',
+        cancelSource: 'sdk',
+        startedAt,
+        endedAt: startedAt + 10,
+        durationMs: 10,
+        deadlineAt: startedAt + 30_000,
+        attempt: 1,
+        maxAttempts: 1,
+      },
+    });
+    expect(env.events.some((e) => e.type === 'error')).toBe(false);
+    env.faux.setResponses([fauxAssistantMessage('turn continues')]);
+    await env.recovery.prompt('still works');
+    expect(env.faux.state.callCount).toBe(1);
+  });
+
+  it('createCompactionChainExtension cancels session_before_compact for agy-acp even when inactive', async () => {
+    let handler: ((event: unknown) => Promise<unknown>) | undefined;
+    const ext = createCompactionChainExtension({
+      getModel: () => ({ model: { api: AGY_API_ID } }) as unknown as ResolvedModel,
+      getSessionManager: () => SessionManager.inMemory(),
+      active: () => false,
+    });
+    const factory = typeof ext === 'function' ? ext : ext.factory;
+    factory({
+      on: (event: string, fn: (event: unknown) => Promise<unknown>) => {
+        if (event === 'session_before_compact') handler = fn;
+        return () => {};
+      },
+    } as never);
+    expect(handler).toBeDefined();
+    await expect(
+      handler?.({ preparation: {}, signal: new AbortController().signal })
+    ).resolves.toEqual({ cancel: true });
   });
 });

@@ -32,6 +32,13 @@ const SUSPEND_SYMBOL = Symbol.for('fynvra.magic-context.suspend-listener');
 const BUDGET_SYMBOL = Symbol.for('fynvra.magic-context.historian-budget');
 const PUBLISHED_SYMBOL = Symbol.for('fynvra.magic-context.published');
 
+/** 对 agy-acp 仍需透传的会话生命周期事件；其余运行时事件一律跳过，避免污染 Magic 存储或注入上下文。 */
+const MAGIC_LIFECYCLE_EVENTS = new Set([
+  'session_start',
+  'session_shutdown',
+  'session_before_switch',
+]);
+
 /** Magic Context's internal agent names that may ask for a historian subagent. */
 const HISTORIAN_AGENTS = new Set([
   'magic-context-historian',
@@ -176,11 +183,11 @@ export function createMagicContextCompaction(
     name: 'fynvra-magic-context',
     hidden: true,
     factory: async (pi) => {
-      // Magic owns context while healthy. Once suspended, the session's fallback chain compacts.
-      const ownsCompaction = () =>
-        getModel().model.api !== AGY_API_ID && runner?.suspended !== true;
+      const isAgyModel = () => getModel().model?.api === AGY_API_ID;
+      // Magic 健康时由其持有上下文，停止后交由回退链压缩；agy-acp 始终取消原生压缩以防落入默认摘要。
+      const ownsCompaction = () => !isAgyModel() && runner?.suspended !== true;
       pi.on('session_before_compact', async () =>
-        ownsCompaction() ? { cancel: true } : undefined
+        isAgyModel() || ownsCompaction() ? { cancel: true } : undefined
       );
       const host = prepareHost();
       if (!host.ok) {
@@ -212,21 +219,22 @@ export function createMagicContextCompaction(
             };
           }
           if (property === BOOT_OK_SYMBOL) return bootStatus === 'ready';
-          // The vendor always cancels native compaction; let the fallback chain run after suspension.
+          // 厂商扩展在内部也会取消原生压缩；Magic 暂停后让普通模型走回退链，agy-acp 则始终取消并跳过运行时事件。
           if (property === 'on') {
-            return (event: string, handler: (...args: unknown[]) => unknown) =>
-              (pi.on as (event: string, handler: (...args: unknown[]) => unknown) => unknown)(
-                event,
+            return (event: string, handler: (...args: unknown[]) => unknown) => {
+              const wrapped =
                 event === 'session_before_compact'
-                  ? (...args: unknown[]) => (ownsCompaction() ? handler(...args) : undefined)
-                  : event === 'context' ||
-                      event === 'before_agent_start' ||
-                      event === 'agent_end' ||
-                      event === 'turn_end'
-                    ? (...args: unknown[]) =>
-                        getModel().model.api === AGY_API_ID ? undefined : handler(...args)
-                    : handler
-              );
+                  ? (...args: unknown[]) => {
+                      if (isAgyModel()) return { cancel: true };
+                      return ownsCompaction() ? handler(...args) : undefined;
+                    }
+                  : MAGIC_LIFECYCLE_EVENTS.has(event)
+                    ? handler
+                    : (...args: unknown[]) => (isAgyModel() ? undefined : handler(...args));
+              return (
+                pi.on as (event: string, handler: (...args: unknown[]) => unknown) => unknown
+              )(event, wrapped);
+            };
           }
           const value = Reflect.get(pi, property, pi);
           return typeof value === 'function' ? value.bind(pi) : value;

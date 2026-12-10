@@ -110,6 +110,13 @@ export {
 } from './tools/configTool';
 export { DOCUMENT_EXTENSIONS, isDocumentPath } from './tools/documentPath';
 export {
+  checkGitExecutionArgs,
+  createGitTool,
+  GIT_EXEC_OUTPUT_MAX_CHARS,
+  GIT_NON_INTERACTIVE_ENV,
+  GIT_TOOL_NAME,
+} from './tools/gitTool';
+export {
   createMemoryFeedbackTool,
   createMemorySearchTool,
   createMemoryTools,

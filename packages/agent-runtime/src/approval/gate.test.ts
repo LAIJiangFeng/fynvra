@@ -551,3 +551,68 @@ describe('fynvra_config', () => {
     expect(block?.reason).not.toContain('sekret');
   });
 });
+
+describe('git tool approval policy', () => {
+  it('免审批放行只读 git 查询（包括 supervised 档位）', async () => {
+    const env = setup('supervised');
+    for (const args of [
+      ['status', '--short'],
+      ['log', '--oneline', '-5'],
+      ['diff', 'HEAD~1'],
+      ['show', 'HEAD:package.json'],
+      ['branch', '--show-current'],
+      ['worktree', 'list'],
+      ['git', 'status'],
+      'status --porcelain',
+    ]) {
+      await expect(
+        env.gate.check({ toolCallId: 'c-git-ro', toolName: 'git', input: { args } })
+      ).resolves.toBeUndefined();
+    }
+    expect(env.request).not.toHaveBeenCalled();
+  });
+
+  it('非只读 git 操作在 supervised / auto-edits 下按 command 询问，在 full 下直接放行', async () => {
+    const commitCall: GatedToolCall = {
+      toolCallId: 'c-git-commit',
+      toolName: 'git',
+      input: { args: ['commit', '-m', 'feat: title\n\nbody'] },
+    };
+    const supervised = setup('supervised');
+    await expect(supervised.gate.check(commitCall)).resolves.toBeUndefined();
+    expect(supervised.requests[0]).toMatchObject({
+      kind: 'command',
+      title: 'git',
+      detail: 'git commit -m feat: title\n\nbody',
+    });
+
+    const autoEdits = setup('auto-edits');
+    await expect(
+      autoEdits.gate.check({ ...commitCall, input: { args: ['add', '-A'] } })
+    ).resolves.toBeUndefined();
+    expect(autoEdits.requests[0]).toMatchObject({
+      kind: 'command',
+      title: 'git',
+      detail: 'git add -A',
+    });
+
+    const full = setup('full');
+    await expect(full.gate.check(commitCall)).resolves.toBeUndefined();
+    expect(full.request).not.toHaveBeenCalled();
+  });
+
+  it('git push 与 git reset --hard 命中保护底线且不被 allowSession 豁免', async () => {
+    const env = setup('full', 'allowSession');
+    await env.gate.check({
+      toolCallId: 'c-git-push',
+      toolName: 'git',
+      input: { args: ['push', 'origin', 'main'] },
+    });
+    await env.gate.check({
+      toolCallId: 'c-git-reset',
+      toolName: 'git',
+      input: { args: ['reset', '--hard', 'HEAD~1'] },
+    });
+    expect(env.requests.map((r) => r.protectedAction)).toEqual(['git push', 'git reset --hard']);
+  });
+});

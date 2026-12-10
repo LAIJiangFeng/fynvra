@@ -587,6 +587,7 @@ export const en: MessagesShape<typeof zhCN> = {
       grep: 'Search',
       find: 'Find files',
       ls: 'List folder',
+      git: 'Git',
       git_readonly: 'Git',
       browser_inspect: 'Inspect browser',
       dispatch_task: 'Dispatch task',

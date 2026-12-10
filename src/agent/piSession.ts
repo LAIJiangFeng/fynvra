@@ -122,6 +122,8 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
             onFallback: (reason) => {
               magicFailed = true;
               recoveryGate?.fallBack();
+              // agy-acp 由 agy CLI 自身管理上下文，不发射 magic-context 回退警告事件。
+              if (activeModel.model?.api === AGY_API_ID) return;
               if (emitFallback) emitFallback(reason);
               else pendingFallback ??= reason;
             },
@@ -249,6 +251,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       session,
       strategy,
       ...(magic ? { magicReady: () => magic.assertReady() } : {}),
+      compactionDisabled: () => activeModel.model?.api === AGY_API_ID,
       timeoutMs,
       contextWindow: () => {
         if (activeModel.model?.api === AGY_API_ID) {
@@ -265,11 +268,14 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     // Magic stopped during startup, before the gate existed.
     if (magicFailed) recovery.fallBack();
     // An overflow under Magic stops Magic; pi then compacts with the fallback chain and retries.
+    // agy-acp 的 usage.input + cacheRead 记录多步累计计费和而非单点窗口占用，必须跳过溢出检测。
     const unsubscribeMagicOverflow = magic
       ? session.subscribe((event) => {
           if (
             event.type === 'message_end' &&
             event.message.role === 'assistant' &&
+            activeModel.model?.api !== AGY_API_ID &&
+            event.message.api !== AGY_API_ID &&
             isContextOverflow(event.message, activeModel.model?.contextWindow)
           ) {
             magic.suspend('context');
@@ -322,7 +328,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         if (pendingFallback) {
           const reason = pendingFallback;
           pendingFallback = undefined;
-          emitWarning(reason);
+          if (activeModel.model?.api !== AGY_API_ID) emitWarning(reason);
         }
         return {
           unsubscribe: () => {
@@ -351,6 +357,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           void closeAgySession(identity.sessionId);
         }
         options.onModelSelected?.(identity.sessionId, resolved);
+        recovery.syncAutoCompaction();
         recovery.publish();
       },
       setApprovalMode: (mode) => {

@@ -113,6 +113,8 @@ interface Options {
   mcpServers?: readonly string[];
   /** Delay before a silent slash command gets a "still running" hint (tests). */
   commandHintMs?: number;
+  /** 实时判断当前模型是否由外部运行时接管上下文并禁用宿主压缩（如 agy-acp）。 */
+  compactionDisabled?(): boolean;
 }
 
 /** Host-owned gate around public SDK APIs. No listener throws and no private SDK state is mutated. */
@@ -126,13 +128,24 @@ export function createContextRecovery({
   magicReady,
   mcpServers,
   commandHintMs,
+  compactionDisabled,
 }: Options) {
   let events: Pick<NormalizedSubscription, 'emit' | 'cancelCompaction'> | undefined;
   let effective = strategy;
   const usesMagic = strategy === 'magic-context';
   // Magic stopped for this session: pass context through and compact with the fallback chain.
   let magicFallback = false;
-  const magicActive = () => usesMagic && !magicFallback;
+  const isDisabled = () => compactionDisabled?.() === true;
+  const effectiveStrategy = (): CompactionStrategy => (isDisabled() ? 'off' : effective);
+  const magicActive = () => usesMagic && !magicFallback && !isDisabled();
+  // 兼容未实现 setAutoCompactionEnabled 的测试桩，优先走公开开关 API。
+  const setAutoCompaction = (enabled: boolean) => {
+    if (typeof session.setAutoCompactionEnabled === 'function') {
+      session.setAutoCompactionEnabled(enabled);
+      return;
+    }
+    session.settingsManager?.setCompactionEnabled?.(enabled);
+  };
   let compaction: CompactionState | undefined;
   let retry: ContextRuntimeSnapshot['retry'];
   let blocked = false;
@@ -164,6 +177,11 @@ export function createContextRecovery({
   let current: PendingInput | undefined;
   /** 运行中正在交给 pi 队列的提交；撤回前要等它们入队，否则清空后才入队会被重复投递。 */
   const handing = new Set<Promise<void>>();
+  const syncAutoCompaction = () =>
+    setAutoCompaction(!isDisabled() && !turnStopped && effective === 'native');
+
+  // 若初始模型禁用压缩（如 agy-acp），立即同步关闭 SDK 自动压缩。
+  if (isDisabled()) syncAutoCompaction();
 
   // Recovery survives unloading/restarting without putting message bodies in settings.json.
   for (const entry of session.sessionManager.getBranch()) {
@@ -224,16 +242,17 @@ export function createContextRecovery({
     const window = contextWindow();
     const settings = session.settingsManager.getCompactionSettings(session.model);
     const source = windowSource?.();
+    const currentStrategy = effectiveStrategy();
     return {
       configuredStrategy: strategy,
-      effectiveStrategy: effective,
+      effectiveStrategy: currentStrategy,
       compactionTimeoutMs: timeoutMs,
       context: {
         tokens,
         contextWindow: window,
         source: tokens === null ? 'unknown' : 'sdk',
         ...(source ? { windowSource: source } : {}),
-        ...(effective === 'native'
+        ...(currentStrategy === 'native'
           ? { compactionThresholdTokens: Math.max(0, window - settings.reserveTokens) }
           : {}),
       },
@@ -307,7 +326,7 @@ export function createContextRecovery({
   /** Requests and automatic compaction stay off until the next input, so the turn cannot loop. */
   function stopTurn() {
     turnStopped = true;
-    session.setAutoCompactionEnabled(false);
+    syncAutoCompaction();
   }
   function gateError() {
     return new Error(turnStopped && !stopped && !blocked ? COMPACTION_FAILED : BLOCKED);
@@ -329,9 +348,9 @@ export function createContextRecovery({
     const transform = session.agent.transformContext;
     session.agent.transformContext = async (messages, signal) => {
       if (requestBlocked()) throw gateError();
-      // Suspended Magic hooks are inert; other extensions' context hooks still run.
+      // 挂起的 Magic 钩子或外部接管上下文的模型（如 agy-acp）直接放行，不触发 Magic 就绪检查或回退。
       const passThrough = async () => (transform ? transform(messages, signal) : messages);
-      if (magicFallback) return passThrough();
+      if (magicFallback || isDisabled()) return passThrough();
       try {
         if (!magicReady || !transform) throw new Error(BLOCKED);
         const generation = magicReady();
@@ -344,7 +363,9 @@ export function createContextRecovery({
         return result;
       } catch (error) {
         // Magic stopped during this request: continue on the fallback chain instead of locking.
-        if (magicFallback && !signal?.aborted && !requestBlocked()) return passThrough();
+        if ((magicFallback || isDisabled()) && !signal?.aborted && !requestBlocked()) {
+          return passThrough();
+        }
         throw error;
       }
     };
@@ -390,8 +411,9 @@ export function createContextRecovery({
         writeLog(
           `operation=${compaction.operationId} end phase=${compaction.phase} durationMs=${compaction.durationMs ?? 0} source=${compaction.cancelSource ?? 'sdk'}`
         );
-        // Magic legitimately cancels the native hook while it owns context. It is not a native failure.
-        const magicOwns = effective === 'magic-context' && compaction.cancelSource === 'sdk';
+        // Magic 持有上下文时，或外部上下文模型（agy-acp）由扩展防御性取消原生压缩时，不视为原生失败。
+        const expectedCancel =
+          (effective === 'magic-context' || isDisabled()) && compaction.cancelSource === 'sdk';
         if (compaction.phase === 'succeeded' && recovering) {
           resumeCompactionId = session.sessionManager
             .getBranch()
@@ -400,7 +422,7 @@ export function createContextRecovery({
         }
         // A failed compaction does not lock the session (oh-my-pi): the history is intact, pi
         // does not auto-continue the turn, and the next message triggers compaction again.
-        if (compaction.phase !== 'succeeded' && !magicOwns) {
+        if (compaction.phase !== 'succeeded' && !expectedCancel) {
           resumeCompactionId = undefined;
           if (compaction.cancelSource !== 'user' && compaction.cancelSource !== 'shutdown') {
             stopTurn();
@@ -443,7 +465,7 @@ export function createContextRecovery({
     input.submitted = true;
     if (turnStopped) {
       turnStopped = false;
-      session.setAutoCompactionEnabled(effective === 'native');
+      syncAutoCompaction();
     }
     const command = startCommand(input.text);
     if (command) {
@@ -548,7 +570,7 @@ export function createContextRecovery({
       if (disposed || !usesMagic || magicFallback) return;
       magicFallback = true;
       effective = 'native';
-      session.setAutoCompactionEnabled(true);
+      syncAutoCompaction();
       writeLog('magic-context stopped; switched to the compaction fallback chain');
       publish();
     },
@@ -640,7 +662,13 @@ export function createContextRecovery({
           }
         }
         // After a Magic fallback, compact only when needed: a small session has nothing to compact.
-        if (!magicActive() && !resumeCompactionId && (!usesMagic || overThreshold())) {
+        // 外部接管上下文的模型（如 agy-acp）不调用宿主压缩，直接解除遗留恢复锁并继续待处理输入。
+        if (
+          !isDisabled() &&
+          !magicActive() &&
+          !resumeCompactionId &&
+          (!usesMagic || overThreshold())
+        ) {
           await session.compact();
           if (compaction?.phase !== 'succeeded') return;
         }
@@ -700,6 +728,7 @@ export function createContextRecovery({
     async compact() {
       if (blocked || recovering || running || commands.size > 0 || !session.isIdle)
         throw new Error('The session is busy.');
+      if (isDisabled()) throw new Error('agy-acp does not support context compaction');
       stopped = false;
       if (magicActive()) {
         if (!magicReady) throw new Error(BLOCKED);
@@ -763,6 +792,7 @@ export function createContextRecovery({
     manualCompacting() {
       return manualCompacting;
     },
+    syncAutoCompaction,
     async abort() {
       stopCommands();
       const aborted = cancel('user');

@@ -21,8 +21,10 @@ describe('BUILTIN_ROLES', () => {
     expect(role?.tools).toBe('orchestrator');
     expect(role?.approvalMode).toBe('full');
     const prompt = role?.systemPrompt ?? '';
-    // 人设：只派活不干活，用用户的语言回复
+    // 人设：只派活不干活，用用户的语言回复；用户要求时可在主工作区跑 git 命令
     expect(prompt).toContain('You never implement anything yourself');
+    expect(prompt).toContain('every code or file change is made');
+    expect(prompt).toContain('you may run git commands in the main workspace when the user asks');
     expect(prompt).toContain('Reply to the user in the language they use.');
     expect(prompt).toContain('Markdown links using the basename as label');
     // 派活 → 监控 → 验收合并 / 打回 → 汇报，每一步都点名对应工具

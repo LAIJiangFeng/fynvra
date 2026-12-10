@@ -179,6 +179,12 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
 
   const syncCompactionOverride = (api: string | undefined) => {
     const enabled = api === AGY_API_ID ? false : specCompactionEnabled;
+    // 优先经正式开关持久化，避免仅写内存 override 时被后续 SettingsManager.save() 覆盖。
+    if (typeof session.setAutoCompactionEnabled === 'function') {
+      session.setAutoCompactionEnabled(enabled);
+      return;
+    }
+    session.settingsManager?.setCompactionEnabled?.(enabled);
     session.settingsManager?.applyOverrides?.({ compaction: { enabled } });
   };
   syncCompactionOverride(session.model?.api);

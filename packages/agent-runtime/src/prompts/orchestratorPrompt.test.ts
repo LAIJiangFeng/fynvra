@@ -84,6 +84,17 @@ describe('ORCHESTRATOR_PROMPT', () => {
     expect(ORCHESTRATOR_PROMPT).toContain('Never fabricate or predict results');
   });
 
+  it('explains the main-workspace git tool allowance without dropping orchestration rules', () => {
+    expect(ORCHESTRATOR_PROMPT).toContain('When git is in your toolset');
+    expect(ORCHESTRATOR_PROMPT).toContain(
+      'git add, git commit, git mv, git stash, git push, and branch operations'
+    );
+    expect(ORCHESTRATOR_PROMPT).toContain('do not make unrequested commits, and never force-push');
+    expect(ORCHESTRATOR_PROMPT).toContain(
+      'every code change still goes through the orchestration tools'
+    );
+  });
+
   it('leaves the persona and the work loop to the role prompt', () => {
     expect(ORCHESTRATOR_PROMPT).not.toContain('Work loop');
     expect(ORCHESTRATOR_PROMPT).not.toMatch(/^\d+\. /m);
