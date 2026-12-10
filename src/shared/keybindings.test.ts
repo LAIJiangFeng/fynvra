@@ -234,6 +234,9 @@ describe('默认键', () => {
     expect(defaultChord('prev-session', 'windows')).toBe('ctrl+shift+[');
     expect(defaultChord('next-session', 'windows')).toBe('ctrl+shift+]');
     expect(defaultChord('search-sessions', 'windows')).toBe('ctrl+k');
+    expect(defaultChord('browser-capture', 'windows')).toBe('ctrl+shift+s');
+    expect(defaultChord('browser-capture', 'linux')).toBe('ctrl+shift+s');
+    expect(defaultChord('browser-capture', 'mac')).toBe('shift+meta+s');
     expect(defaultChord('open-model-picker', 'windows')).toBe('ctrl+m');
     expect(defaultChord('new-session', 'mac')).toBe('meta+n');
     expect(defaultChord('prev-session', 'mac')).toBe('shift+meta+[');
@@ -299,6 +302,7 @@ describe('默认键', () => {
       'prev-session',
       'next-session',
       'search-sessions',
+      'browser-capture',
       'zoom-in',
       'zoom-out',
       'zoom-reset',

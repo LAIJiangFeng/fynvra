@@ -32,6 +32,7 @@ const ACTIONS = {
   'prev-session': { scope: 'global', chord: 'mod+shift+[', allowInInput: true },
   'next-session': { scope: 'global', chord: 'mod+shift+]', allowInInput: true },
   'search-sessions': { scope: 'global', chord: 'mod+k', allowInInput: true },
+  'browser-capture': { scope: 'global', chord: 'mod+shift+s', allowInInput: true },
   /** 缩放由 Main 的 before-input-event 处理：焦点在终端、编辑器里也响应 */
   'zoom-in': { scope: 'global', chord: 'mod+=', allowInInput: true },
   'zoom-out': { scope: 'global', chord: 'mod+-', allowInInput: true },

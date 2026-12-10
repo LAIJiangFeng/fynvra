@@ -8,6 +8,7 @@ import {
   Copy,
   Crosshair,
   Eraser,
+  GripVertical,
   Maximize2,
   MessageSquarePlus,
   Pencil,
@@ -20,27 +21,36 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useT } from '@/i18n/I18nProvider';
+import { KEY_PLATFORM } from '@/lib/keybindings';
 import { cn } from '@/lib/utils';
 import {
   ANNOTATION_COLORS,
   type AnnotationShape,
+  applyCaptureUndo,
   type BrowserCaptureNote,
+  buildCaptureContentSignature,
   type CaptureMode,
+  type CaptureUndoEntry,
   type CropHandle,
   clamp01,
+  clampHudPosition,
+  combineCapturePromptAndDom,
   type DrawTool,
   domRectToNormalized,
   findDeepestDomElementAt,
   formatDomCaptureForChat,
   formatDomElementBadge,
+  isCaptureReadyToDirectSend,
   type NormalizedPoint,
   type NormalizedRect,
   normalizeDragRect,
+  pushCaptureUndo,
   resizeNormalizedRect,
+  resolveCaptureOverlayKeyAction,
   stepDomHierarchy,
 } from './captureHelpers';
 
@@ -51,11 +61,21 @@ export interface BrowserCaptureSession {
 }
 
 type DragInteraction =
-  | { kind: 'crop-create'; start: NormalizedPoint }
+  | { kind: 'crop-create'; start: NormalizedPoint; prevCropRect: NormalizedRect | null }
   | { kind: 'crop-adjust'; handle: CropHandle; start: NormalizedPoint; origin: NormalizedRect }
   | { kind: 'shape-rect'; start: NormalizedPoint; color: string }
   | { kind: 'shape-arrow'; start: NormalizedPoint; color: string }
   | { kind: 'shape-pen'; points: NormalizedPoint[]; color: string };
+
+interface HudDragState {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  originX: number;
+  originY: number;
+  captureTarget: HTMLElement;
+  startedOnHandle: boolean;
+}
 
 const CORNER_HANDLES: ReadonlyArray<{
   handle: Exclude<CropHandle, 'move'>;
@@ -78,6 +98,74 @@ function dataUrlToChatImage(dataUrl: string, mimeType: ChatImage['mimeType']): C
 
 function estimateBase64Bytes(base64: string): number {
   return Math.floor((base64.length * 3) / 4);
+}
+
+/** 将 ChatImage 转换为可写入系统剪贴板的 Blob */
+function chatImageToBlob(image: ChatImage): Blob {
+  const binary = atob(image.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: image.mimeType });
+}
+
+function rectsEqual(a: NormalizedRect | null, b: NormalizedRect | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function notesEqual(a: readonly BrowserCaptureNote[], b: readonly BrowserCaptureNote[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const na = a[i];
+    const nb = b[i];
+    if (
+      na.id !== nb.id ||
+      na.number !== nb.number ||
+      na.x !== nb.x ||
+      na.y !== nb.y ||
+      na.text !== nb.text ||
+      na.elementIndex !== nb.elementIndex
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 将正在编辑的注释草稿应用到注释列表；内容为空时移除该注释并重排序号 */
+function applyNoteDraft(
+  notes: readonly BrowserCaptureNote[],
+  noteId: number,
+  value: string
+): BrowserCaptureNote[] {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return notes
+      .filter((item) => item.id !== noteId)
+      .map((item, idx) => ({ ...item, number: idx + 1 }));
+  }
+  return notes.map((item) => (item.id === noteId ? { ...item, text: trimmed } : item));
+}
+
+function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+}
+
+function toElement(target: EventTarget | null): Element | null {
+  return target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+}
+
+/** 判断指针目标是否为悬浮工具栏内需自行响应交互的控件，拖拽手柄直接放行 */
+function isInteractiveHudTarget(target: EventTarget | null): boolean {
+  const el = toElement(target);
+  if (!el) return false;
+  if (el.closest('[data-hud-drag-handle]')) return false;
+  return Boolean(el.closest('button, textarea, input, select, a, [role="button"]'));
 }
 
 function loadHtmlImage(src: string): Promise<HTMLImageElement> {
@@ -282,22 +370,32 @@ function arrowHeadPoints(x1: number, y1: number, x2: number, y2: number): string
 
 export function BrowserCaptureOverlay({
   session,
+  hasComposerDraft,
   onCancel,
-  onSendToChat,
+  onStageToChat,
+  onDirectSendChat,
   onFeedback,
 }: {
   session: BrowserCaptureSession;
+  hasComposerDraft: boolean;
   onCancel: () => void;
-  onSendToChat: (payload: { image?: ChatImage; markdown?: string }) => Promise<boolean> | boolean;
+  onStageToChat: (payload: { image?: ChatImage; markdown?: string }) => Promise<boolean> | boolean;
+  onDirectSendChat: () => Promise<boolean> | boolean;
   onFeedback: (msg: { kind: 'info' | 'error'; text: string }) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const noteEditOriginRef = useRef<BrowserCaptureNote[] | null>(null);
+  const hudDragRef = useRef<HudDragState | null>(null);
+  const lastHandleTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const nextIdRef = useRef(1);
 
   const [mode, setMode] = useState<CaptureMode>('grab');
   const [drawTool, setDrawTool] = useState<DrawTool>('rect');
   const [hudAtTop, setHudAtTop] = useState(false);
+  const [hudPosition, setHudPosition] = useState<{ x: number; y: number } | null>(null);
+  const [hudDragging, setHudDragging] = useState(false);
   const [color, setColor] = useState<string>(ANNOTATION_COLORS[0]);
   const [cropRect, setCropRect] = useState<NormalizedRect | null>(null);
   const [shapes, setShapes] = useState<AnnotationShape[]>([]);
@@ -309,11 +407,39 @@ export function BrowserCaptureOverlay({
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null);
+  const [undoStack, setUndoStack] = useState<CaptureUndoEntry[]>([]);
+  const [promptText, setPromptText] = useState('');
+  const [promptFocusedByKey, setPromptFocusedByKey] = useState(false);
+  const [stagedSignature, setStagedSignature] = useState<string | null>(null);
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
   const [sending, setSending] = useState(false);
 
   const labels = useCaptureLabels();
+  const prevSessionRef = useRef(session);
+  const prevHasDraftRef = useRef(hasComposerDraft);
+
+  // 抓取会话切换或左侧草稿被清空/手动发出后，自动退回「发到对话框」初始态
+  useEffect(() => {
+    const sessionChanged = prevSessionRef.current !== session;
+    const draftCleared = prevHasDraftRef.current && !hasComposerDraft;
+    if (sessionChanged || draftCleared) {
+      setStagedSignature(null);
+    }
+    if (sessionChanged) {
+      hudDragRef.current = null;
+      lastHandleTapRef.current = null;
+      setHudDragging(false);
+      setHudPosition(null);
+    }
+    prevSessionRef.current = session;
+    prevHasDraftRef.current = hasComposerDraft;
+  }, [hasComposerDraft, session]);
+
+  // 初次打开抓取遮罩层时自动聚焦画布容器，使快捷键无需先点击鼠标即可生效
+  useEffect(() => {
+    stageRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -347,47 +473,93 @@ export function BrowserCaptureOverlay({
     };
   }, []);
 
-  const copySelectedDom = useCallback(async () => {
-    const md = formatDomCaptureForChat({
+  const pushUndo = useCallback((entry: CaptureUndoEntry) => {
+    setUndoStack((prev) => pushCaptureUndo(prev, entry));
+  }, []);
+
+  const canUndo =
+    undoStack.length > 0 ||
+    (editingNoteId !== null && noteEditOriginRef.current !== null) ||
+    textDraft !== null;
+
+  /** 执行一步统一撤销；若当前有未提交的文本/注释草稿则先取消该次草稿编辑 */
+  const handleUndo = useCallback(() => {
+    if (editingNoteId !== null && noteEditOriginRef.current !== null) {
+      setNotes(noteEditOriginRef.current);
+      noteEditOriginRef.current = null;
+      setEditingNoteId(null);
+      setNoteDraft('');
+      return;
+    }
+    if (textDraft) {
+      setTextDraft(null);
+      return;
+    }
+    const applied = applyCaptureUndo({ cropRect, shapes, selectedIndices, notes }, undoStack);
+    if (!applied.undone) return;
+    setCropRect(applied.nextState.cropRect);
+    setShapes(applied.nextState.shapes);
+    setSelectedIndices(applied.nextState.selectedIndices);
+    setNotes(applied.nextState.notes);
+    setUndoStack(applied.nextStack);
+  }, [cropRect, editingNoteId, notes, selectedIndices, shapes, textDraft, undoStack]);
+
+  const handleClearDrawings = useCallback(() => {
+    if (shapes.length === 0) return;
+    pushUndo({ kind: 'clear-shapes', prevShapes: shapes });
+    setShapes([]);
+  }, [pushUndo, shapes]);
+
+  const handleSelectFullPage = useCallback(() => {
+    const full: NormalizedRect = { x: 0, y: 0, width: 1, height: 1 };
+    if (!rectsEqual(cropRect, full)) {
+      pushUndo({ kind: 'crop', prevCropRect: cropRect });
+      setCropRect(full);
+    }
+    setMode('draw');
+  }, [cropRect, pushUndo]);
+
+  const handleClearCrop = useCallback(() => {
+    if (!cropRect) return;
+    pushUndo({ kind: 'crop', prevCropRect: cropRect });
+    setCropRect(null);
+  }, [cropRect, pushUndo]);
+
+  const focusPromptInput = useCallback(() => {
+    setPromptFocusedByKey(true);
+    requestAnimationFrame(() => {
+      promptInputRef.current?.focus();
+    });
+  }, []);
+
+  /** 有选区或 DOM / 注释时复制 DOM + 说明文本；否则合成标注截图写入系统剪贴板 */
+  const handleCopy = useCallback(async () => {
+    const committedNotes =
+      editingNoteId !== null && noteDraft.trim()
+        ? notes.map((item) =>
+            item.id === editingNoteId ? { ...item, text: noteDraft.trim() } : item
+          )
+        : notes;
+    const domMarkdown = formatDomCaptureForChat({
       url: session.url,
       elements: session.dom.elements,
       selectedIndices,
-      notes,
+      notes: committedNotes,
       headerLabel: labels.domBlockHeader,
       noteLabel: labels.note,
     });
-    if (!md) {
-      onFeedback({ kind: 'info', text: labels.nothingToCopy });
+    if (domMarkdown) {
+      const text = combineCapturePromptAndDom(promptText, domMarkdown);
+      try {
+        await navigator.clipboard.writeText(text);
+        onFeedback({ kind: 'info', text: labels.domCopied });
+      } catch {
+        onFeedback({ kind: 'error', text: labels.copyFailed });
+      }
       return;
     }
-    try {
-      await navigator.clipboard.writeText(md);
-      onFeedback({ kind: 'info', text: labels.domCopied });
-    } catch {
-      onFeedback({ kind: 'error', text: 'Clipboard write failed' });
-    }
-  }, [
-    labels.domBlockHeader,
-    labels.domCopied,
-    labels.note,
-    labels.nothingToCopy,
-    notes,
-    onFeedback,
-    selectedIndices,
-    session.dom.elements,
-    session.url,
-  ]);
 
-  const handleSend = useCallback(async () => {
-    if (sending) return;
-    setSending(true);
     try {
-      const committedNotes =
-        editingNoteId !== null && noteDraft.trim()
-          ? notes.map((item) =>
-              item.id === editingNoteId ? { ...item, text: noteDraft.trim() } : item
-            )
-          : notes;
       const image = await renderAnnotatedCapture({
         imageDataUrl: session.imageDataUrl,
         cropRect,
@@ -397,31 +569,25 @@ export function BrowserCaptureOverlay({
         shapes,
         notes: committedNotes,
       });
-      const markdown = formatDomCaptureForChat({
-        url: session.url,
-        elements: session.dom.elements,
-        selectedIndices,
-        notes: committedNotes,
-        headerLabel: labels.domBlockHeader,
-        noteLabel: labels.note,
-      });
-      await onSendToChat({ image, ...(markdown ? { markdown } : {}) });
+      const blob = chatImageToBlob(image);
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+      onFeedback({ kind: 'info', text: labels.imageCopied });
     } catch {
-      onFeedback({ kind: 'error', text: 'Capture render failed' });
-    } finally {
-      setSending(false);
+      onFeedback({ kind: 'error', text: labels.copyFailed });
     }
   }, [
     cropRect,
     editingNoteId,
+    labels.copyFailed,
     labels.domBlockHeader,
+    labels.domCopied,
+    labels.imageCopied,
     labels.note,
     noteDraft,
     notes,
     onFeedback,
-    onSendToChat,
+    promptText,
     selectedIndices,
-    sending,
     session.dom,
     session.imageDataUrl,
     session.url,
@@ -429,27 +595,167 @@ export function BrowserCaptureOverlay({
     stageSize.width,
   ]);
 
+  const currentSignature = buildCaptureContentSignature({
+    cropRect,
+    shapes,
+    selectedIndices,
+    notes,
+    promptText,
+    textDraftValue: textDraft?.value ?? '',
+    noteDraftValue: editingNoteId !== null ? noteDraft : '',
+  });
+  const readyToDirectSend = isCaptureReadyToDirectSend({
+    stagedSignature,
+    currentSignature,
+    hasComposerDraft,
+  });
+
+  const handleSend = useCallback(async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      if (readyToDirectSend) {
+        await onDirectSendChat();
+        return;
+      }
+
+      // 若存在未确认的注释或文字标注草稿，先提交并同步到画布状态再合成发送
+      let committedNotes = notes;
+      if (editingNoteId !== null) {
+        committedNotes = applyNoteDraft(notes, editingNoteId, noteDraft);
+        const origin = noteEditOriginRef.current ?? notes;
+        if (!notesEqual(origin, committedNotes)) {
+          pushUndo({ kind: 'note', prevNotes: origin });
+        }
+        noteEditOriginRef.current = null;
+        setNotes(committedNotes);
+        setEditingNoteId(null);
+        setNoteDraft('');
+      }
+
+      let committedShapes = shapes;
+      if (textDraft !== null) {
+        const trimmedText = textDraft.value.trim();
+        if (trimmedText) {
+          const id = nextIdRef.current++;
+          pushUndo({ kind: 'shape', shapeId: id });
+          committedShapes = [
+            ...shapes,
+            { id, kind: 'text', color, x: textDraft.x, y: textDraft.y, text: trimmedText },
+          ];
+          setShapes(committedShapes);
+        }
+        setTextDraft(null);
+      }
+
+      const image = await renderAnnotatedCapture({
+        imageDataUrl: session.imageDataUrl,
+        cropRect,
+        stageWidth: stageSize.width,
+        dom: session.dom,
+        selectedIndices,
+        shapes: committedShapes,
+        notes: committedNotes,
+      });
+      const domMarkdown = formatDomCaptureForChat({
+        url: session.url,
+        elements: session.dom.elements,
+        selectedIndices,
+        notes: committedNotes,
+        headerLabel: labels.domBlockHeader,
+        noteLabel: labels.note,
+      });
+      const markdown = combineCapturePromptAndDom(promptText, domMarkdown);
+      const ok = await onStageToChat({ image, ...(markdown ? { markdown } : {}) });
+      if (ok) {
+        setPromptText('');
+        setStagedSignature(
+          buildCaptureContentSignature({
+            cropRect,
+            shapes: committedShapes,
+            selectedIndices,
+            notes: committedNotes,
+            promptText: '',
+            textDraftValue: '',
+            noteDraftValue: '',
+          })
+        );
+      }
+    } catch {
+      onFeedback({ kind: 'error', text: labels.renderFailed });
+    } finally {
+      setSending(false);
+    }
+  }, [
+    color,
+    cropRect,
+    editingNoteId,
+    labels.domBlockHeader,
+    labels.note,
+    labels.renderFailed,
+    noteDraft,
+    notes,
+    onDirectSendChat,
+    onFeedback,
+    onStageToChat,
+    promptText,
+    pushUndo,
+    readyToDirectSend,
+    selectedIndices,
+    sending,
+    session.dom,
+    session.imageDataUrl,
+    session.url,
+    shapes,
+    stageSize.width,
+    textDraft,
+  ]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+      if (event.defaultPrevented) return;
+      const inTextInput = isTextInputTarget(event.target);
+      const action = resolveCaptureOverlayKeyAction(
+        {
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          isComposing: event.isComposing,
+        },
+        { inTextInput, mode }
+      );
+      if (action) {
+        event.preventDefault();
+        if (action === 'cancel') {
+          onCancel();
+        } else if (action === 'undo') {
+          handleUndo();
+        } else if (action === 'send') {
+          void handleSend();
+        } else if (action === 'copy') {
+          void handleCopy();
+        } else if (action === 'clear-drawings') {
+          handleClearDrawings();
+        } else if (action === 'select-full-page') {
+          handleSelectFullPage();
+        } else if (action === 'focus-prompt') {
+          focusPromptInput();
+        } else if (action.type === 'mode') {
+          setMode(action.mode);
+        } else if (action.type === 'draw-tool') {
+          setMode('draw');
+          setDrawTool(action.tool);
+        }
+        return;
+      }
 
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCancel();
-      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        event.preventDefault();
-        setShapes((prev) => prev.slice(0, -1));
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        void handleSend();
-      } else if (event.key === 's' || event.key === 'S') {
-        event.preventDefault();
-        setMode('crop');
-      } else if (event.key === 'c' || event.key === 'C') {
-        event.preventDefault();
-        void copySelectedDom();
-      } else if (mode === 'grab' && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      if (
+        !inTextInput &&
+        mode === 'grab' &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
         const anchor = hoveredIndex ?? selectedIndices.at(-1);
         if (anchor === undefined || anchor === null) return;
         event.preventDefault();
@@ -463,11 +769,11 @@ export function BrowserCaptureOverlay({
           setChildStack(nextStack);
           setHoveredIndex(nextIndex);
           if (selectedIndices.includes(anchor)) {
-            setSelectedIndices((prev) =>
-              prev
-                .map((id) => (id === anchor ? nextIndex : id))
-                .filter((v, i, a) => a.indexOf(v) === i)
-            );
+            const nextSelected = selectedIndices
+              .map((id) => (id === anchor ? nextIndex : id))
+              .filter((v, i, a) => a.indexOf(v) === i);
+            pushUndo({ kind: 'grab', prevSelectedIndices: selectedIndices });
+            setSelectedIndices(nextSelected);
           }
         }
       }
@@ -476,28 +782,46 @@ export function BrowserCaptureOverlay({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     childStack,
-    copySelectedDom,
+    focusPromptInput,
+    handleClearDrawings,
+    handleCopy,
+    handleSelectFullPage,
     handleSend,
+    handleUndo,
     hoveredIndex,
     mode,
     onCancel,
+    pushUndo,
     selectedIndices,
     session.dom.elements,
   ]);
 
   const commitNoteDraft = (noteId: number, value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      setNotes((prev) =>
-        prev.filter((item) => item.id !== noteId).map((item, idx) => ({ ...item, number: idx + 1 }))
-      );
-    } else {
-      setNotes((prev) =>
-        prev.map((item) => (item.id === noteId ? { ...item, text: trimmed } : item))
-      );
+    const nextNotes = applyNoteDraft(notes, noteId, value);
+    const origin = noteEditOriginRef.current ?? notes;
+    if (!notesEqual(origin, nextNotes)) {
+      pushUndo({ kind: 'note', prevNotes: origin });
     }
+    noteEditOriginRef.current = null;
+    setNotes(nextNotes);
     setEditingNoteId(null);
     setNoteDraft('');
+  };
+
+  const openExistingNoteEditor = (note: BrowserCaptureNote) => {
+    if (editingNoteId === note.id) return;
+    let baseNotes = notes;
+    if (editingNoteId !== null) {
+      baseNotes = applyNoteDraft(notes, editingNoteId, noteDraft);
+      const origin = noteEditOriginRef.current ?? notes;
+      if (!notesEqual(origin, baseNotes)) {
+        pushUndo({ kind: 'note', prevNotes: origin });
+      }
+      setNotes(baseNotes);
+    }
+    noteEditOriginRef.current = baseNotes;
+    setEditingNoteId(note.id);
+    setNoteDraft(note.text);
   };
 
   const commitTextDraft = () => {
@@ -505,6 +829,7 @@ export function BrowserCaptureOverlay({
     const trimmed = textDraft.value.trim();
     if (trimmed) {
       const id = nextIdRef.current++;
+      pushUndo({ kind: 'shape', shapeId: id });
       setShapes((prev) => [
         ...prev,
         { id, kind: 'text', color, x: textDraft.x, y: textDraft.y, text: trimmed },
@@ -517,17 +842,148 @@ export function BrowserCaptureOverlay({
     setHoveredIndex((prev) => (prev === null ? prev : null));
   }, []);
 
+  // 工具栏处于自由位置时，若画布尺寸或工具栏内容展开导致宽高变化，自动钳制避免超出边界被裁切
+  useLayoutEffect(() => {
+    if (!hudPosition) return;
+    const hudEl = hudRef.current;
+    const stageEl = stageRef.current;
+    if (!hudEl || !stageEl) return;
+    const hudRect = hudEl.getBoundingClientRect();
+    const stageRect = stageEl.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+    const clamped = clampHudPosition(
+      hudPosition,
+      { width: hudRect.width, height: hudRect.height },
+      { width: stageRect.width, height: stageRect.height }
+    );
+    if (clamped.x !== hudPosition.x || clamped.y !== hudPosition.y) {
+      setHudPosition(clamped);
+    }
+  });
+
+  /** 启动悬浮工具栏整体拖拽并捕获指针 */
+  const startHudDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const hudEl = hudRef.current;
+    const stageEl = stageRef.current;
+    if (!hudEl || !stageEl) return;
+    const hudRect = hudEl.getBoundingClientRect();
+    const stageRect = stageEl.getBoundingClientRect();
+    const startedOnHandle = Boolean(toElement(event.target)?.closest('[data-hud-drag-handle]'));
+    clearHover();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 忽略指针捕获异常
+    }
+    hudDragRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      originX: hudRect.left - stageRect.left,
+      originY: hudRect.top - stageRect.top,
+      captureTarget: event.currentTarget,
+      startedOnHandle,
+    };
+    setHudDragging(true);
+  };
+
+  /** 在悬浮面板非交互区域按下左键时阻止穿透到底下画布并启动工具栏拖拽 */
+  const handleHudPanelPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    event.stopPropagation();
+    if (hudDragRef.current) return;
+    if (event.button === 0 && !isInteractiveHudTarget(event.target)) {
+      startHudDrag(event);
+    }
+  };
+
+  /** 跟随指针移动更新悬浮工具栏坐标，并实时钳制到画布可视区内 */
+  const handleHudPanelPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    event.stopPropagation();
+    const dragState = hudDragRef.current;
+    if (!dragState || dragState.pointerId !== event.pointerId) {
+      if (!drag) clearHover();
+      return;
+    }
+    const hudEl = hudRef.current;
+    const stageEl = stageRef.current;
+    if (!hudEl || !stageEl) return;
+    const dx = event.clientX - dragState.startClientX;
+    const dy = event.clientY - dragState.startClientY;
+    // 忽略点击或双击时的微小手抖，避免意外脱离默认居中停靠状态
+    if (Math.hypot(dx, dy) < 2) return;
+    const hudRect = hudEl.getBoundingClientRect();
+    const stageRect = stageEl.getBoundingClientRect();
+    setHudPosition(
+      clampHudPosition(
+        { x: dragState.originX + dx, y: dragState.originY + dy },
+        { width: hudRect.width, height: hudRect.height },
+        { width: stageRect.width, height: stageRect.height }
+      )
+    );
+  };
+
+  /** 结束悬浮工具栏拖拽并释放指针捕获，在非文本输入状态下归还画布焦点以保持快捷键可用 */
+  const finishHudDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const dragState = hudDragRef.current;
+    if (!dragState || dragState.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    try {
+      if (dragState.captureTarget.hasPointerCapture(event.pointerId)) {
+        dragState.captureTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // 忽略释放指针捕获异常
+    }
+    hudDragRef.current = null;
+    setHudDragging(false);
+
+    // 连续两次轻点左侧拖拽手柄视为双击：一键恢复底部居中默认位置
+    const moveDistance = Math.hypot(
+      event.clientX - dragState.startClientX,
+      event.clientY - dragState.startClientY
+    );
+    if (event.type !== 'pointercancel' && dragState.startedOnHandle && moveDistance < 4) {
+      const now = performance.now();
+      const prevTap = lastHandleTapRef.current;
+      if (
+        prevTap &&
+        now - prevTap.time <= 500 &&
+        Math.hypot(event.clientX - prevTap.x, event.clientY - prevTap.y) <= 6
+      ) {
+        lastHandleTapRef.current = null;
+        setHudPosition(null);
+        setHudAtTop(false);
+      } else {
+        lastHandleTapRef.current = { time: now, x: event.clientX, y: event.clientY };
+      }
+    } else {
+      lastHandleTapRef.current = null;
+    }
+
+    if (!isTextInputTarget(document.activeElement)) {
+      if (promptText.trim().length === 0) {
+        setPromptFocusedByKey(false);
+      }
+      stageRef.current?.focus();
+    }
+  };
+
   const isPointerOverHud = (event: React.PointerEvent): boolean => {
     const hud = hudRef.current;
     if (!hud) return false;
-    if (hud.contains(event.target as Node)) return true;
-    const rect = hud.getBoundingClientRect();
-    return (
-      event.clientX >= rect.left &&
-      event.clientX <= rect.right &&
-      event.clientY >= rect.top &&
-      event.clientY <= rect.bottom
-    );
+    for (const child of hud.children) {
+      if (child.contains(event.target as Node)) return true;
+      const rect = child.getBoundingClientRect();
+      if (
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -540,14 +996,17 @@ export function BrowserCaptureOverlay({
 
     if (editingNoteId !== null) {
       commitNoteDraft(editingNoteId, noteDraft);
+      stageRef.current?.focus();
       return;
     }
     if (textDraft) {
       commitTextDraft();
+      stageRef.current?.focus();
       return;
     }
 
     if (mode === 'grab') {
+      stageRef.current?.focus();
       const hit = findDeepestDomElementAt(
         session.dom.elements,
         session.dom.viewportWidth,
@@ -556,16 +1015,22 @@ export function BrowserCaptureOverlay({
         pt.y
       );
       if (hit === null) {
-        if (!event.shiftKey) setSelectedIndices([]);
+        if (!event.shiftKey && selectedIndices.length > 0) {
+          pushUndo({ kind: 'grab', prevSelectedIndices: selectedIndices });
+          setSelectedIndices([]);
+        }
         return;
       }
       setChildStack([]);
-      setSelectedIndices((prev) => {
-        if (event.shiftKey) {
-          return prev.includes(hit) ? prev.filter((id) => id !== hit) : [...prev, hit];
-        }
-        return prev.length === 1 && prev[0] === hit ? [] : [hit];
-      });
+      const nextSelected = event.shiftKey
+        ? selectedIndices.includes(hit)
+          ? selectedIndices.filter((id) => id !== hit)
+          : [...selectedIndices, hit]
+        : selectedIndices.length === 1 && selectedIndices[0] === hit
+          ? []
+          : [hit];
+      pushUndo({ kind: 'grab', prevSelectedIndices: selectedIndices });
+      setSelectedIndices(nextSelected);
       return;
     }
 
@@ -577,6 +1042,7 @@ export function BrowserCaptureOverlay({
         pt.x,
         pt.y
       );
+      noteEditOriginRef.current = notes;
       const id = nextIdRef.current++;
       setNotes((prev) => [
         ...prev,
@@ -595,6 +1061,7 @@ export function BrowserCaptureOverlay({
     }
 
     if (mode === 'crop') {
+      stageRef.current?.focus();
       if (
         cropRect &&
         pt.x >= cropRect.x &&
@@ -615,7 +1082,7 @@ export function BrowserCaptureOverlay({
       } catch {
         // Ignore pointer capture errors
       }
-      setDrag({ kind: 'crop-create', start: pt });
+      setDrag({ kind: 'crop-create', start: pt, prevCropRect: cropRect });
       setCropRect({ x: pt.x, y: pt.y, width: 0, height: 0 });
       return;
     }
@@ -625,6 +1092,7 @@ export function BrowserCaptureOverlay({
         setTextDraft({ x: pt.x, y: pt.y, value: '' });
         return;
       }
+      stageRef.current?.focus();
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
@@ -707,25 +1175,36 @@ export function BrowserCaptureOverlay({
 
     if (drag.kind === 'crop-create') {
       if (!cropRect || cropRect.width < 0.02 || cropRect.height < 0.02) {
+        if (drag.prevCropRect !== null) {
+          pushUndo({ kind: 'crop', prevCropRect: drag.prevCropRect });
+        }
         setCropRect(null);
       } else {
+        pushUndo({ kind: 'crop', prevCropRect: drag.prevCropRect });
         setMode('draw');
         setDrawTool('rect');
+      }
+    } else if (drag.kind === 'crop-adjust') {
+      if (cropRect && !rectsEqual(cropRect, drag.origin)) {
+        pushUndo({ kind: 'crop', prevCropRect: drag.origin });
       }
     } else if (drag.kind === 'shape-rect' && draftShape?.kind === 'rect') {
       if (draftShape.width >= 0.01 && draftShape.height >= 0.01) {
         const id = nextIdRef.current++;
+        pushUndo({ kind: 'shape', shapeId: id });
         setShapes((prev) => [...prev, { ...draftShape, id }]);
       }
     } else if (drag.kind === 'shape-arrow' && draftShape?.kind === 'arrow') {
       const dist = Math.hypot(draftShape.x2 - draftShape.x1, draftShape.y2 - draftShape.y1);
       if (dist >= 0.015) {
         const id = nextIdRef.current++;
+        pushUndo({ kind: 'shape', shapeId: id });
         setShapes((prev) => [...prev, { ...draftShape, id }]);
       }
     } else if (drag.kind === 'shape-pen' && draftShape?.kind === 'pen') {
       if (draftShape.points.length >= 2) {
         const id = nextIdRef.current++;
+        pushUndo({ kind: 'shape', shapeId: id });
         setShapes((prev) => [...prev, { ...draftShape, id }]);
       }
     }
@@ -763,12 +1242,46 @@ export function BrowserCaptureOverlay({
   const editingNote =
     editingNoteId !== null ? notes.find((n) => n.id === editingNoteId) : undefined;
 
+  const isMac = KEY_PLATFORM === 'mac';
+  const modLabel = isMac ? '⌘' : 'Ctrl+';
+  const undoShortcut = isMac ? '⌘Z' : 'Ctrl+Z';
+  const clearShortcut = isMac ? '⇧⌘⌫' : 'Ctrl+Shift+Backspace';
+  const sendShortcut = isMac ? '↩' : 'Enter';
+
+  const showPromptBox =
+    promptFocusedByKey ||
+    cropRect !== null ||
+    selectedIndices.length > 0 ||
+    shapes.length > 0 ||
+    notes.length > 0 ||
+    promptText.trim().length > 0 ||
+    stagedSignature !== null;
+
+  const undoButton = (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={!canUndo}
+      title={`${labels.undo} (${undoShortcut})`}
+      className="h-6 gap-1 rounded-full px-2 text-[11px]"
+      onClick={() => {
+        handleUndo();
+        stageRef.current?.focus();
+      }}
+    >
+      <Undo2 className="size-3" />
+      {labels.undo}
+      <kbd className="font-mono text-[10px] opacity-65">{undoShortcut}</kbd>
+    </Button>
+  );
+
   return (
     <div className="absolute inset-0 z-20 select-none overflow-hidden">
       <div
         ref={stageRef}
+        tabIndex={-1}
         className={cn(
-          'relative size-full',
+          'relative size-full outline-none',
           mode === 'crop' || mode === 'draw' ? 'cursor-crosshair' : 'cursor-pointer'
         )}
         onPointerDown={handleStagePointerDown}
@@ -1021,14 +1534,17 @@ export function BrowserCaptureOverlay({
               style={{ color }}
               onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   e.stopPropagation();
                   commitTextDraft();
+                  stageRef.current?.focus();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   e.stopPropagation();
                   setTextDraft(null);
+                  stageRef.current?.focus();
                 }
               }}
             />
@@ -1036,11 +1552,21 @@ export function BrowserCaptureOverlay({
               size="icon-xs"
               variant="ghost"
               aria-label={labels.undo}
-              onClick={() => setTextDraft(null)}
+              onClick={() => {
+                setTextDraft(null);
+                stageRef.current?.focus();
+              }}
             >
               <X className="size-3.5" />
             </Button>
-            <Button size="icon-xs" aria-label={labels.toolText} onClick={commitTextDraft}>
+            <Button
+              size="icon-xs"
+              aria-label={labels.toolText}
+              onClick={() => {
+                commitTextDraft();
+                stageRef.current?.focus();
+              }}
+            >
               <Check className="size-3.5" />
             </Button>
           </div>
@@ -1067,8 +1593,7 @@ export function BrowserCaptureOverlay({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              setEditingNoteId(note.id);
-              setNoteDraft(note.text);
+              openExistingNoteEditor(note);
             }}
           >
             {note.number}
@@ -1099,14 +1624,17 @@ export function BrowserCaptureOverlay({
               className="h-7 w-56 text-xs"
               onChange={(e) => setNoteDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   e.stopPropagation();
                   commitNoteDraft(editingNote.id, noteDraft);
+                  stageRef.current?.focus();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   e.stopPropagation();
                   commitNoteDraft(editingNote.id, editingNote.text);
+                  stageRef.current?.focus();
                 }
               }}
             />
@@ -1114,14 +1642,20 @@ export function BrowserCaptureOverlay({
               size="icon-xs"
               variant="ghost"
               aria-label={labels.deleteNote}
-              onClick={() => commitNoteDraft(editingNote.id, '')}
+              onClick={() => {
+                commitNoteDraft(editingNote.id, '');
+                stageRef.current?.focus();
+              }}
             >
               <Trash2 className="size-3.5 text-destructive" />
             </Button>
             <Button
               size="icon-xs"
               aria-label={labels.note}
-              onClick={() => commitNoteDraft(editingNote.id, noteDraft)}
+              onClick={() => {
+                commitNoteDraft(editingNote.id, noteDraft);
+                stageRef.current?.focus();
+              }}
             >
               <Check className="size-3.5" />
             </Button>
@@ -1133,57 +1667,141 @@ export function BrowserCaptureOverlay({
       <div
         ref={hudRef}
         className={cn(
-          '-translate-x-1/2 pointer-events-auto absolute left-1/2 z-30 flex max-w-[calc(100%-1rem)] cursor-default flex-col items-center gap-1.5',
-          hudAtTop ? 'top-3' : 'bottom-3'
+          'pointer-events-none absolute z-30 flex w-max max-w-[calc(100%-1rem)] cursor-default items-center gap-1.5',
+          hudAtTop ? 'flex-col-reverse' : 'flex-col',
+          hudPosition === null &&
+            (hudAtTop ? 'top-3 left-1/2 -translate-x-1/2' : 'bottom-3 left-1/2 -translate-x-1/2')
         )}
-        onPointerEnter={() => {
-          if (!drag) clearHover();
-        }}
-        onPointerMove={(e) => {
-          e.stopPropagation();
-          if (!drag) clearHover();
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
+        style={hudPosition ? { left: hudPosition.x, top: hudPosition.y } : undefined}
       >
+        {/* 完成框选 / 选元素 / 标注后浮出的对话式说明输入框 */}
+        {showPromptBox && (
+          <div
+            className={cn(
+              'pointer-events-auto w-[30rem] max-w-full rounded-2xl border border-white/15 bg-zinc-950/92 px-3 py-2 text-white shadow-xl backdrop-blur',
+              hudDragging && 'cursor-grabbing'
+            )}
+            onPointerEnter={() => {
+              if (!drag && !hudDragRef.current) clearHover();
+            }}
+            onPointerDown={handleHudPanelPointerDown}
+            onPointerMove={handleHudPanelPointerMove}
+            onPointerUp={finishHudDrag}
+            onPointerCancel={finishHudDrag}
+          >
+            <textarea
+              ref={promptInputRef}
+              rows={2}
+              value={promptText}
+              aria-label={labels.promptLabel}
+              placeholder={
+                readyToDirectSend && promptText.trim().length === 0
+                  ? labels.promptReadyPlaceholder
+                  : labels.promptPlaceholder
+              }
+              className="max-h-28 w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-400 outline-none"
+              onChange={(e) => setPromptText(e.target.value)}
+              onBlur={() => {
+                // 拖拽悬浮面板期间暂不收起说明框，避免失焦导致指针捕获元素卸载
+                if (!hudDragRef.current && promptText.trim().length === 0) {
+                  setPromptFocusedByKey(false);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleSend();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPromptFocusedByKey(false);
+                  e.currentTarget.blur();
+                  stageRef.current?.focus();
+                }
+              }}
+            />
+            <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+              <span>{labels.promptHint}</span>
+              <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                / · I
+              </kbd>
+            </div>
+          </div>
+        )}
+
         {/* Contextual sub-bar */}
-        <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur">
+        <div
+          className={cn(
+            'pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur',
+            hudDragging && 'cursor-grabbing'
+          )}
+          onPointerEnter={() => {
+            if (!drag && !hudDragRef.current) clearHover();
+          }}
+          onPointerDown={handleHudPanelPointerDown}
+          onPointerMove={handleHudPanelPointerMove}
+          onPointerUp={finishHudDrag}
+          onPointerCancel={finishHudDrag}
+        >
           {mode === 'draw' ? (
             <>
               <Button
                 size="sm"
                 variant={drawTool === 'rect' ? 'secondary' : 'ghost'}
+                title={`${labels.toolRect} (R)`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setDrawTool('rect')}
+                onClick={() => {
+                  setDrawTool('rect');
+                  stageRef.current?.focus();
+                }}
               >
                 <Square className="size-3" />
                 {labels.toolRect}
+                <kbd className="font-mono text-[10px] opacity-60">R</kbd>
               </Button>
               <Button
                 size="sm"
                 variant={drawTool === 'arrow' ? 'secondary' : 'ghost'}
+                title={`${labels.toolArrow} (A)`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setDrawTool('arrow')}
+                onClick={() => {
+                  setDrawTool('arrow');
+                  stageRef.current?.focus();
+                }}
               >
                 <ArrowUpRight className="size-3" />
                 {labels.toolArrow}
+                <kbd className="font-mono text-[10px] opacity-60">A</kbd>
               </Button>
               <Button
                 size="sm"
                 variant={drawTool === 'pen' ? 'secondary' : 'ghost'}
+                title={`${labels.toolPen} (P)`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setDrawTool('pen')}
+                onClick={() => {
+                  setDrawTool('pen');
+                  stageRef.current?.focus();
+                }}
               >
                 <Pencil className="size-3" />
                 {labels.toolPen}
+                <kbd className="font-mono text-[10px] opacity-60">P</kbd>
               </Button>
               <Button
                 size="sm"
                 variant={drawTool === 'text' ? 'secondary' : 'ghost'}
+                title={`${labels.toolText} (T)`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setDrawTool('text')}
+                onClick={() => {
+                  setDrawTool('text');
+                  stageRef.current?.focus();
+                }}
               >
                 <Type className="size-3" />
                 {labels.toolText}
+                <kbd className="font-mono text-[10px] opacity-60">T</kbd>
               </Button>
               <span className="mx-0.5 h-3.5 w-px bg-white/15" />
               <fieldset
@@ -1203,27 +1821,25 @@ export function BrowserCaptureOverlay({
                         : 'border-white/30'
                     )}
                     style={{ backgroundColor: swatch }}
-                    onClick={() => setColor(swatch)}
+                    onClick={() => {
+                      setColor(swatch);
+                      stageRef.current?.focus();
+                    }}
                   />
                 ))}
               </fieldset>
               <span className="mx-0.5 h-3.5 w-px bg-white/15" />
+              {undoButton}
               <Button
                 size="sm"
                 variant="ghost"
                 disabled={shapes.length === 0}
+                title={`${labels.clearDrawings} (${clearShortcut})`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setShapes((prev) => prev.slice(0, -1))}
-              >
-                <Undo2 className="size-3" />
-                {labels.undo}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={shapes.length === 0}
-                className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                onClick={() => setShapes([])}
+                onClick={() => {
+                  handleClearDrawings();
+                  stageRef.current?.focus();
+                }}
               >
                 <Eraser className="size-3" />
                 {labels.clearDrawings}
@@ -1235,39 +1851,85 @@ export function BrowserCaptureOverlay({
               <Button
                 size="sm"
                 variant="ghost"
+                title={`${labels.selectFullPage} (F)`}
                 className="h-6 gap-1 rounded-full px-2 text-[11px]"
                 onClick={() => {
-                  setCropRect({ x: 0, y: 0, width: 1, height: 1 });
-                  setMode('draw');
+                  handleSelectFullPage();
+                  stageRef.current?.focus();
                 }}
               >
                 <Maximize2 className="size-3" />
                 {labels.selectFullPage}
+                <kbd className="font-mono text-[10px] opacity-60">F</kbd>
               </Button>
               {cropRect && (
                 <Button
                   size="sm"
                   variant="ghost"
+                  title={labels.clearCrop}
                   className="h-6 gap-1 rounded-full px-2 text-[11px]"
-                  onClick={() => setCropRect(null)}
+                  onClick={() => {
+                    handleClearCrop();
+                    stageRef.current?.focus();
+                  }}
                 >
                   <RotateCcw className="size-3" />
                   {labels.clearCrop}
                 </Button>
               )}
+              {canUndo && (
+                <>
+                  <span className="mx-0.5 h-3.5 w-px bg-white/15" />
+                  {undoButton}
+                </>
+              )}
             </>
           ) : (
-            <span className="px-1.5 text-zinc-300">{activeHint}</span>
+            <>
+              <span className="px-1.5 text-zinc-300">{activeHint}</span>
+              {canUndo && (
+                <>
+                  <span className="mx-0.5 h-3.5 w-px bg-white/15" />
+                  {undoButton}
+                </>
+              )}
+            </>
           )}
         </div>
 
         {/* Main pill */}
-        <div className="flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-white/15 bg-zinc-950/95 p-1 text-white shadow-xl backdrop-blur [scrollbar-width:none]">
+        <div
+          className={cn(
+            'pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-white/15 bg-zinc-950/95 p-1 text-white shadow-xl backdrop-blur [scrollbar-width:none]',
+            hudDragging && 'cursor-grabbing'
+          )}
+          onPointerEnter={() => {
+            if (!drag && !hudDragRef.current) clearHover();
+          }}
+          onPointerDown={handleHudPanelPointerDown}
+          onPointerMove={handleHudPanelPointerMove}
+          onPointerUp={finishHudDrag}
+          onPointerCancel={finishHudDrag}
+        >
+          <div
+            data-hud-drag-handle
+            title={labels.dragToolbar}
+            className={cn(
+              'flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-zinc-200 active:cursor-grabbing',
+              hudDragging && 'cursor-grabbing'
+            )}
+          >
+            <GripVertical className="pointer-events-none size-3.5 text-zinc-400" />
+          </div>
           <Button
             size="sm"
             variant={mode === 'grab' ? 'secondary' : 'ghost'}
+            title={`${labels.grab} (1 / G)`}
             className="h-7 shrink-0 gap-1 rounded-full px-2 text-xs"
-            onClick={() => setMode('grab')}
+            onClick={() => {
+              setMode('grab');
+              stageRef.current?.focus();
+            }}
           >
             <Crosshair className="size-3.5" />
             {labels.grab}
@@ -1280,8 +1942,12 @@ export function BrowserCaptureOverlay({
           <Button
             size="sm"
             variant={mode === 'crop' ? 'secondary' : 'ghost'}
+            title={`${labels.crop} (2 / S)`}
             className="h-7 shrink-0 gap-1 rounded-full px-2 text-xs"
-            onClick={() => setMode('crop')}
+            onClick={() => {
+              setMode('crop');
+              stageRef.current?.focus();
+            }}
           >
             <Scissors className="size-3.5" />
             {labels.crop}
@@ -1289,8 +1955,12 @@ export function BrowserCaptureOverlay({
           <Button
             size="sm"
             variant={mode === 'note' ? 'secondary' : 'ghost'}
+            title={`${labels.note} (3 / N)`}
             className="h-7 shrink-0 gap-1 rounded-full px-2 text-xs"
-            onClick={() => setMode('note')}
+            onClick={() => {
+              setMode('note');
+              stageRef.current?.focus();
+            }}
           >
             <MessageSquarePlus className="size-3.5" />
             {labels.note}
@@ -1303,8 +1973,12 @@ export function BrowserCaptureOverlay({
           <Button
             size="sm"
             variant={mode === 'draw' ? 'secondary' : 'ghost'}
+            title={`${labels.draw} (4 / D)`}
             className="h-7 shrink-0 gap-1 rounded-full px-2 text-xs"
-            onClick={() => setMode('draw')}
+            onClick={() => {
+              setMode('draw');
+              stageRef.current?.focus();
+            }}
           >
             <Pencil className="size-3.5" />
             {labels.draw}
@@ -1315,8 +1989,12 @@ export function BrowserCaptureOverlay({
           <Button
             size="sm"
             variant="ghost"
+            title={`${labels.copy} (C / ${modLabel}C)`}
             className="h-7 shrink-0 gap-1 rounded-full px-2 text-xs"
-            onClick={() => void copySelectedDom()}
+            onClick={() => {
+              void handleCopy();
+              stageRef.current?.focus();
+            }}
           >
             <Copy className="size-3.5" />
             {labels.copy}
@@ -1325,11 +2003,24 @@ export function BrowserCaptureOverlay({
           <Button
             size="sm"
             disabled={sending}
-            className="h-7 shrink-0 gap-1 rounded-full px-2.5 text-xs"
+            title={`${readyToDirectSend ? labels.directSend : labels.sendToChat} (${sendShortcut} / ${modLabel}${sendShortcut})`}
+            className={cn(
+              'h-7 min-w-[5.75rem] shrink-0 justify-center gap-1 rounded-full px-2.5 text-xs',
+              readyToDirectSend && 'bg-emerald-600 text-white hover:bg-emerald-500'
+            )}
             onClick={() => void handleSend()}
           >
-            <Send className="size-3.5" />
-            {labels.sendToChat}
+            {readyToDirectSend ? (
+              <>
+                <Send className="size-3.5" />
+                {labels.directSend}
+              </>
+            ) : (
+              <>
+                <MessageSquarePlus className="size-3.5" />
+                {labels.sendToChat}
+              </>
+            )}
           </Button>
 
           <Button
@@ -1338,7 +2029,11 @@ export function BrowserCaptureOverlay({
             className="size-7 shrink-0 rounded-full"
             aria-label={hudAtTop ? labels.dockBottom : labels.dockTop}
             title={hudAtTop ? labels.dockBottom : labels.dockTop}
-            onClick={() => setHudAtTop((v) => !v)}
+            onClick={() => {
+              setHudPosition(null);
+              setHudAtTop((v) => !v);
+              stageRef.current?.focus();
+            }}
           >
             {hudAtTop ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
           </Button>
@@ -1348,6 +2043,7 @@ export function BrowserCaptureOverlay({
             variant="ghost"
             className="size-7 shrink-0 rounded-full"
             aria-label={labels.cancel}
+            title={`${labels.cancel} (Esc)`}
             onClick={onCancel}
           >
             <X className="size-3.5" />
@@ -1367,6 +2063,7 @@ function useCaptureLabels() {
     draw: t('browser.capture.draw'),
     copy: t('browser.capture.copy'),
     sendToChat: t('browser.capture.sendToChat'),
+    directSend: t('browser.capture.directSend'),
     cancel: t('browser.capture.cancel'),
     toolRect: t('browser.capture.toolRect'),
     toolArrow: t('browser.capture.toolArrow'),
@@ -1383,11 +2080,19 @@ function useCaptureLabels() {
     hintDraw: t('browser.capture.hintDraw'),
     textPlaceholder: t('browser.capture.textPlaceholder'),
     notePlaceholder: t('browser.capture.notePlaceholder'),
+    promptLabel: t('browser.capture.promptLabel'),
+    promptPlaceholder: t('browser.capture.promptPlaceholder'),
+    promptReadyPlaceholder: t('browser.capture.promptReadyPlaceholder'),
+    promptHint: t('browser.capture.promptHint'),
     deleteNote: t('browser.capture.deleteNote'),
     domCopied: t('browser.capture.domCopied'),
+    imageCopied: t('browser.capture.imageCopied'),
+    copyFailed: t('browser.capture.copyFailed'),
+    renderFailed: t('browser.capture.renderFailed'),
     nothingToCopy: t('browser.capture.nothingToCopy'),
     domBlockHeader: t('browser.capture.domBlockHeader'),
     dockTop: t('browser.capture.dockTop'),
     dockBottom: t('browser.capture.dockBottom'),
+    dragToolbar: t('browser.capture.dragToolbar'),
   };
 }

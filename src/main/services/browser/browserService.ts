@@ -1,5 +1,6 @@
 import type { BrowserInspectConsoleItem, BrowserInspectOutput } from '@fynvra/agent-runtime';
 import { asRecord, errorMessage } from '@shared/guards';
+import type { KeybindingOverrides } from '@shared/keybindings';
 import type { NetworkProxy } from '@shared/networkProxy';
 import type { HostCallResult } from '@shared/types/agent';
 import {
@@ -209,6 +210,8 @@ export interface BrowserViewEvents {
   onDevToolsChanged(opened: boolean): void;
   onOpenExternalUrl(url: string): void;
   onLoopbackOpenUrl(url: string): void;
+  /** 在内置浏览器视图内按下截图抓取快捷键时触发 */
+  onCaptureShortcut?(): void;
 }
 
 export interface BrowserViewHandle {
@@ -234,13 +237,18 @@ export interface BrowserViewHandle {
 
 export interface BrowserServiceDeps {
   getProxyConfig(): NetworkProxy | undefined;
+  /** 读取当前快捷键覆盖配置，供子视图识别自定义抓取快捷键 */
+  getKeybindingOverrides?(): KeybindingOverrides | undefined;
   onStateChanged(workspaceId: string, state: BrowserStateView): void;
+  /** 内置浏览器视图内触发截图抓取快捷键时回调 */
+  onCaptureShortcut?(workspaceId: string): void;
   openExternal(url: string): Promise<void>;
   getActiveWindow(): BrowserHostWindow | null;
   createView(
     workspaceId: string,
     proxyConfig: BrowserProxyConfig,
-    events: BrowserViewEvents
+    events: BrowserViewEvents,
+    options?: { getKeybindingOverrides?: () => KeybindingOverrides | undefined }
   ): BrowserViewHandle;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -456,69 +464,79 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
   const ensureView = (entry: WorkspaceBrowserEntry): BrowserViewHandle => {
     if (entry.view) return entry.view;
     const proxy = proxyConfigFor(deps.getProxyConfig(), deps.env);
-    const view = deps.createView(entry.workspaceId, proxy, {
-      onConsoleMessage: (details) => {
-        if (details.level !== 'error' && details.level !== 'warning') return;
-        pushLog(entry, details.level, details.message, details.sourceId, details.lineNumber);
-        notify(entry);
-      },
-      onStartLoading: () => {
-        if (!entry.loading) {
-          entry.loading = true;
+    const view = deps.createView(
+      entry.workspaceId,
+      proxy,
+      {
+        onConsoleMessage: (details) => {
+          if (details.level !== 'error' && details.level !== 'warning') return;
+          pushLog(entry, details.level, details.message, details.sourceId, details.lineNumber);
           notify(entry);
-        }
+        },
+        onStartLoading: () => {
+          if (!entry.loading) {
+            entry.loading = true;
+            notify(entry);
+          }
+        },
+        onStopLoading: () => {
+          entry.loading = false;
+          resolveLoadWaiters(entry);
+          notify(entry);
+        },
+        onStartNavigation: (details) => {
+          if (!details.isMainFrame || details.isSameDocument) return;
+          if (!isAllowedBrowserProtocol(details.url)) return;
+          entry.url = details.url;
+          entry.loadError = undefined;
+          entry.logs = [];
+          notify(entry);
+        },
+        onNavigate: (url) => {
+          if (!isAllowedBrowserProtocol(url)) return;
+          entry.url = url;
+          entry.loadError = undefined;
+          notify(entry);
+        },
+        onTitleUpdated: (title) => {
+          entry.title = title;
+          notify(entry);
+        },
+        onFailLoad: (details) => {
+          if (!details.isMainFrame || details.errorCode === ERR_ABORTED) return;
+          const msg = `${details.errorDescription || 'Failed to load'} (${details.errorCode})`;
+          entry.loadError = msg;
+          entry.loading = false;
+          pushLog(entry, 'error', `${msg}: ${details.validatedURL || entry.url}`);
+          resolveLoadWaiters(entry);
+          notify(entry);
+        },
+        onRenderProcessGone: (reason) => {
+          entry.loading = false;
+          entry.loadError = `Renderer process exited (${reason})`;
+          pushLog(entry, 'error', entry.loadError);
+          resolveLoadWaiters(entry);
+          notify(entry);
+        },
+        onDevToolsChanged: (opened) => {
+          entry.devtoolsOpen = opened;
+          notify(entry);
+        },
+        onOpenExternalUrl: (url) => {
+          void deps.openExternal(url).catch(() => undefined);
+        },
+        onLoopbackOpenUrl: (url) => {
+          entry.open = true;
+          startNavigation(entry, url);
+        },
+        onCaptureShortcut: () => {
+          deps.onCaptureShortcut?.(entry.workspaceId);
+        },
       },
-      onStopLoading: () => {
-        entry.loading = false;
-        resolveLoadWaiters(entry);
-        notify(entry);
-      },
-      onStartNavigation: (details) => {
-        if (!details.isMainFrame || details.isSameDocument) return;
-        if (!isAllowedBrowserProtocol(details.url)) return;
-        entry.url = details.url;
-        entry.loadError = undefined;
-        entry.logs = [];
-        notify(entry);
-      },
-      onNavigate: (url) => {
-        if (!isAllowedBrowserProtocol(url)) return;
-        entry.url = url;
-        entry.loadError = undefined;
-        notify(entry);
-      },
-      onTitleUpdated: (title) => {
-        entry.title = title;
-        notify(entry);
-      },
-      onFailLoad: (details) => {
-        if (!details.isMainFrame || details.errorCode === ERR_ABORTED) return;
-        const msg = `${details.errorDescription || 'Failed to load'} (${details.errorCode})`;
-        entry.loadError = msg;
-        entry.loading = false;
-        pushLog(entry, 'error', `${msg}: ${details.validatedURL || entry.url}`);
-        resolveLoadWaiters(entry);
-        notify(entry);
-      },
-      onRenderProcessGone: (reason) => {
-        entry.loading = false;
-        entry.loadError = `Renderer process exited (${reason})`;
-        pushLog(entry, 'error', entry.loadError);
-        resolveLoadWaiters(entry);
-        notify(entry);
-      },
-      onDevToolsChanged: (opened) => {
-        entry.devtoolsOpen = opened;
-        notify(entry);
-      },
-      onOpenExternalUrl: (url) => {
-        void deps.openExternal(url).catch(() => undefined);
-      },
-      onLoopbackOpenUrl: (url) => {
-        entry.open = true;
-        startNavigation(entry, url);
-      },
-    });
+      deps.getKeybindingOverrides
+        ? { getKeybindingOverrides: deps.getKeybindingOverrides }
+        : undefined
+    );
     entry.view = view;
     return view;
   };

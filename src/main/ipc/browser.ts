@@ -39,8 +39,11 @@ function getWorkspacePreviewServer(): WorkspacePreviewServer {
 export function getBrowserService(): BrowserService {
   service ??= createBrowserService({
     getProxyConfig: () => getSettingsFile().read().preferences.networkProxy,
+    getKeybindingOverrides: () => getSettingsFile().read().preferences.keybindings,
     onStateChanged: (workspaceId, state) =>
       sendToAllWindows(IPC_CHANNELS.BROWSER_CHANGED, { workspaceId, state }),
+    onCaptureShortcut: (workspaceId) =>
+      sendToAllWindows(IPC_CHANNELS.BROWSER_CAPTURE_SHORTCUT, { workspaceId }),
     openExternal: openExternalHttpUrl,
     getActiveWindow: () => {
       const focused = BrowserWindow.getFocusedWindow();

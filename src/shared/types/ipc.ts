@@ -361,6 +361,8 @@ export const IPC_CHANNELS = {
   BROWSER_SNAPSHOT_DOM: 'browser:snapshot-dom',
   /** Main → Renderer：`{ workspaceId, state: BrowserStateView }` */
   BROWSER_CHANGED: 'browser:changed',
+  /** Main → Renderer：内置浏览器内按下截图抓取快捷键（`{ workspaceId }`） */
+  BROWSER_CAPTURE_SHORTCUT: 'browser:capture-shortcut',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

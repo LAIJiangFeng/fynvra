@@ -25,6 +25,7 @@ export interface BrowserApi {
   onChanged(
     callback: (payload: { workspaceId: string; state: BrowserStateView }) => void
   ): () => void;
+  onCaptureShortcut(callback: (payload: { workspaceId: string }) => void): () => void;
 }
 
 type Invoker = { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
@@ -48,6 +49,17 @@ export function createBrowserApi(ipc: Invoker, subscribe: Subscribe): BrowserApi
       subscribe(IPC_CHANNELS.BROWSER_CHANGED, (payload) => {
         if (payload && typeof payload === 'object') {
           callback(payload as { workspaceId: string; state: BrowserStateView });
+        }
+      }),
+    onCaptureShortcut: (callback) =>
+      subscribe(IPC_CHANNELS.BROWSER_CAPTURE_SHORTCUT, (payload) => {
+        if (
+          payload &&
+          typeof payload === 'object' &&
+          'workspaceId' in payload &&
+          typeof (payload as { workspaceId: unknown }).workspaceId === 'string'
+        ) {
+          callback({ workspaceId: (payload as { workspaceId: string }).workspaceId });
         }
       }),
   };

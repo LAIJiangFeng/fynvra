@@ -17,6 +17,7 @@ import {
   Loader2,
   Maximize2,
   RotateCw,
+  Send,
   Square,
   Trash2,
   Wrench,
@@ -30,10 +31,10 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
-import { runAction } from '@/lib/keybindings';
+import { ShortcutHint, useActionHandler } from '@/lib/keybindings';
 import { cn } from '@/lib/utils';
 import { selectBrowserOf, useBrowserStore } from '@/stores/browser';
-import { useSessionsStore } from '@/stores/sessions';
+import { type ImageRejection, useSessionsStore } from '@/stores/sessions';
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs';
 import { BrowserCaptureOverlay, type BrowserCaptureSession } from './BrowserCaptureOverlay';
 import {
@@ -89,6 +90,7 @@ export function BrowserPane({
   dragging,
   onToggleLayoutMode,
   onFocusChat,
+  onRevealBrowser,
 }: {
   workspaceId: string;
   active?: boolean;
@@ -96,6 +98,7 @@ export function BrowserPane({
   dragging: boolean;
   onToggleLayoutMode?: () => void;
   onFocusChat: () => void;
+  onRevealBrowser?: () => void;
 }) {
   const t = useT();
   const state = useBrowserStore(selectBrowserOf(workspaceId));
@@ -121,6 +124,7 @@ export function BrowserPane({
   const [startingCapture, setStartingCapture] = useState(false);
   const [captureSession, setCaptureSession] = useState<BrowserCaptureSession | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [stagedLogsSignature, setStagedLogsSignature] = useState<string | null>(null);
   const [occluded, setOccluded] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const lastSentRef = useRef<string>('');
@@ -322,6 +326,37 @@ export function BrowserPane({
   const activeSessionId = useSessionsStore((s) =>
     s.workspaceId === workspaceId ? s.activeSessionId : null
   );
+  const activeSessionHasDraft = useSessionsStore((s) => {
+    if (s.workspaceId !== workspaceId || !s.activeSessionId) return false;
+    const id = s.activeSessionId;
+    return (
+      (s.drafts[id]?.trim().length ?? 0) > 0 ||
+      (s.draftImages[id]?.length ?? 0) > 0 ||
+      (s.draftFiles[id]?.length ?? 0) > 0
+    );
+  });
+
+  // 切换工作区/会话，或左侧草稿被清空/发出时，重置已暂存报错签名，确保按钮退回初始态
+  const prevLogsContextRef = useRef({
+    workspaceId,
+    activeSessionId,
+    hasDraft: activeSessionHasDraft,
+  });
+  useEffect(() => {
+    const prev = prevLogsContextRef.current;
+    if (
+      prev.workspaceId !== workspaceId ||
+      prev.activeSessionId !== activeSessionId ||
+      (prev.hasDraft && !activeSessionHasDraft)
+    ) {
+      setStagedLogsSignature(null);
+    }
+    prevLogsContextRef.current = {
+      workspaceId,
+      activeSessionId,
+      hasDraft: activeSessionHasDraft,
+    };
+  }, [workspaceId, activeSessionId, activeSessionHasDraft]);
 
   const errorCount = state.logs.filter((item) => item.level === 'error').length;
   const totalLogCount = state.logs.length + (state.loadError ? 1 : 0);
@@ -368,7 +403,17 @@ export function BrowserPane({
     }
   };
 
-  const handleSendCaptureToChat = ({
+  const formatImageRejection = (rejection: ImageRejection) =>
+    rejection === 'count'
+      ? t('chat.imagesTooMany', { max: MAX_CHAT_IMAGES })
+      : rejection === 'size'
+        ? t('chat.imageTooLarge', {
+            single: MAX_CHAT_IMAGE_BYTES / MiB,
+            total: MAX_CHAT_IMAGES_TOTAL_BYTES / MiB,
+          })
+        : t('chat.imageUnreadable');
+
+  const handleStageCaptureToChat = ({
     image,
     markdown,
   }: {
@@ -383,16 +428,7 @@ export function BrowserPane({
     if (image) {
       const rejection = sessStore.attachImages(activeSessionId, [image]);
       if (rejection) {
-        const message =
-          rejection === 'count'
-            ? t('chat.imagesTooMany', { max: MAX_CHAT_IMAGES })
-            : rejection === 'size'
-              ? t('chat.imageTooLarge', {
-                  single: MAX_CHAT_IMAGE_BYTES / MiB,
-                  total: MAX_CHAT_IMAGES_TOTAL_BYTES / MiB,
-                })
-              : t('chat.imageUnreadable');
-        setFeedback({ kind: 'error', text: message });
+        setFeedback({ kind: 'error', text: formatImageRejection(rejection) });
         return false;
       }
     }
@@ -400,36 +436,99 @@ export function BrowserPane({
       const current = sessStore.drafts[activeSessionId] ?? '';
       sessStore.setDraft(activeSessionId, appendTextToDraft(current, markdown));
     }
-    setCaptureSession(null);
-    onFocusChat();
-    requestAnimationFrame(() => runAction('focus-composer'));
+    // 分屏模式下同步展示左侧对话框草稿；标签页模式保留当前浏览器页面，方便直接点「直接发送」
+    if (layoutMode === 'split') {
+      onFocusChat();
+    }
     setFeedback({ kind: 'info', text: t('browser.capture.sentToChat') });
     return true;
   };
 
-  const handleSendLogsToChat = () => {
+  const handleDirectSendChat = (): boolean => {
+    const sessStore = useSessionsStore.getState();
+    if (!activeSessionId || sessStore.activeSessionId !== activeSessionId) {
+      setFeedback({ kind: 'error', text: t('browser.noActiveSession') });
+      return false;
+    }
+    const draftText = sessStore.drafts[activeSessionId] ?? '';
+    const hasDraft =
+      draftText.trim().length > 0 ||
+      (sessStore.draftImages[activeSessionId]?.length ?? 0) > 0 ||
+      (sessStore.draftFiles[activeSessionId]?.length ?? 0) > 0;
+    if (!hasDraft) {
+      return false;
+    }
+    void sessStore.send(draftText);
+    setCaptureSession(null);
+    setLogsOpen(false);
+    setStagedLogsSignature(null);
+    onFocusChat();
+    setFeedback({ kind: 'info', text: t('browser.capture.sentDirectly') });
+    return true;
+  };
+
+  const currentLogsBlock = formatBrowserLogsForChat(
+    state.url,
+    state.logs,
+    t('browser.consoleBlockHeader'),
+    state.loadError
+  );
+  const logsReadyToDirectSend =
+    Boolean(currentLogsBlock) && stagedLogsSignature === currentLogsBlock && activeSessionHasDraft;
+
+  const handleLogsChatAction = () => {
+    if (logsReadyToDirectSend) {
+      handleDirectSendChat();
+      return;
+    }
     if (!activeSessionId) {
       setFeedback({ kind: 'error', text: t('browser.noActiveSession') });
       return;
     }
-    const block = formatBrowserLogsForChat(
-      state.url,
-      state.logs,
-      t('browser.consoleBlockHeader'),
-      state.loadError
-    );
-    if (!block) {
+    if (!currentLogsBlock) {
       setFeedback({ kind: 'info', text: t('browser.noLogs') });
       return;
     }
     const sessStore = useSessionsStore.getState();
     const current = sessStore.drafts[activeSessionId] ?? '';
-    sessStore.setDraft(activeSessionId, appendTextToDraft(current, block));
-    setLogsOpen(false);
-    onFocusChat();
-    requestAnimationFrame(() => runAction('focus-composer'));
+    sessStore.setDraft(activeSessionId, appendTextToDraft(current, currentLogsBlock));
+    setStagedLogsSignature(currentLogsBlock);
+    if (layoutMode === 'split') {
+      onFocusChat();
+    }
     setFeedback({ kind: 'info', text: t('browser.logsSent') });
   };
+
+  // 响应全局截图抓取快捷键：标签页模式下切到浏览器再打开，已激活时在开启与关闭间切换
+  const triggerCaptureFromShortcut = () => {
+    if (!state.open || !state.url) return;
+    if (!active) {
+      onRevealBrowser?.();
+      if (!activeCaptureSession) {
+        void handleOpenCaptureOverlay();
+      }
+      return;
+    }
+    void handleOpenCaptureOverlay();
+  };
+
+  useActionHandler('browser-capture', triggerCaptureFromShortcut, state.open && Boolean(state.url));
+
+  const shortcutTriggerRef = useRef(triggerCaptureFromShortcut);
+  useLayoutEffect(() => {
+    shortcutTriggerRef.current = triggerCaptureFromShortcut;
+  });
+
+  // 订阅内置浏览器 WebContentsView 内透传回来的截图快捷键事件
+  useEffect(() => {
+    const api = window.fynvra?.browser;
+    if (!api?.onCaptureShortcut) return;
+    return api.onCaptureShortcut((payload) => {
+      if (payload.workspaceId === workspaceId) {
+        shortcutTriggerRef.current();
+      }
+    });
+  }, [workspaceId]);
 
   const bannerError = navError || state.loadError;
 
@@ -532,24 +631,42 @@ export function BrowserPane({
               <Camera className="size-3.5" />
             )}
           </TooltipTrigger>
-          <TooltipContent side="top">{t('browser.capture.enter')}</TooltipContent>
+          <TooltipContent side="top">
+            {t('browser.capture.enter')}
+            <ShortcutHint action="browser-capture" />
+          </TooltipContent>
         </Tooltip>
 
         <Tooltip>
           <TooltipTrigger
             render={
               <Button
-                size="icon-xs"
-                variant="ghost"
+                size={logsReadyToDirectSend ? 'sm' : 'icon-xs'}
+                variant={logsReadyToDirectSend ? 'default' : 'ghost'}
                 disabled={totalLogCount === 0}
-                aria-label={t('browser.sendLogsToChat')}
+                aria-label={t(
+                  logsReadyToDirectSend ? 'browser.directSend' : 'browser.sendLogsToChat'
+                )}
+                className={cn(
+                  logsReadyToDirectSend &&
+                    'h-7 gap-1 bg-emerald-600 px-2 text-white text-xs hover:bg-emerald-500'
+                )}
               />
             }
-            onClick={handleSendLogsToChat}
+            onClick={handleLogsChatAction}
           >
-            <Bug className="size-3.5" />
+            {logsReadyToDirectSend ? (
+              <>
+                <Send className="size-3" />
+                {t('browser.directSend')}
+              </>
+            ) : (
+              <Bug className="size-3.5" />
+            )}
           </TooltipTrigger>
-          <TooltipContent side="top">{t('browser.sendLogsToChat')}</TooltipContent>
+          <TooltipContent side="top">
+            {t(logsReadyToDirectSend ? 'browser.directSend' : 'browser.sendLogsToChat')}
+          </TooltipContent>
         </Tooltip>
 
         <Popover open={logsOpen} onOpenChange={setLogsOpen}>
@@ -594,13 +711,25 @@ export function BrowserPane({
               <div className="ml-auto flex items-center gap-1">
                 <Button
                   size="sm"
-                  variant="secondary"
-                  className="h-6 px-2 text-xs"
+                  variant={logsReadyToDirectSend ? 'default' : 'secondary'}
+                  className={cn(
+                    'h-6 min-w-[5.75rem] justify-center gap-1 px-2 text-xs',
+                    logsReadyToDirectSend && 'bg-emerald-600 text-white hover:bg-emerald-500'
+                  )}
                   disabled={totalLogCount === 0}
-                  onClick={handleSendLogsToChat}
+                  onClick={handleLogsChatAction}
                 >
-                  <Bug className="size-3" />
-                  {t('browser.sendLogsToChat')}
+                  {logsReadyToDirectSend ? (
+                    <>
+                      <Send className="size-3" />
+                      {t('browser.directSend')}
+                    </>
+                  ) : (
+                    <>
+                      <Bug className="size-3" />
+                      {t('browser.sendLogsToChat')}
+                    </>
+                  )}
                 </Button>
                 <Button
                   size="icon-xs"
@@ -771,8 +900,10 @@ export function BrowserPane({
         {activeCaptureSession && (
           <BrowserCaptureOverlay
             session={activeCaptureSession}
+            hasComposerDraft={activeSessionHasDraft}
             onCancel={() => setCaptureSession(null)}
-            onSendToChat={handleSendCaptureToChat}
+            onStageToChat={handleStageCaptureToChat}
+            onDirectSendChat={handleDirectSendChat}
             onFeedback={setFeedback}
           />
         )}
