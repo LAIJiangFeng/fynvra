@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  defaultIsExecutableFile,
   extractPiGoogleAuthUrl,
   isNodeModulesPathSegment,
   piUltraAuthLoginArgs,
@@ -40,6 +41,34 @@ describe('Pi CLI 定位与环境变量隔离', () => {
     expect(
       resolvePiBinary(custom, { PATH: dir }, 'win32', dir, (p) => p === custom || p === pathBin)
     ).toEqual({ path: custom, source: 'custom' });
+  });
+
+  it('Linux/macOS 下无 +x 执行权限位的 .mjs/.cjs/.js 脚本仍可通过 defaultIsExecutableFile 与 resolvePiBinary 校验', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-launch-js-perm-'));
+    tempDirs.push(dir);
+
+    const mjsPath = join(dir, 'fake-pi-cli.mjs');
+    writeFileSync(mjsPath, 'console.log("1.9.0");\n', 'utf8');
+    // 显式设为 0o644，模拟 Linux CI 或包管理器解压后不带 +x 位的脚本文件
+    chmodSync(mjsPath, 0o644);
+
+    expect(defaultIsExecutableFile(mjsPath, 'linux')).toBe(true);
+    expect(resolvePiBinary(mjsPath, {}, 'linux')).toEqual({
+      path: mjsPath,
+      source: 'custom',
+    });
+
+    const cjsPath = join(dir, 'fake-pi-cli.cjs');
+    const jsPath = join(dir, 'fake-pi-cli.js');
+    writeFileSync(cjsPath, 'console.log("1.9.0");\n', 'utf8');
+    writeFileSync(jsPath, 'console.log("1.9.0");\n', 'utf8');
+    chmodSync(cjsPath, 0o644);
+    chmodSync(jsPath, 0o644);
+
+    expect(defaultIsExecutableFile(cjsPath, 'linux')).toBe(true);
+    expect(defaultIsExecutableFile(jsPath, 'darwin')).toBe(true);
+    expect(defaultIsExecutableFile(join(dir, 'missing.mjs'), 'linux')).toBe(false);
+    expect(defaultIsExecutableFile(dir, 'linux')).toBe(false);
   });
 
   it('扫描 PATH 时跳过 node_modules 目录段，只接受全局安装位置', () => {

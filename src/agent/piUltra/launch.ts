@@ -24,7 +24,7 @@ export interface PiCliLaunchSpec {
   needsElectronRunAsNode: boolean;
 }
 
-/** 判断路径是否为存在的常规可执行文件 */
+/** 判断路径是否为存在的常规可执行文件（经 Node 启动的 JS 脚本跨平台仅要求可读权限） */
 export function defaultIsExecutableFile(
   filePath: string,
   platform: NodeJS.Platform = process.platform
@@ -32,6 +32,11 @@ export function defaultIsExecutableFile(
   try {
     const stat = statSync(filePath);
     if (!stat.isFile()) return false;
+    // `.js` / `.mjs` / `.cjs` 由 resolvePiCliLaunch 固定经 process.execPath 直接加载，无需 POSIX `+x` 执行权限位
+    if (/\.(mjs|cjs|js)$/i.test(filePath)) {
+      accessSync(filePath, constants.R_OK);
+      return true;
+    }
     if (platform === 'win32') {
       accessSync(filePath, constants.F_OK);
       return true;
