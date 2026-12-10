@@ -590,6 +590,7 @@ export const en: MessagesShape<typeof zhCN> = {
       git: 'Git',
       git_readonly: 'Git',
       browser_inspect: 'Inspect browser',
+      ask_question: 'Ask question',
       dispatch_task: 'Dispatch task',
       write_plan: 'Write plan',
       write_doc: 'Write document',

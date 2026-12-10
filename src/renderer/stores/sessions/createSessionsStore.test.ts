@@ -1987,6 +1987,95 @@ describe('createSessionsStore · queue while running', () => {
     ]);
   });
 
+  it('运行中连续排队多条带图消息：经 steer 交出后，message_end 确认上屏准确保留各自图片并去掉提示行', async () => {
+    const photo: ChatImage = { data: '/9j/4AAQ', mimeType: 'image/jpeg' };
+    const { store, api, emitEvent } = await running();
+
+    // 连续排队两条正文相同但配图不同的消息，以及第三条带多张图的消息
+    store.getState().attachImages('s1', [SHOT]);
+    await store.getState().send('如图');
+    store.getState().attachImages('s1', [photo]);
+    await store.getState().send('如图');
+    store.getState().attachImages('s1', [SHOT, photo]);
+    await store.getState().send('再看这两张');
+
+    expect(api.steer.mock.calls).toEqual([
+      [{ sessionId: 's1', text: '如图', images: [SHOT] }],
+      [{ sessionId: 's1', text: '如图', images: [photo] }],
+      [{ sessionId: 's1', text: '再看这两张', images: [SHOT, photo] }],
+    ]);
+    expect(isHanded(store)).toEqual([true, true, true]);
+
+    // 分别覆盖带 pi 图片提示行与原样文本的 message_end 确认
+    emitEvent(2, {
+      type: 'message_end',
+      role: 'user',
+      text: '如图\n\n[Image: original 2000x1000, displayed at 1000x500.]',
+    });
+    emitEvent(3, { type: 'message_end', role: 'user', text: '如图' });
+    emitEvent(4, {
+      type: 'message_end',
+      role: 'user',
+      text: '再看这两张\n\n[Image converted from image/webp to image/png.]',
+    });
+
+    expect(selectQueueOf('s1')(store.getState())).toEqual([]);
+    const users = selectMessagesOf('s1')(store.getState()).filter(
+      (message) => message.role === 'user'
+    );
+    expect(users).toHaveLength(4);
+    expect(users[0]).toMatchObject({ text: 'first' });
+    expect(users[0]?.images).toBeUndefined();
+    expect(users[1]).toMatchObject({ text: '如图', images: [SHOT] });
+    expect(users[2]).toMatchObject({ text: '如图', images: [photo] });
+    expect(users[3]).toMatchObject({ text: '再看这两张', images: [SHOT, photo] });
+  });
+
+  it('同批攒批到达的多条 message_end（含纯图片消息）也能按序逐条保留各自图片', async () => {
+    const photo: ChatImage = { data: '/9j/4AAQ', mimeType: 'image/jpeg' };
+    const fake = fakeApi();
+    const flushes: Array<() => void> = [];
+    const store = createSessionsStore(fake.api, {
+      schedule: (flush) => flushes.push(flush),
+      now: () => 100,
+    });
+    connectSessionsStore(store, fake.api);
+    store.getState().setWorkspace(WS);
+    await settle();
+    await store.getState().selectSession('s1');
+    await store.getState().send('first');
+    fake.emitEvent(1, { type: 'message_end', role: 'user', text: 'first' });
+    for (const flush of flushes.splice(0)) flush();
+
+    // 连续排队：第一条纯图片，第二条带图带字
+    store.getState().attachImages('s1', [SHOT]);
+    await store.getState().send('');
+    store.getState().attachImages('s1', [photo]);
+    await store.getState().send('补充说明');
+    expect(isHanded(store)).toEqual([true, true]);
+
+    // 两条 message_end 在同一批事件里一起冲刷
+    fake.emitEvent(2, {
+      type: 'message_end',
+      role: 'user',
+      text: '[Image: original 2000x1000, displayed at 1000x500.]',
+    });
+    fake.emitEvent(3, {
+      type: 'message_end',
+      role: 'user',
+      text: '补充说明\n\n[Image: original 1200x800, displayed at 1000x667.]',
+    });
+    for (const flush of flushes.splice(0)) flush();
+
+    expect(selectQueueOf('s1')(store.getState())).toEqual([]);
+    const users = selectMessagesOf('s1')(store.getState()).filter(
+      (message) => message.role === 'user'
+    );
+    expect(users).toHaveLength(3);
+    expect(users[1]).toMatchObject({ text: '', images: [SHOT] });
+    expect(users[2]).toMatchObject({ text: '补充说明', images: [photo] });
+  });
+
   it('`/` 开头的命令运行中不交出，本轮结束后作为 prompt 发出', async () => {
     const { store, api, emitEvent } = await running();
     await store.getState().send('/compact');

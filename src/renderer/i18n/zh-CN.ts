@@ -561,6 +561,7 @@ export const zhCN = {
       git: 'Git',
       git_readonly: 'Git',
       browser_inspect: '浏览预览',
+      ask_question: '提问',
       dispatch_task: '派发任务',
       write_plan: '写计划',
       write_doc: '写文档',

@@ -19,3 +19,57 @@ describe('toolDisplay git 工具卡片', () => {
     });
   });
 });
+
+describe('toolDisplay ask_question 工具卡片', () => {
+  it('返回中英文提问标签，并从 questions 数组中提取问题文本作为单行摘要', () => {
+    expect(
+      describeTool(
+        'ask_question',
+        {
+          questions: [
+            { question: '第一题\n怎么选？', header: '方案' },
+            { question: '需要保留兼容吗？' },
+          ],
+        },
+        zh
+      )
+    ).toEqual({
+      label: '提问',
+      family: 'builtin',
+      summary: '第一题 怎么选？ 需要保留兼容吗？',
+    });
+
+    expect(
+      describeTool(
+        'ask_question',
+        {
+          questions: [{ question: 'Which option?' }, { question: 'Keep compatibility?' }],
+        },
+        en
+      )
+    ).toEqual({
+      label: 'Ask question',
+      family: 'builtin',
+      summary: 'Which option? Keep compatibility?',
+    });
+  });
+
+  it('兼容单个 question 字符串参数，并忽略不含 question 字符串字段的数组元素', () => {
+    expect(describeTool('ask_question', { question: '确认执行吗？' }, zh)).toEqual({
+      label: '提问',
+      family: 'builtin',
+      summary: '确认执行吗？',
+    });
+    expect(
+      describeTool(
+        'ask_question',
+        { questions: [{ header: '无问题字段' }, { question: '实际问题' }] },
+        en
+      )
+    ).toEqual({
+      label: 'Ask question',
+      family: 'builtin',
+      summary: '实际问题',
+    });
+  });
+});
