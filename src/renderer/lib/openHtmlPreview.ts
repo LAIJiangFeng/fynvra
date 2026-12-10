@@ -1,10 +1,20 @@
 import type { FileError, WorkspaceFileEntry } from '@shared/types/files';
 import { browserLayoutModeOf } from '@shared/types/settings';
-import { isWorkspacePreviewUrl } from '@/components/browser/browserHelpers';
-import { useBrowserStore } from '@/stores/browser';
-import type { FilesStore } from '@/stores/files';
-import { useSettingsStore } from '@/stores/settings';
-import { markWorkspaceInteraction, selectWorkspaceTab } from '@/stores/workspaceTabs';
+import { isWorkspacePreviewUrl } from '../components/browser/browserHelpers';
+import { useBrowserStore } from '../stores/browser';
+import type { FilesStore } from '../stores/files';
+
+/**
+ * 延迟加载 settings 与 workspaceTabs，避免模块求值期访问全局 window 并断开 terminals <-> workspaceTabs 循环依赖。
+ */
+async function focusBrowserTabIfTabMode(workspaceId: string): Promise<void> {
+  const [{ useSettingsStore }, { markWorkspaceInteraction, selectWorkspaceTab }] =
+    await Promise.all([import('../stores/settings'), import('../stores/workspaceTabs')]);
+  if (browserLayoutModeOf(useSettingsStore.getState()) === 'tab') {
+    markWorkspaceInteraction(workspaceId);
+    selectWorkspaceTab(workspaceId, 'browser');
+  }
+}
 
 export async function activateWorkspaceBrowserForHtml(workspaceId: string): Promise<void> {
   await useBrowserStore.getState().ensureLoaded(workspaceId);
@@ -16,10 +26,22 @@ export async function activateWorkspaceBrowserForHtml(workspaceId: string): Prom
       }));
     }
   }
-  if (browserLayoutModeOf(useSettingsStore.getState()) === 'tab') {
-    markWorkspaceInteraction(workspaceId);
-    selectWorkspaceTab(workspaceId, 'browser');
+  await focusBrowserTabIfTabMode(workspaceId);
+}
+
+/**
+ * 在当前工作区的内置预览浏览器中打开指定 URL（分屏模式保持当前标签并展开右侧预览，标签页模式自动切至浏览器标签）。
+ */
+export async function openUrlInWorkspaceBrowser(
+  workspaceId: string,
+  rawUrl: string
+): Promise<boolean> {
+  await useBrowserStore.getState().ensureLoaded(workspaceId);
+  if (useBrowserStore.getState().byWorkspace[workspaceId]?.open !== true) {
+    await useBrowserStore.getState().setOpen(workspaceId, true);
   }
+  await focusBrowserTabIfTabMode(workspaceId);
+  return useBrowserStore.getState().navigate(workspaceId, rawUrl);
 }
 
 export async function openEntryInWorkspaceBrowser(

@@ -15,7 +15,12 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { create } from 'zustand';
 import { attachTerminalClipboard } from '../components/terminal/terminalClipboard';
+import {
+  attachTerminalLinks,
+  createTerminalLinkHandler,
+} from '../components/terminal/terminalLinks';
 import { translate } from '../i18n';
+import { openUrlInWorkspaceBrowser } from '../lib/openHtmlPreview';
 import { canOpenWorkspaceTab } from './workspaceTabPolicy';
 
 interface TerminalTab {
@@ -34,6 +39,7 @@ interface TerminalResource {
   drains: Set<() => void>;
   copySelection(): Promise<void>;
   pasteClipboard(): Promise<void>;
+  disposeLinks?(): void;
 }
 export const terminalResources = new Map<string, TerminalResource>();
 let listening = false;
@@ -66,6 +72,7 @@ function writeScreen(resource: TerminalResource, text: string): Promise<void> {
 function disposeResource(resource: TerminalResource) {
   resource.closing = true;
   for (const done of resource.drains) done();
+  resource.disposeLinks?.();
   resource.terminal.dispose();
 }
 export function clearTerminalScreen(id: string) {
@@ -155,12 +162,18 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     const api = window.fynvra.terminals;
     const id = restored?.id ?? crypto.randomUUID();
     if (terminalResources.has(id)) return;
+    const isMac = window.fynvra.window.platform === 'darwin';
+    const onOpenUrl = (url: string) => {
+      void openUrlInWorkspaceBrowser(workspaceId, url);
+    };
+    const isAlive = () => terminalResources.get(id)?.terminal === terminal;
     const terminal = new Terminal({
       cols: restored?.cols ?? 80,
       rows: restored?.rows ?? 24,
       cursorBlink: true,
       disableStdin: true,
       scrollback: 5000,
+      linkHandler: createTerminalLinkHandler({ isMac, isAlive, onOpenUrl }),
       ...appearanceOptions(),
     });
     const fit = new FitAddon();
@@ -174,9 +187,14 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
       }
     };
     const clipboard = attachTerminalClipboard(terminal, {
-      isMac: window.fynvra.window.platform === 'darwin',
-      isAlive: () => terminalResources.get(id)?.terminal === terminal,
+      isMac,
+      isAlive,
       onError: report,
+    });
+    const links = attachTerminalLinks(terminal, {
+      isMac,
+      isAlive,
+      onOpenUrl,
     });
     const resource: TerminalResource = {
       terminal,
@@ -186,6 +204,7 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
       ready: false,
       closing: false,
       drains: new Set(),
+      disposeLinks: () => links.dispose(),
       ...clipboard,
     };
     terminalResources.set(id, resource);
