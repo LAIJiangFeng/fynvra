@@ -1,5 +1,5 @@
-import { type Static, StringEnum, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import type {
   HostResult,
   MemoryCategory,
@@ -8,7 +8,16 @@ import type {
   MemorySearchInput,
   MemoryWriteInput,
 } from '../host';
-import { asRecord, compact, integerish, type Parsed, pick, stringList, trimmed } from './args';
+import {
+  asRecord,
+  compact,
+  integerish,
+  type Parsed,
+  pick,
+  stringEnum,
+  stringList,
+  trimmed,
+} from './args';
 import { errorResult, fence, safely, type ToolResult, textResult } from './result';
 
 export const MEMORY_SEARCH_TOOL_NAME = 'project_memory_search';
@@ -38,7 +47,7 @@ const VERDICTS = ['useful', 'outdated'] as const;
 
 const idParam = (description: string) => Type.Optional(Type.Integer({ minimum: 1, description }));
 const categoryParam = (description: string) =>
-  Type.Optional(StringEnum(MEMORY_CATEGORIES, { description }));
+  Type.Optional(stringEnum(MEMORY_CATEGORIES, { description }));
 
 const searchSchema = Type.Object(
   {
@@ -71,7 +80,7 @@ const searchSchema = Type.Object(
 const feedbackSchema = Type.Object(
   {
     id: Type.Integer({ minimum: 1, description: 'The memory id.' }),
-    verdict: StringEnum(VERDICTS, {
+    verdict: stringEnum(VERDICTS, {
       description:
         'useful: it held up when checked against the code; outdated: it no longer holds.',
     }),
@@ -86,7 +95,7 @@ const feedbackSchema = Type.Object(
 
 const writeSchema = Type.Object(
   {
-    action: StringEnum(WRITE_ACTIONS, {
+    action: stringEnum(WRITE_ACTIONS, {
       description:
         'add: needs category and content. update: needs id and at least one of content, category, files. delete: needs id.',
     }),

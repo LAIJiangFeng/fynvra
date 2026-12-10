@@ -185,7 +185,7 @@ async function open(
       },
       ...(extension ? [{ name: 'test-commands', hidden: true, factory: extension }] : []),
     ],
-    settingsManager: SettingsManager.inMemory({ enableInstallTelemetry: false }),
+    settingsManager: SettingsManager.inMemory(),
   });
   const { session } = created;
   const events: FynvraSessionEvent[] = [];

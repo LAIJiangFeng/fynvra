@@ -50,6 +50,7 @@ describe('parseProviderUpsert', () => {
     ['未知字段', { ...valid, apiKeyPlain: 'x' }],
     ['非法 id', { ...valid, id: '../etc' }],
     ['保留 id agy-cli', { ...valid, id: 'agy-cli' }],
+    ['保留 id pi-google-ai-ultra', { ...valid, id: 'pi-google-ai-ultra' }],
     ['空名称', { ...valid, name: '   ' }],
     ['未知协议', { ...valid, api: 'ollama' }],
     ['非 http 地址', { ...valid, baseUrl: 'file:///etc/passwd' }],

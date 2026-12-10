@@ -5,6 +5,9 @@ import { closeAllAgySessions } from './agy/registry';
 import { setAgyWorkerConfig } from './agy/workerConfig';
 import { createModelRegistry, createWorkerModelRuntime, type ModelRegistry } from './models';
 import { completeText, createPiSessionFactory } from './piSession';
+import { closePiUltraBridgeServer } from './piUltra/bridgeServer';
+import { closeAllPiUltraSessions } from './piUltra/registry';
+import { setPiUltraWorkerConfig } from './piUltra/workerConfig';
 import { createPluginLookupTracker } from './pluginLookups';
 import { SessionSupervisor } from './supervisor';
 
@@ -85,9 +88,12 @@ const supervisor = new SessionSupervisor({
   completeText: async ({ model, ...input }, signal) =>
     completeText(await (await modelRegistry()).resolve(model), input, signal),
   onAgyConfig: (config) => setAgyWorkerConfig(config),
+  onPiUltraConfig: (config) => setPiUltraWorkerConfig(config),
   onShutdown: async () => {
     await closeAllAgySessions();
     await closeHostMcp();
+    await closeAllPiUltraSessions();
+    await closePiUltraBridgeServer();
   },
 });
 

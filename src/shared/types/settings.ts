@@ -196,6 +196,13 @@ export interface Preferences {
    * `settings:update` 不接受这个字段（Renderer 不传路径）。
    */
   agyBinaryPath?: string;
+  /** 是否启用内置 Google AI Ultra (Pi CLI) 服务；缺省启用 */
+  piUltraEnabled?: boolean;
+  /**
+   * 自定义 `pi` 可执行文件路径（绝对路径）。只能由 Main 文件框经 `pi-ultra:pick-binary` 写入，
+   * `settings:update` 不接受这个字段（Renderer 不传路径）。
+   */
+  piBinaryPath?: string;
   /**
    * worktree 根目录（绝对路径）：新建的 worktree 放在 `<worktreesRoot>/<仓库目录名>/<workspaceId>/<slug>`。
    * 未设置时放在仓库同级的 `<仓库目录名>-worktrees` 下。只经 `settings:pick-worktrees-root` 修改
@@ -381,6 +388,11 @@ export function sidebarOpenOf(preferences: Pick<Preferences, 'sidebarOpen'>): bo
 /** 生效的 agy CLI 启用状态：未配置时默认启用 */
 export function agyEnabledOf(preferences: Pick<Preferences, 'agyEnabled'>): boolean {
   return preferences.agyEnabled ?? true;
+}
+
+/** 生效的 Google AI Ultra (Pi CLI) 启用状态：未配置时默认启用 */
+export function piUltraEnabledOf(preferences: Pick<Preferences, 'piUltraEnabled'>): boolean {
+  return preferences.piUltraEnabled !== false;
 }
 
 // --- sessions ---
@@ -622,6 +634,7 @@ export function parsePreferences(raw: unknown): Preferences {
     typeof record?.worktreesRoot === 'string' ? record.worktreesRoot.trim() : '';
   const agyBinaryPath =
     typeof record?.agyBinaryPath === 'string' ? record.agyBinaryPath.trim() : '';
+  const piBinaryPath = typeof record?.piBinaryPath === 'string' ? record.piBinaryPath.trim() : '';
   const lastModelByWorkspace = parseLastModels(record?.lastModelByWorkspace);
   const notifications = parseNotificationPreferences(record?.notifications);
   const watchdog = parseWatchdogPreferences(record?.watchdog);
@@ -657,6 +670,10 @@ export function parsePreferences(raw: unknown): Preferences {
     ...(terminalShell ? { terminalShell } : {}),
     ...(typeof record?.agyEnabled === 'boolean' ? { agyEnabled: record.agyEnabled } : {}),
     ...(looksAbsolute(agyBinaryPath) ? { agyBinaryPath } : {}),
+    ...(typeof record?.piUltraEnabled === 'boolean'
+      ? { piUltraEnabled: record.piUltraEnabled }
+      : {}),
+    ...(looksAbsolute(piBinaryPath) ? { piBinaryPath } : {}),
     ...(looksAbsolute(worktreesRoot) ? { worktreesRoot } : {}),
     ...(lastModelByWorkspace ? { lastModelByWorkspace } : {}),
     ...(notifications ? { notifications } : {}),
@@ -766,6 +783,7 @@ export function parsePreferencesPatch(raw: unknown): Partial<Preferences> | null
       case 'webFetchAllowLoopback':
       case 'confirmDangerousActions':
       case 'agyEnabled':
+      case 'piUltraEnabled':
         if (typeof value !== 'boolean') return null;
         patch[key] = value;
         break;

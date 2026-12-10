@@ -12,6 +12,15 @@ import type { AgyModelEntry } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import { resolveBaseUrl } from '@shared/modelCatalog';
 import { supportsFastMode } from '@shared/modelFast';
+import {
+  PI_ULTRA_API_ID,
+  PI_ULTRA_CONTEXT_WINDOW,
+  PI_ULTRA_MAX_OUTPUT,
+  PI_ULTRA_PROVIDER_ID,
+  PI_ULTRA_PROVIDER_NAME,
+  PI_ULTRA_RUNTIME_PROVIDER_ID,
+} from '@shared/piUltra/constants';
+import type { PiUltraModelEntry } from '@shared/piUltra/types';
 import { translate } from '../../i18n';
 import { getProviderStore } from '../../ipc/providers';
 import type { ModelRef, ModelResolver } from '../agentHost/types';
@@ -27,9 +36,15 @@ export interface AgyModelSource {
   offeredModels(): readonly AgyModelEntry[];
 }
 
+export interface PiUltraModelSource {
+  enabled(): boolean;
+  offeredModels(): readonly PiUltraModelEntry[];
+}
+
 export interface ModelResolverOptions {
   providers?: Pick<ProviderStore, 'list'>;
   agy?: AgyModelSource;
+  piUltra?: PiUltraModelSource;
 }
 
 /**
@@ -59,11 +74,15 @@ export function createModelResolver(
   const isStore = isProviderSource(sourceOrOptions);
   const source = isStore ? sourceOrOptions : sourceOrOptions?.providers;
   const agy = isStore ? undefined : sourceOrOptions?.agy;
+  const piUltra = isStore ? undefined : sourceOrOptions?.piUltra;
 
   return {
     async resolve(ref: RoleModelRef | undefined) {
       if (ref?.providerId === AGY_PROVIDER_ID) {
         return resolveAgyRef(agy, ref);
+      }
+      if (ref?.providerId === PI_ULTRA_PROVIDER_ID) {
+        return resolvePiUltraRef(piUltra, ref);
       }
       let providers: StoredProvider[];
       try {
@@ -74,7 +93,7 @@ export function createModelResolver(
           error: translate('providers.readFailed', { error: errorMessage(error) }),
         };
       }
-      return ref ? resolveRef(providers, ref) : resolveDefault(providers, agy);
+      return ref ? resolveRef(providers, ref) : resolveDefault(providers, agy, piUltra);
     },
   };
 }
@@ -115,6 +134,48 @@ function toAgySpec(modelId: string, thinking?: unknown): ResolveResult {
   };
 }
 
+function resolvePiUltraRef(
+  piUltra: PiUltraModelSource | undefined,
+  ref: RoleModelRef
+): ResolveResult {
+  if (!piUltra?.enabled()) {
+    return {
+      ok: false,
+      error: translate('providers.providerDisabled', { name: PI_ULTRA_PROVIDER_NAME }),
+    };
+  }
+  const offered = piUltra.offeredModels();
+  if (offered.length === 0) {
+    return { ok: false, error: translate('piUltra.modelsEmpty') };
+  }
+  const entry = offered.find((item) => item.id === ref.modelId);
+  if (!entry) {
+    return {
+      ok: false,
+      error: translate('providers.modelMissing', {
+        name: PI_ULTRA_PROVIDER_NAME,
+        model: ref.modelId,
+      }),
+    };
+  }
+  return toPiUltraSpec(entry.id, ref.thinking);
+}
+
+function toPiUltraSpec(modelId: string, thinking?: unknown): ResolveResult {
+  return {
+    ok: true,
+    model: {
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId,
+      contextWindow: PI_ULTRA_CONTEXT_WINDOW,
+      maxOutput: PI_ULTRA_MAX_OUTPUT,
+      ...(isThinkingLevel(thinking) ? { thinking } : {}),
+    },
+    ref: { providerId: PI_ULTRA_PROVIDER_ID, modelId },
+  };
+}
+
 function resolveRef(providers: StoredProvider[], ref: RoleModelRef): ResolveResult {
   const provider = providers.find((candidate) => candidate.id === ref.providerId);
   if (!provider) {
@@ -131,7 +192,11 @@ function resolveRef(providers: StoredProvider[], ref: RoleModelRef): ResolveResu
   return toSpec(provider, ref.modelId, ref.thinking, ref.fastMode);
 }
 
-function resolveDefault(providers: StoredProvider[], agy?: AgyModelSource): ResolveResult {
+function resolveDefault(
+  providers: StoredProvider[],
+  agy?: AgyModelSource,
+  piUltra?: PiUltraModelSource
+): ResolveResult {
   for (const provider of providers) {
     const [model] = provider.models;
     if (provider.enabled && provider.apiKey && model) return toSpec(provider, model.id);
@@ -139,6 +204,10 @@ function resolveDefault(providers: StoredProvider[], agy?: AgyModelSource): Reso
   if (agy?.enabled()) {
     const first = agy.offeredModels()[0];
     if (first) return toAgySpec(first.id);
+  }
+  if (piUltra?.enabled()) {
+    const first = piUltra.offeredModels()[0];
+    if (first) return toPiUltraSpec(first.id);
   }
   return {
     ok: false,

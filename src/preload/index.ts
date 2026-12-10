@@ -11,6 +11,7 @@ import { createMcpApi } from './domains/mcp';
 import { createMemoryApi } from './domains/memory';
 import { createNotificationsApi } from './domains/notifications';
 import { createOrchestrationApi } from './domains/orchestration';
+import { createPiUltraApi } from './domains/piUltra';
 import { createPluginsApi } from './domains/plugins';
 import { createProvidersApi } from './domains/providers';
 import { createRolesApi } from './domains/roles';
@@ -62,6 +63,7 @@ const api: FynvraApi = {
   }),
   providers: createProvidersApi(ipcRenderer, subscribe),
   agy: createAgyApi(ipcRenderer, subscribe),
+  piUltra: createPiUltraApi(ipcRenderer, subscribe),
   browser: createBrowserApi(ipcRenderer, subscribe),
   roles: createRolesApi(ipcRenderer, subscribe),
   workflows: createWorkflowsApi(ipcRenderer),

@@ -955,4 +955,18 @@ describe('项目记忆与 complete-text 协议', () => {
       expect(parseAgentWorkerEvent(invalid)).toBeNull();
     }
   });
+
+  it('parses set-pi-ultra-config commands and rejects non-string or empty binaryPath', () => {
+    expect(parseAgentCommand({ type: 'set-pi-ultra-config' })).toEqual({
+      type: 'set-pi-ultra-config',
+    });
+    expect(
+      parseAgentCommand({ type: 'set-pi-ultra-config', binaryPath: 'C:/bin/pi.cmd', extra: 1 })
+    ).toEqual({
+      type: 'set-pi-ultra-config',
+      binaryPath: 'C:/bin/pi.cmd',
+    });
+    expect(parseAgentCommand({ type: 'set-pi-ultra-config', binaryPath: '' })).toBeNull();
+    expect(parseAgentCommand({ type: 'set-pi-ultra-config', binaryPath: 123 })).toBeNull();
+  });
 });

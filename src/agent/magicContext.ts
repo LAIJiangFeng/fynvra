@@ -7,6 +7,7 @@ import type { ResolvedModel } from '@fynvra/agent-runtime';
 import type { MagicContextFallbackReason } from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
 import { errorMessage } from '@shared/guards';
+import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
 
 /**
  * Fynvra host for the vendored Magic Context extension (see
@@ -183,11 +184,14 @@ export function createMagicContextCompaction(
     name: 'fynvra-magic-context',
     hidden: true,
     factory: async (pi) => {
-      const isAgyModel = () => getModel().model?.api === AGY_API_ID;
-      // Magic 健康时由其持有上下文，停止后交由回退链压缩；agy-acp 始终取消原生压缩以防落入默认摘要。
-      const ownsCompaction = () => !isAgyModel() && runner?.suspended !== true;
+      const isExternalCliModel = () => {
+        const api = getModel().model?.api;
+        return api === AGY_API_ID || api === PI_ULTRA_API_ID;
+      };
+      // Magic 健康时由其持有上下文，停止后交由回退链压缩；agy-acp 与 pi-ultra-rpc 始终取消原生压缩以防落入默认摘要。
+      const ownsCompaction = () => !isExternalCliModel() && runner?.suspended !== true;
       pi.on('session_before_compact', async () =>
-        isAgyModel() || ownsCompaction() ? { cancel: true } : undefined
+        isExternalCliModel() || ownsCompaction() ? { cancel: true } : undefined
       );
       const host = prepareHost();
       if (!host.ok) {
@@ -225,12 +229,12 @@ export function createMagicContextCompaction(
               const wrapped =
                 event === 'session_before_compact'
                   ? (...args: unknown[]) => {
-                      if (isAgyModel()) return { cancel: true };
+                      if (isExternalCliModel()) return { cancel: true };
                       return ownsCompaction() ? handler(...args) : undefined;
                     }
                   : MAGIC_LIFECYCLE_EVENTS.has(event)
                     ? handler
-                    : (...args: unknown[]) => (isAgyModel() ? undefined : handler(...args));
+                    : (...args: unknown[]) => (isExternalCliModel() ? undefined : handler(...args));
               return (
                 pi.on as (event: string, handler: (...args: unknown[]) => unknown) => unknown
               )(event, wrapped);
@@ -615,8 +619,9 @@ async function runMagicSubagent(options: MagicSubagentOptions): Promise<MagicSub
       `Fynvra does not run Magic Context "${options.agent}" subagents out of process.`
     );
   }
-  if (runner.getModel().model.api === AGY_API_ID) {
-    return fail(startedAt, 'spawn_failed', 'Magic Context historian is disabled for agy-acp.');
+  const activeApi = runner.getModel().model.api;
+  if (activeApi === AGY_API_ID || activeApi === PI_ULTRA_API_ID) {
+    return fail(startedAt, 'spawn_failed', `Magic Context historian is disabled for ${activeApi}.`);
   }
   if (runner.suspended) {
     return fail(

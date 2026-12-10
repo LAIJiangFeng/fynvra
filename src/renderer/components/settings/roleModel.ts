@@ -2,6 +2,12 @@ import type { Role, ThinkingLevel } from '@fynvra/core';
 import { AGY_API_ID, AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
 import type { AgyModelEntry, AgyStatusView } from '@shared/agy/types';
 import {
+  PI_ULTRA_API_ID,
+  PI_ULTRA_PROVIDER_ID,
+  PI_ULTRA_PROVIDER_NAME,
+} from '@shared/piUltra/constants';
+import type { PiUltraModelEntry, PiUltraStatusView } from '@shared/piUltra/types';
+import {
   type ModelProviderOption,
   pickThinkingLevel,
   type ThinkingSource,
@@ -27,6 +33,13 @@ function agyModelsOf(agy: AgyStatusView | null | undefined): readonly AgyModelEn
   return agy.auth.status === 'signed-in' ? agy.auth.models : agy.cachedModels;
 }
 
+function appendBuiltInOption(
+  options: readonly ModelProviderOption[] | null,
+  option: ModelProviderOption
+): readonly ModelProviderOption[] {
+  return options ? [...options, option] : [option];
+}
+
 /**
  * 若本机 agy 已启用且有已检测/缓存的模型，而在 sessions:model-options 返回前或尚未包含 agy-cli 时，
  * 先用 agy 模型自带的 thinkingLevels 补齐选项，使切换角色模型时能立即落定思考档位。
@@ -39,7 +52,7 @@ export function withAgyModelOptions(
   if (!agy?.enabled) return options;
   const models = agyModelsOf(agy);
   if (models.length === 0) return options;
-  const agyOption: ModelProviderOption = {
+  return appendBuiltInOption(options, {
     providerId: AGY_PROVIDER_ID,
     name: AGY_PROVIDER_NAME,
     api: AGY_API_ID,
@@ -50,25 +63,58 @@ export function withAgyModelOptions(
       ...(entry.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
       source: 'catalog',
     })),
-  };
-  return options ? [...options, agyOption] : [agyOption];
+  });
+}
+
+function piUltraModelsOf(
+  piUltra: PiUltraStatusView | null | undefined
+): readonly PiUltraModelEntry[] {
+  if (piUltra?.status !== 'signed-in') return [];
+  return piUltra.models;
 }
 
 /**
- * 角色编辑器的模型下拉分组：将本机已检测/缓存模型的 Google Antigravity (agy) 置于顶部（停用时同样列出并标记已停用），
- * 随后列出 providers.json 中的自定义服务。
+ * 若本机 Google AI Ultra (Pi CLI) 已启用且处于登录态，而在 sessions:model-options 尚未包含它时，
+ * 立即补齐 4 款官方试点模型与各自思考档位。
+ */
+export function withPiUltraModelOptions(
+  options: readonly ModelProviderOption[] | null,
+  piUltra: PiUltraStatusView | null | undefined
+): readonly ModelProviderOption[] | null {
+  if (options?.some((provider) => provider.providerId === PI_ULTRA_PROVIDER_ID)) return options;
+  if (!piUltra?.enabled) return options;
+  const models = piUltraModelsOf(piUltra);
+  if (models.length === 0) return options;
+  return appendBuiltInOption(options, {
+    providerId: PI_ULTRA_PROVIDER_ID,
+    name: PI_ULTRA_PROVIDER_NAME,
+    api: PI_ULTRA_API_ID,
+    models: models.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      thinkingLevels: [...entry.thinkingLevels],
+      defaultThinking: entry.defaultThinking,
+      source: 'catalog',
+    })),
+  });
+}
+
+/**
+ * 角色编辑器的模型下拉分组：将本机已检测/缓存模型的内置 CLI 服务（Antigravity 与 Google AI Ultra (Pi CLI)）
+ * 置于顶部（停用时若已有可用模型也同样列出并标记已停用），随后列出 providers.json 中的自定义服务。
  */
 export function roleModelProviders(
   providers: readonly Pick<ModelProviderView, 'id' | 'name' | 'enabled' | 'models'>[],
   agy: AgyStatusView | null | undefined,
-  options: readonly ModelProviderOption[] | null
+  options: readonly ModelProviderOption[] | null,
+  piUltra?: PiUltraStatusView | null
 ): RoleModelProviderGroup[] {
+  const groups: RoleModelProviderGroup[] = [];
   const agyModels = agyModelsOf(agy);
   const fallbackAgyModels =
     agyModels.length > 0
       ? agyModels
       : (options?.find((provider) => provider.providerId === AGY_PROVIDER_ID)?.models ?? []);
-  const groups: RoleModelProviderGroup[] = [];
   if (fallbackAgyModels.length > 0) {
     groups.push({
       id: AGY_PROVIDER_ID,
@@ -77,8 +123,23 @@ export function roleModelProviders(
       models: fallbackAgyModels.map((model) => ({ id: model.id, name: model.name })),
     });
   }
+
+  const piUltraModels = piUltraModelsOf(piUltra);
+  const fallbackPiUltraModels =
+    piUltraModels.length > 0
+      ? piUltraModels
+      : (options?.find((provider) => provider.providerId === PI_ULTRA_PROVIDER_ID)?.models ?? []);
+  if (fallbackPiUltraModels.length > 0) {
+    groups.push({
+      id: PI_ULTRA_PROVIDER_ID,
+      name: PI_ULTRA_PROVIDER_NAME,
+      enabled: piUltra ? piUltra.enabled : true,
+      models: fallbackPiUltraModels.map((model) => ({ id: model.id, name: model.name })),
+    });
+  }
+
   for (const provider of providers) {
-    if (provider.id === AGY_PROVIDER_ID) continue;
+    if (provider.id === AGY_PROVIDER_ID || provider.id === PI_ULTRA_PROVIDER_ID) continue;
     groups.push({
       id: provider.id,
       name: provider.name,

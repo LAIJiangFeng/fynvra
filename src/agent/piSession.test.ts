@@ -11,6 +11,7 @@ import type {
   ResolvedModel,
 } from '@fynvra/agent-runtime';
 import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
+import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { completeText, createPiSessionFactory, toMcpServerConfig } from './piSession';
@@ -87,8 +88,8 @@ describe('createPiSessionFactory', () => {
     expect(mocks.createRoleSession).toHaveBeenCalledTimes(1);
     const { settingsManager, inPlace } = mocks.createRoleSession.mock.calls[0]?.[0] ?? {};
     expect(settingsManager?.getShellPath()).toBe('D:\\Software\\Git\\bin\\bash.exe');
-    // 仍是 agent-runtime 默认的隔离设置
-    expect(settingsManager?.getEnableInstallTelemetry()).toBe(false);
+    // 仍是 agent-runtime 默认的隔离设置（默认关闭遥测分析）
+    expect(settingsManager?.getEnableAnalytics()).toBe(false);
     expect(inPlace).toBeUndefined();
 
     // 工作区没有 git：inPlace 原样交给 createRoleSession（提示词按它追加）
@@ -889,5 +890,32 @@ describe('createPiSessionFactory agy-acp compaction guard', () => {
     expect(
       fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
     ).toBe('native');
+
+    // 切到 pi-ultra-rpc 时同样关闭宿主自动压缩并禁用 stateless completeText / suggestReply
+    await fallbackSession.setModel({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+    });
+    expect(fallbackPiSession.settingsManager.getCompactionEnabled()).toBe(false);
+    expect(
+      fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
+    ).toBe('off');
+    await expect(
+      fallbackSession.suggestReply?.({ roundId: 1, signal: new AbortController().signal })
+    ).resolves.toBe('');
+    await expect(
+      completeText(
+        {
+          model: {
+            id: 'gemini-4-carbon',
+            provider: PI_ULTRA_RUNTIME_PROVIDER_ID,
+            api: PI_ULTRA_API_ID,
+          },
+        } as unknown as ResolvedModel,
+        { systemPrompt: '', prompt: 'hi', maxTokens: 32 },
+        new AbortController().signal
+      )
+    ).rejects.toThrow(/pi-ultra-rpc/);
   });
 });

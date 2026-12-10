@@ -58,7 +58,7 @@ export async function loadPackageManager(agentDir: string): Promise<PluginPackag
   const { DefaultPackageManager, SettingsManager } = await import(
     '@earendil-works/pi-coding-agent'
   );
-  const settingsManager = SettingsManager.inMemory({ enableInstallTelemetry: false });
+  const settingsManager = SettingsManager.inMemory();
   return new DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager });
 }
 

@@ -1,3 +1,5 @@
+import { type TUnsafe, Type } from 'typebox';
+
 /**
  * 工具参数归一化（在 pi 的 schema 校验之前，经 `prepareArguments` 执行）。
  *
@@ -8,6 +10,22 @@
 export type ArgRecord = Record<string, unknown>;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/**
+ * 构造兼容 Google 等模型接口的字符串枚举 schema（`{ type: 'string', enum: [...] }`），
+ * 同时通过 `Type.Unsafe` 保留 TypeBox `Static<typeof schema>` 对字面量联合类型的编译期推导。
+ */
+export function stringEnum<T extends readonly string[]>(
+  values: T,
+  options?: { description?: string; default?: T[number] }
+): TUnsafe<T[number]> {
+  return Type.Unsafe<T[number]>({
+    type: 'string',
+    enum: [...values],
+    ...(options?.description !== undefined ? { description: options.description } : {}),
+    ...(options?.default !== undefined ? { default: options.default } : {}),
+  });
+}
 
 export function asRecord(raw: unknown): ArgRecord {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ArgRecord) : {};

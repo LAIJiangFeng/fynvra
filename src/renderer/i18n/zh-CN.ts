@@ -1437,6 +1437,32 @@ export const zhCN = {
       moreActions: '更多操作',
       toggleDetails: '查看详情',
     },
+    piUltra: {
+      cardTitle: 'Google AI Ultra (Pi CLI)',
+      detect: '刷新状态',
+      detecting: '正在检测…',
+      cancelLogin: '取消',
+      cancelLoginAction: '取消登录',
+      loginWaitingHint:
+        '已在电脑默认浏览器中打开 Google 授权页，完成授权后将自动登录（若未弹出可点上方刷新状态）',
+      pickBinary: '指定可执行文件…',
+      resetBinary: '恢复自动查找',
+      badgeSignedIn: '已登录',
+      badgeSignedOut: '未登录',
+      badgeTooOld: '版本过低',
+      badgeNotInstalled: '未安装',
+      badgeUnknown: '未检测',
+      versionOnly: 'pi {version}',
+      tooOldHint: '当前 pi CLI 版本过低，至少需要 {min} 以支持 google-ai-ultra 与 RPC 桥接',
+      loginHint:
+        '尚未登录 Google AI Ultra；点击「刷新状态」或开启开关将自动在电脑默认浏览器中打开授权页',
+      notInstalledHint:
+        '未在本机找到官方 pi CLI（需要至少 {min}），请全局安装或手动指定可执行文件路径',
+      quotaNotice:
+        '仅限拥有 Google AI Ultra 试点资格的 Google 账号；调用额度与鉴权完全由本机官方 pi 进程按第三方限额独立结算，不读取或保存 OAuth 密钥',
+      moreActions: '更多操作',
+      toggleDetails: '查看详情',
+    },
     mcp: {
       title: 'MCP 服务器',
       add: '添加服务器',

@@ -416,6 +416,27 @@ export const mainZhCN = {
     invalidBinary: '所选文件不是可用的普通可执行文件',
     reservedId: 'agy-cli 是内置保留服务 id，请使用其他名称',
   },
+  piUltra: {
+    disabled: 'Google AI Ultra (Pi CLI) 已在设置中停用',
+    notInstalled:
+      '未找到可用的官方 pi CLI 可执行文件，请先全局安装 @earendil-works/pi-coding-agent (>= {min}) 或在设置中指定路径',
+    tooOld: '本机 pi CLI 版本过旧（{version}），请升级到 {min} 或更高版本',
+    signedOut:
+      '本机 pi CLI 尚未登录 Google AI Ultra，请在「设置 → 模型服务」点击「浏览器登录」完成授权',
+    loginTimeout: '等待 pi CLI 生成 Google 授权链接超时，请检查本机网络或 pi CLI 后重试',
+    loginCanceled: '已取消 Google AI Ultra 浏览器登录',
+    loginFailed: 'Google AI Ultra 登录失败：{error}',
+    loginExitedEarly: 'pi CLI 登录进程意外退出（退出码 {code}）',
+    modelsEmpty:
+      '尚未检测到可用的 Google AI Ultra (Pi CLI) 登录状态，请在「设置 → 模型服务」刷新状态',
+    modelMissing: 'Google AI Ultra (Pi CLI) 没有模型 {model}',
+    profileForbidden:
+      '受限渠道会话（分诊 / 值班）禁止使用本机 Google AI Ultra (Pi CLI)，请选择普通 API 模型服务',
+    pickBinary: '选择 pi 可执行文件',
+    executableFilter: '可执行文件',
+    invalidBinary: '所选文件不是可用的普通可执行文件',
+    reservedId: 'pi-google-ai-ultra 是内置保留服务 id，请使用其他名称',
+  },
   browser: {
     invalidUrl: '无效的网页地址：{error}',
     noPage: '内置浏览器当前尚未打开页面',

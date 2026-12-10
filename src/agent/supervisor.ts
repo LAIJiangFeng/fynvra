@@ -122,6 +122,7 @@ export interface SupervisorOptions {
     binaryPath?: string;
     models: import('@shared/agy/types').AgyModelEntry[];
   }) => void;
+  onPiUltraConfig?: (config: { binaryPath?: string }) => void;
   onShutdown?: () => Promise<void>;
   hostCalls?: HostInvokerOptions;
   /** 审批等待上限，默认 10 分钟，超时按 deny。 */
@@ -170,6 +171,7 @@ export class SessionSupervisor {
   readonly #describeModels: SupervisorOptions['describeModels'];
   readonly #completeText: SupervisorOptions['completeText'];
   readonly #onAgyConfig: SupervisorOptions['onAgyConfig'];
+  readonly #onPiUltraConfig: SupervisorOptions['onPiUltraConfig'];
   readonly #onShutdown: SupervisorOptions['onShutdown'];
   readonly #invoker: HostInvoker;
   readonly #approvals = new ApprovalBroker();
@@ -185,6 +187,7 @@ export class SessionSupervisor {
     this.#describeModels = options.describeModels;
     this.#completeText = options.completeText;
     this.#onAgyConfig = options.onAgyConfig;
+    this.#onPiUltraConfig = options.onPiUltraConfig;
     this.#onShutdown = options.onShutdown;
     this.#invoker = createHostInvoker(options.post, options.hostCalls);
     const timeout = options.approvalTimeoutMs;
@@ -278,6 +281,11 @@ export class SessionSupervisor {
         this.#onAgyConfig?.({
           ...(command.binaryPath ? { binaryPath: command.binaryPath } : {}),
           models: command.models,
+        });
+        return;
+      case 'set-pi-ultra-config':
+        this.#onPiUltraConfig?.({
+          ...(command.binaryPath ? { binaryPath: command.binaryPath } : {}),
         });
         return;
       case 'shutdown':

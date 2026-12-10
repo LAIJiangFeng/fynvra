@@ -1,6 +1,9 @@
 import type { Role, ThinkingLevel } from '@fynvra/core';
 import { AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
 import type { AgyStatusView } from '@shared/agy/types';
+import { PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
+import { PI_ULTRA_PROVIDER_ID, PI_ULTRA_PROVIDER_NAME } from '@shared/piUltra/constants';
+import type { PiUltraStatusView } from '@shared/piUltra/types';
 import type { ModelProviderOption } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import { translatorOf } from '../../i18n';
@@ -10,6 +13,7 @@ import {
   roleThinking,
   thinkingOptions,
   withAgyModelOptions,
+  withPiUltraModelOptions,
   withRoleModel,
 } from './roleModel';
 
@@ -325,6 +329,51 @@ describe('roleModel', () => {
 
     const disabledOptions = withAgyModelOptions(options, { ...enabledAgy, enabled: false });
     expect(roleThinking(pickedNeon.model, disabledOptions, false)).toEqual({
+      kind: 'unknown',
+      reason: 'unavailable',
+    });
+  });
+
+  it('已登录且启用的 Google AI Ultra (Pi CLI) 进入角色模型列表并精确落定思考档位', () => {
+    const signedInPiUltra: PiUltraStatusView = {
+      enabled: true,
+      binarySource: 'path',
+      version: '1.9.0',
+      status: 'signed-in',
+      models: [...PI_ULTRA_MODELS],
+    };
+    const mergedOptions = withPiUltraModelOptions(options, signedInPiUltra);
+    expect(roleModelProviders([], null, null, signedInPiUltra)).toEqual([
+      {
+        id: PI_ULTRA_PROVIDER_ID,
+        name: PI_ULTRA_PROVIDER_NAME,
+        enabled: true,
+        models: PI_ULTRA_MODELS.map((m) => ({ id: m.id, name: m.name })),
+      },
+    ]);
+
+    const pickedCarbon = withRoleModel(
+      withModel('claude-opus-5-5', 'max'),
+      { providerId: PI_ULTRA_PROVIDER_ID, modelId: 'gemini-4-carbon' },
+      mergedOptions
+    );
+    expect(pickedCarbon.model).toEqual({
+      providerId: PI_ULTRA_PROVIDER_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'medium',
+    });
+    expect(roleThinking(pickedCarbon.model, mergedOptions, false)).toMatchObject({
+      kind: 'levels',
+      levels: ['low', 'medium', 'high'],
+      value: 'medium',
+    });
+
+    const signedOutOptions = withPiUltraModelOptions(options, {
+      ...signedInPiUltra,
+      status: 'signed-out',
+      models: [],
+    });
+    expect(roleThinking(pickedCarbon.model, signedOutOptions, false)).toEqual({
       kind: 'unknown',
       reason: 'unavailable',
     });

@@ -1,7 +1,7 @@
-import { type Static, StringEnum, Type } from '@earendil-works/pi-ai';
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type Static, Type } from 'typebox';
 import type { ConfigHost } from '../host';
-import { asRecord, compact, pick, stringList, trimmed } from './args';
+import { asRecord, compact, pick, stringEnum, stringList, trimmed } from './args';
 import { errorResult, fence, safely, textResult } from './result';
 
 export const CONFIG_TOOL_NAME = 'fynvra_config';
@@ -29,7 +29,7 @@ const listParam = (description: string) =>
 
 const configSchema = Type.Object(
   {
-    action: StringEnum(CONFIG_ACTIONS, {
+    action: stringEnum(CONFIG_ACTIONS, {
       description: 'What to do. Every action except list changes Fynvra settings.',
     }),
     id: Type.Optional(

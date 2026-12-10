@@ -10,6 +10,8 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ResolvedModel } from '@fynvra/agent-runtime';
 import type { ContextRuntimeSnapshot, ThinkingLevel } from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
+import { findPiUltraModel, PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
+import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
 import type { ModelQuery, PluginProviderSpec, ResolvedModelSpec } from '@shared/types/agent';
 import {
   type ModelThinkingCapability,
@@ -18,6 +20,7 @@ import {
 } from '@shared/types/chat';
 import { registerAgyProvider } from './agy/provider';
 import { getAgyWorkerConfig } from './agy/workerConfig';
+import { registerPiUltraProvider } from './piUltra/provider';
 
 type ModelDefinition = Extract<
   NonNullable<Parameters<ModelRuntime['registerProvider']>[1]['models']>[number],
@@ -84,13 +87,53 @@ const SEGMENT_SEPARATOR = /[-.]/;
 const MIN_SHARED_SEGMENTS = 2;
 const NATURAL_ORDER = new Intl.Collator('en', { numeric: true });
 
+/** 仅授权给官方 pi CLI 的内置 provider，禁止在内嵌 ModelRuntime 中暴露 */
+const GOOGLE_AI_ULTRA_PROVIDER_ID = 'google-ai-ultra';
+
+/**
+ * 卸载 Fynvra 内嵌 ModelRuntime 中不应暴露的内置 google-ai-ultra provider。
+ * 1.9.0 的 ModelRuntime.create() 会将其放入内部 defaultBuiltins / builtins，
+ * 仅靠 unregisterProvider() 无法从内置目录移除，因此需先清理内部 builtins 后刷新投影；
+ * 若以注册型 provider 存在，则一并调用 unregisterProvider() 卸载。
+ */
+function stripGoogleAiUltraProvider(runtime: ModelRuntime): void {
+  const internals = runtime as unknown as {
+    defaultBuiltins?: Map<string, unknown>;
+    builtins?: Map<string, unknown>;
+    recomposeProvider?: (providerId: string) => unknown;
+    updateModelSnapshot?: () => void;
+  };
+  const removedDefault = internals.defaultBuiltins?.delete(GOOGLE_AI_ULTRA_PROVIDER_ID) === true;
+  const removedCurrent = internals.builtins?.delete(GOOGLE_AI_ULTRA_PROVIDER_ID) === true;
+  const isRegistered =
+    runtime.getRegisteredProviderIds?.().includes(GOOGLE_AI_ULTRA_PROVIDER_ID) === true;
+  if (removedDefault || removedCurrent) {
+    if (
+      !isRegistered &&
+      typeof internals.recomposeProvider === 'function' &&
+      typeof internals.updateModelSnapshot === 'function'
+    ) {
+      internals.recomposeProvider(GOOGLE_AI_ULTRA_PROVIDER_ID);
+      internals.updateModelSnapshot();
+      return;
+    }
+    runtime.unregisterProvider?.(GOOGLE_AI_ULTRA_PROVIDER_ID);
+    return;
+  }
+  if (isRegistered || runtime.getProvider?.(GOOGLE_AI_ULTRA_PROVIDER_ID) !== undefined) {
+    runtime.unregisterProvider?.(GOOGLE_AI_ULTRA_PROVIDER_ID);
+  }
+}
+
 /** 一个 worker 进程共享一个 ModelRuntime；只读 fynvra 的 agentDir，模型目录不联网刷新 */
-export function createWorkerModelRuntime(agentDir: string): Promise<ModelRuntime> {
-  return ModelRuntime.create({
+export async function createWorkerModelRuntime(agentDir: string): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create({
     authPath: join(agentDir, 'auth.json'),
     modelsPath: null,
     refreshOnCreate: false,
   });
+  stripGoogleAiUltraProvider(runtime);
+  return runtime;
 }
 
 export interface ModelRegistry {
@@ -119,6 +162,7 @@ export interface ModelRegistry {
  * 目录里没有就按目录里最接近的模型推断，都不行才用 spec 的字段加保守默认值（见 {@link defineModel}）。
  */
 export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
+  stripGoogleAiUltraProvider(runtime);
   /** registerProvider 整体替换模型列表：同一 provider 的模型要累积 */
   const definitions = new Map<string, Map<string, ModelDefinition>>();
   /** pi 内置目录的 provider（创建时快照）：注册同名别名会替换它们的整个目录 */
@@ -213,6 +257,28 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
           ...(thinking ? { thinking } : {}),
         };
       }
+      if (spec.api === PI_ULTRA_API_ID) {
+        registerPiUltraProvider(runtime, PI_ULTRA_MODELS, spec.modelId);
+        const model = runtime.getModel(providerId, spec.modelId);
+        if (!model) throw new Error(`model ${spec.modelId} is missing after registration`);
+        const entry = findPiUltraModel(spec.modelId);
+        const thinking = entry
+          ? pickThinkingLevel(
+              {
+                thinkingLevels: [...entry.thinkingLevels],
+                defaultThinking: entry.defaultThinking,
+                source: 'catalog',
+              },
+              spec.thinking
+            )
+          : undefined;
+        return {
+          runtime,
+          model,
+          windowSource: 'catalog',
+          ...(thinking ? { thinking } : {}),
+        };
+      }
       const baseUrl = spec.baseUrl ?? DEFAULT_BASE_URLS[spec.api];
       if (!baseUrl) {
         throw new Error(
@@ -246,6 +312,14 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
     describe(query) {
       if (query.api === AGY_API_ID) {
         const entry = getAgyWorkerConfig().models.find((item) => item.id === query.modelId);
+        return {
+          thinkingLevels: entry ? [...entry.thinkingLevels] : [],
+          ...(entry?.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
+          source: 'catalog',
+        };
+      }
+      if (query.api === PI_ULTRA_API_ID) {
+        const entry = findPiUltraModel(query.modelId);
         return {
           thinkingLevels: entry ? [...entry.thinkingLevels] : [],
           ...(entry?.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),

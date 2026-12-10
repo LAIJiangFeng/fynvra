@@ -123,4 +123,63 @@ describe('detectProviderBrand', () => {
       detectProviderBrand({ id: 'official-g', name: '官方', api: 'google-generative-ai' })
     ).toBe('gemini');
   });
+
+  it('官方域名优先于遗留名称/ID，且历史 openai ID 不应抢占用户设置的品牌名或中转站判定', () => {
+    expect(
+      detectProviderBrand({
+        id: 'openai',
+        name: 'deepseek',
+        api: 'openai-completions',
+        baseUrl: 'https://api.deepseek.com',
+      })
+    ).toBe('deepseek');
+    expect(
+      detectProviderBrand({
+        id: 'openai-2',
+        name: 'deepseek',
+        api: 'openai-completions',
+        baseUrl: 'https://74.82.222.79/v1',
+      })
+    ).toBe('deepseek');
+    expect(
+      detectProviderBrand({
+        id: 'custom-1',
+        name: 'DeepSeek (OpenAI)',
+        api: 'openai-completions',
+        baseUrl: 'https://74.82.222.79/v1',
+      })
+    ).toBe('deepseek');
+    expect(
+      detectProviderBrand({
+        id: 'custom-2',
+        name: '通义千问 OpenAI',
+        api: 'openai-completions',
+        baseUrl: 'https://74.82.222.79/v1',
+      })
+    ).toBe('qwen');
+    expect(
+      detectProviderBrand({
+        id: 'openai',
+        name: 'OpenAI',
+        api: 'openai-completions',
+        baseUrl: 'https://api.deepseek.com',
+      })
+    ).toBe('deepseek');
+    expect(
+      detectProviderBrand({
+        id: 'openai',
+        name: '公司中转外网',
+        api: 'openai-responses',
+        baseUrl: 'https://74.82.222.79',
+      })
+    ).toBe('relay');
+    expect(
+      detectProviderBrand({
+        id: 'openai-2',
+        name: '公司中转外网',
+        api: 'openai-responses',
+        baseUrl: 'https://74.82.222.79',
+      })
+    ).toBe('relay');
+  });
 });

@@ -10,8 +10,9 @@ import {
 } from '@earendil-works/pi-ai';
 import { stream, streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as streamResponses } from '@earendil-works/pi-ai/api/openai-responses';
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@fynvra/core';
+import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { ModelQuery } from '@shared/types/agent';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -444,6 +445,27 @@ describe('createModelRegistry', () => {
       catalogBefore
     );
   });
+
+  it('卸载内置 google-ai-ultra provider，避免内嵌 ModelRuntime 暴露官方 CLI 专属 OAuth 客户端', async () => {
+    expect(runtime.getProvider('google-ai-ultra')).toBeUndefined();
+    expect(runtime.getModels('google-ai-ultra')).toEqual([]);
+    expect(runtime.getProviders().some((provider) => provider.id === 'google-ai-ultra')).toBe(
+      false
+    );
+    expect(runtime.getRegisteredProviderIds()).not.toContain('google-ai-ultra');
+
+    const rawRuntime = await ModelRuntime.create({
+      authPath: join(agentDir, 'raw-auth.json'),
+      modelsPath: null,
+      refreshOnCreate: false,
+    });
+    expect(rawRuntime.getProvider('google-ai-ultra')).toBeDefined();
+    createModelRegistry(rawRuntime);
+    expect(rawRuntime.getProvider('google-ai-ultra')).toBeUndefined();
+    expect(rawRuntime.getModels('google-ai-ultra')).toEqual([]);
+    await rawRuntime.refresh({ allowNetwork: false });
+    expect(rawRuntime.getProvider('google-ai-ultra')).toBeUndefined();
+  });
 });
 
 describe('createModelRegistry thinking levels', () => {
@@ -600,10 +622,10 @@ describe('createModelRegistry thinking levels', () => {
         thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
         source: expect.stringMatching(/^inferred:gpt-5\.6-(luna|sol|terra)$/),
       });
-      // 6.2 不在目录里：退到「gpt-6」，下一段版本号最近的是 gpt-6.1-sol
-      expect(openai('gpt-6.2-sol')).toMatchObject({
-        thinkingLevels: piLevelsOf('openai', 'gpt-6.1-sol'),
-        source: 'inferred:gpt-6.1-sol',
+      // 6.3 不在目录里：退到「gpt-6」，下一段版本号最近的是 gpt-6.2-sol
+      expect(openai('gpt-6.3-sol')).toMatchObject({
+        thinkingLevels: piLevelsOf('openai', 'gpt-6.2-sol'),
+        source: 'inferred:gpt-6.2-sol',
       });
       // 新出的小版本按最近的版本推断：opus 4.9 → 4.8；opus 4.0 → 4.5（老一代，没有 xhigh / max）
       expect(anthropic('claude-opus-4-9').source).toBe('inferred:claude-opus-4-8');
@@ -661,9 +683,9 @@ describe('createModelRegistry thinking levels', () => {
     });
 
     it('gives a Google model marked as reasoning the levels of the newest Gemini in the catalog', () => {
-      // pi 1.4.0 里版本号最大的是 gemini-4-argon
+      // pi 1.9.0 里版本号最大的是 gemini-4-neon
       expect(google('gemini-5-flash', true)).toEqual({
-        thinkingLevels: piLevelsOf('google', 'gemini-4-argon'),
+        thinkingLevels: piLevelsOf('google', 'gemini-4-neon'),
         defaultThinking: 'medium',
         source: 'fallback',
       });
@@ -858,5 +880,49 @@ describe('findClosestModel', () => {
     expect(findClosestModel(entries('gpt-5', 'gpt-6-sol'), 'gpt-oss-999b')).toBeUndefined();
     expect(findClosestModel(entries('o3', 'o4-mini'), 'o5')).toBeUndefined();
     expect(findClosestModel(entries('gpt-6-sol'), 'gpt-6-nova')?.id).toBe('gpt-6-sol');
+  });
+
+  it('resolves and describes Google AI Ultra (Pi CLI) models with exact thinking levels', async () => {
+    const registry = createModelRegistry(runtime);
+    const carbonHigh = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'high',
+    });
+    expect(carbonHigh.model.api).toBe(PI_ULTRA_API_ID);
+    expect(carbonHigh.windowSource).toBe('catalog');
+    expect(carbonHigh.thinking).toBe('high');
+
+    // 不支持的档位由 pickThinkingLevel 回落到模型默认档位 medium
+    const carbonUnsupported = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'xhigh',
+    });
+    expect(carbonUnsupported.thinking).toBe('medium');
+
+    const neonXhigh = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-neon',
+      thinking: 'xhigh',
+    });
+    expect(neonXhigh.thinking).toBe('xhigh');
+
+    const flash = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-3.5-flash-lite',
+      thinking: 'minimal',
+    });
+    expect(flash.thinking).toBe('minimal');
+
+    expect(registry.describe({ api: PI_ULTRA_API_ID, modelId: 'gemini-4-neon' })).toEqual({
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+      defaultThinking: 'medium',
+      source: 'catalog',
+    });
   });
 });

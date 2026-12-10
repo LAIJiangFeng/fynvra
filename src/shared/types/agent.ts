@@ -368,6 +368,8 @@ export type AgentCommand =
     }
   /** 同步本机 `agy` 可执行文件路径与可用模型清单（进程级，不带 identity） */
   | { type: 'set-agy-config'; binaryPath?: string; models: AgyModelEntry[] }
+  /** 同步本机官方 `pi` CLI 可执行文件路径（进程级，不带 identity） */
+  | { type: 'set-pi-ultra-config'; binaryPath?: string }
   /** 关闭全部会话后退出进程（进程级，不带 identity） */
   | { type: 'shutdown' };
 
@@ -489,6 +491,14 @@ export function parseAgentCommand(raw: unknown): AgentCommand | null {
       type: 'set-agy-config',
       ...(binaryPath !== undefined ? { binaryPath: binaryPath as string } : {}),
       models: parsedModels,
+    };
+  }
+  if (record.type === 'set-pi-ultra-config') {
+    const { binaryPath } = record;
+    if (!isOptional(binaryPath, isNonEmptyString)) return null;
+    return {
+      type: 'set-pi-ultra-config',
+      ...(binaryPath !== undefined ? { binaryPath: binaryPath as string } : {}),
     };
   }
   if (record.type === 'describe-models') {

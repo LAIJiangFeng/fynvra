@@ -525,9 +525,9 @@ function isRealPathInside(dir: string, file: string): boolean {
   }
 }
 
-/** 内存设置：与用户本机的 pi CLI 配置隔离；关掉 pi 的安装遥测与 provider 署名请求头 */
+/** 内存设置：与用户本机的 pi CLI 配置隔离；默认关闭 pi 遥测分析（enableAnalytics 默认为 false） */
 function createDefaultSettings(): SettingsManager {
-  return SettingsManager.inMemory({ enableInstallTelemetry: false });
+  return SettingsManager.inMemory();
 }
 
 /** 规范化路径用于比较：resolve、统一分隔符；Windows 上不区分大小写 */

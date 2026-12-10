@@ -6,7 +6,7 @@ describe('IPC_CHANNELS', () => {
 
   it('通道名统一为 domain:action', () => {
     for (const channel of channels) {
-      expect(channel).toMatch(/^[a-z]+:[a-z]+(-[a-z]+)*$/);
+      expect(channel).toMatch(/^[a-z]+(-[a-z]+)*:[a-z]+(-[a-z]+)*$/);
     }
   });
 
