@@ -1,7 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Role } from '@fynvra/core';
+import { getSupportedThinkingLevels, normalizeContext } from '@earendil-works/pi-ai';
+import type { AgentSession } from '@earendil-works/pi-coding-agent';
+import type { FynvraSessionEvent, Role } from '@fynvra/core';
+import { AGY_API_ID, AGY_CONTEXT_WINDOW, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
@@ -10,7 +14,9 @@ import { createModelRegistry, createWorkerModelRuntime } from '../models';
 import { createPiSessionFactory } from '../piSession';
 import { closePiUltraBridgeServer } from './bridgeServer';
 import { probePiUltraAuth } from './probe';
+import { streamPiUltra } from './provider';
 import { closeAllPiUltraSessions } from './registry';
+import { attachPiUltraBridgeToSession } from './sessionBridge';
 import { setPiUltraWorkerConfig } from './workerConfig';
 
 const tempDirs: string[] = [];
@@ -21,7 +27,7 @@ afterEach(async () => {
   await closePiUltraBridgeServer();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
@@ -30,7 +36,7 @@ interface FakePiOptions {
   authStatus: 'ready' | 'not_ready' | 'invalid';
   authReason?: string;
   captureLogPath?: string;
-  scenario?: 'normal' | 'abort-wait';
+  scenario?: 'normal' | 'abort-wait' | 'thinking' | 'usage';
 }
 
 function writeFakePiScript(dir: string, options: FakePiOptions): string {
@@ -128,13 +134,82 @@ function emit(payload) {
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let aborted = false;
+let model = { provider: args[args.indexOf('--provider') + 1], id: args[args.indexOf('--model') + 1] };
+let thinkingLevel = args[args.indexOf('--thinking') + 1];
+let statsAction;
+let lateReply;
 
 rl.on('line', async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   const cmd = JSON.parse(trimmed);
+  if (captureLog) appendFileSync(captureLog, JSON.stringify(cmd) + '\\n');
 
-  if (cmd.type === 'set_model' || cmd.type === 'set_thinking_level') {
+  if (cmd.type === 'get_state') {
+    if (scenario === 'usage') {
+      model.contextWindow = model.id === 'gemini-4-carbon' ? 128000 : 96000;
+      model.thinkingLevelMap = { low: null, high: 'high' };
+      if (model.id === 'gemini-4-hydrogen') {
+        model.contextWindow = 1.5;
+        model.thinkingLevelMap = { low: 1, high: 'HIGH', xhigh: 'high' };
+      }
+    }
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: { model, thinkingLevel } });
+    return;
+  }
+  if (scenario === 'usage' && cmd.type === 'get_session_stats') {
+    const reply = (contextUsage) => emit({
+      id: cmd.id, type: 'response', command: cmd.type, success: true,
+      data: { tokens: { total: 777777 }, contextUsage },
+    });
+    if (statsAction === 'hold') {
+      lateReply = () => reply({ tokens: 99999, contextWindow: 128000 });
+      return;
+    }
+    if (statsAction === 'unsupported') {
+      emit({ id: cmd.id, type: 'response', command: cmd.type, success: false, error: 'unsupported' });
+      return;
+    }
+    if (statsAction === 'missing') return reply(undefined);
+    if (statsAction.startsWith('invalid-')) {
+      const unsafe = Number.MAX_SAFE_INTEGER + 1;
+      if (statsAction === 'invalid-window') reply({ tokens: 30, contextWindow: unsafe });
+      else reply({ tokens: statsAction === 'invalid-fraction' ? 1.5 : unsafe, contextWindow: 30000 });
+      // 确保脏统计在本轮结束前到达，不能靠下一轮的过期检查掩盖校验错误。
+      emit({ type: 'agent_end', messages: [] });
+      return;
+    }
+    if (statsAction === 'auto') {
+      // agent_end 后才压缩，压缩前的统计延迟到压缩后才到达。
+      statsAction = 'unknown';
+      emit({ type: 'auto_compaction_start' });
+      emit({ type: 'auto_compaction_end', result: { tokensBefore: 90000, estimatedTokensAfter: 1.5 } });
+      reply({ tokens: 90000, contextWindow: 128000 });
+      return;
+    }
+    if (statsAction === 'unknown' || statsAction === 'compact') {
+      reply({ tokens: null, contextWindow: 120000, percent: null });
+    } else if (statsAction === 'fallback') {
+      reply({ tokens: 0, contextWindow: 0 });
+    } else {
+      reply({ tokens: 3200, contextWindow: 64000, percent: 5 });
+    }
+    lateReply?.();
+    lateReply = undefined;
+    return;
+  }
+  if (cmd.type === 'set_model') {
+    model = { provider: cmd.provider, id: cmd.modelId };
+    thinkingLevel = 'medium';
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: model });
+    return;
+  }
+  if (cmd.type === 'set_thinking_level') {
+    if (scenario === 'thinking' && cmd.level === 'low') {
+      emit({ id: cmd.id, type: 'response', command: cmd.type, success: false, error: 'low rejected' });
+      return;
+    }
+    thinkingLevel = scenario === 'thinking' && cmd.level === 'xhigh' ? 'high' : cmd.level;
     emit({ id: cmd.id, type: 'response', command: cmd.type, success: true });
     return;
   }
@@ -161,6 +236,29 @@ rl.on('line', async (line) => {
 
   if (rpcSessionFile) {
     writeFileSync(rpcSessionFile, JSON.stringify({ role: 'user', message: cmd.message }) + '\\n', 'utf8');
+  }
+
+  if (scenario === 'thinking') {
+    const providerThinkingLevel = thinkingLevel === 'xhigh' ? 'high' : thinkingLevel;
+    emit({ type: 'message_end', message: { role: 'assistant', thinkingLevel, providerThinkingLevel } });
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    return;
+  }
+
+  if (scenario === 'usage') {
+    statsAction = cmd.message;
+    const message = { role: 'assistant', stopReason: 'stop', usage: { totalTokens: 123 } };
+    emit({ type: 'message_end', message });
+    if (statsAction === 'compact') {
+      emit({ type: 'compaction_start' });
+      emit({ type: 'compaction_end', result: { estimatedTokensAfter: 400 } });
+    } else if (statsAction !== 'fallback') {
+      emit({ type: 'turn_end', message, toolResults: [] });
+    }
+    if (statsAction.startsWith('invalid-')) return;
+    emit({ type: 'agent_end', messages: [message], willRetry: false });
+    emit({ type: 'agent_settled', aborted: false });
+    return;
   }
 
   // 执行 before_agent_start 获取实时 systemPrompt（含 Plan 模式切换变化）
@@ -263,7 +361,315 @@ rl.on('line', async (line) => {
   return scriptPath;
 }
 
+async function usageRuntime() {
+  const cwd = mkdtempSync(join(tmpdir(), 'fynvra-ultra-usage-'));
+  tempDirs.push(cwd);
+  const captureLogPath = join(cwd, 'rpc.jsonl');
+  const binaryPath = writeFakePiScript(cwd, {
+    version: '1.10.0',
+    authStatus: 'ready',
+    scenario: 'usage',
+    captureLogPath,
+  });
+  setPiUltraWorkerConfig({ binaryPath });
+  const agentDir = join(cwd, 'agent');
+  const spec: SpawnSessionSpec = {
+    role: {
+      id: 'worker',
+      name: 'Worker',
+      tools: 'readonly',
+      approvalMode: 'auto-edits',
+      skillIds: [],
+      mcpServerIds: [],
+    },
+    cwd,
+    sessionFile: join(cwd, 'session.jsonl'),
+    model: {
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'high',
+    },
+    skills: [],
+    mcpServers: [],
+    worker: false,
+    roles: [],
+    compactionStrategy: 'native',
+  };
+  const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+  return { registry, agentDir, spec, captureLogPath };
+}
+
+async function usageBridge() {
+  const { registry, agentDir, spec, captureLogPath } = await usageRuntime();
+  const { model } = await registry.resolve(spec.model);
+  const agent = {
+    state: { tools: [] },
+    prompt(text: string, id = model.id, reasoning: 'high' | 'xhigh' | 'low' = 'high') {
+      const transcript = normalizeContext({
+        messages: [{ role: 'user', content: [{ type: 'text', text }], timestamp: 0 }],
+      });
+      return streamPiUltra({ ...model, id }, transcript, { reasoning }).result();
+    },
+  };
+  const updated = vi.fn();
+  const bridge = attachPiUltraBridgeToSession({
+    session: { agent, model } as unknown as AgentSession,
+    sessionId: 'ultra-usage',
+    agentDir,
+    spec,
+    onContextUpdated: () => updated(bridge.getContextUsage()),
+  });
+  const calls = () =>
+    readFileSync(captureLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  return { bridge, updated, calls, prompt: agent.prompt };
+}
+
 describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
+  it('会话快照只发布 CLI 的窗口和占用，换档保留、换模型清空，压缩后重新校准', async () => {
+    const { registry, agentDir, spec } = await usageRuntime();
+    const open = createPiSessionFactory({ agentDir, resolveModel: registry.resolve });
+    const session = await open({
+      identity: { sessionId: 'ultra-context', generation: 1 },
+      spec,
+      host: null,
+      workerHost: null,
+    });
+    const events: FynvraSessionEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const latest = () => events.findLast((e) => e.type === 'context_runtime')?.snapshot;
+    const fallback = {
+      tokens: null,
+      source: 'unknown',
+      contextWindow: 1_048_576,
+      windowSource: 'estimated',
+    };
+    const report = { tokens: 3200, source: 'cli', contextWindow: 64_000, windowSource: 'cli' };
+    try {
+      expect(latest()).toMatchObject({ configuredStrategy: 'native', effectiveStrategy: 'off' });
+      expect(latest()?.context).toEqual(fallback);
+      await session.prompt('report');
+      await vi.waitFor(() => expect(latest()?.context).toEqual(report));
+      expect(events.find((e) => e.type === 'usage')?.totalTokens).toBe(123);
+      await session.setModel({ ...spec.model, thinking: 'medium' });
+      expect(latest()?.context).toEqual(report);
+
+      await session.prompt('auto');
+      const unknown = { ...fallback, contextWindow: 120_000, windowSource: 'cli' };
+      await vi.waitFor(() => expect(latest()?.context).toEqual(unknown));
+      await session.prompt('compact');
+      await vi.waitFor(() =>
+        expect(latest()?.context).toEqual({ ...unknown, tokens: 400, source: 'compaction' })
+      );
+      await session.prompt('report');
+      await vi.waitFor(() => expect(latest()?.context).toEqual(report));
+
+      await session.prompt('hold');
+      const neon = { ...spec.model, modelId: 'gemini-4-neon' };
+      await session.setModel(neon);
+      expect(latest()?.context).toEqual(fallback);
+      await session.prompt('fallback');
+      await vi.waitFor(() =>
+        expect(latest()?.context).toEqual({ ...report, tokens: 0, contextWindow: 96_000 })
+      );
+      const counts = events.flatMap((e) =>
+        e.type === 'context_runtime' ? [e.snapshot.context.tokens] : []
+      );
+      expect(new Set(counts)).toEqual(new Set([null, 3200, 400, 0]));
+
+      await session.setModel({
+        api: AGY_API_ID,
+        providerId: AGY_RUNTIME_PROVIDER_ID,
+        modelId: neon.modelId,
+      });
+      expect(latest()?.context).toMatchObject({ tokens: null, contextWindow: AGY_CONTEXT_WINDOW });
+      await session.setModel(neon);
+      expect(latest()?.context).toEqual(fallback);
+      expect(events.filter((e) => e.type === 'error')).toEqual([]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('只读当前窗口，不改助手用量；自动压缩清除旧值，手动压缩可保留估算', async () => {
+    const { bridge, updated, calls, prompt } = await usageBridge();
+    try {
+      expect(bridge.getContextUsage()).toBeUndefined();
+      const message = await prompt('report');
+      const report = { tokens: 3200, contextWindow: 64000 };
+      await vi.waitFor(() => expect(bridge.getContextUsage()).toEqual(report));
+      expect(message.usage.totalTokens).toBe(123);
+      expect(updated.mock.calls).toEqual([[{ tokens: null, contextWindow: 128000 }], [report]]);
+
+      await prompt('auto');
+      await vi.waitFor(() =>
+        expect(bridge.getContextUsage()).toEqual({ tokens: null, contextWindow: 120000 })
+      );
+      expect(updated).not.toHaveBeenCalledWith(expect.objectContaining({ tokens: 90000 }));
+
+      await prompt('compact');
+      await vi.waitFor(() =>
+        expect(bridge.getContextUsage()).toEqual({
+          tokens: 400,
+          estimated: true,
+          contextWindow: 120000,
+        })
+      );
+      await prompt('fallback');
+      await vi.waitFor(() =>
+        expect(bridge.getContextUsage()).toEqual({ tokens: 0, contextWindow: 128000 })
+      );
+      expect(calls().filter((call) => call.type === 'get_session_stats')).toHaveLength(5);
+    } finally {
+      await bridge.dispose();
+    }
+    expect(bridge.getContextUsage()).toBeUndefined();
+  });
+
+  it('无有效窗口不报告，脏计数不覆盖快照，错档或畸形映射不发送提示词', async () => {
+    const { bridge, updated, calls, prompt } = await usageBridge();
+    const id = 'gemini-4-hydrogen';
+    try {
+      await prompt('invalid-window', id);
+      expect(bridge.getContextUsage()).toBeUndefined();
+      await prompt('report', id);
+      await vi.waitFor(() => expect(bridge.getContextUsage()?.tokens).toBe(3200));
+      await prompt('invalid-fraction', id);
+      await prompt('invalid-unsafe', id);
+      expect(bridge.getContextUsage()).toEqual({ tokens: 3200, contextWindow: 64000 });
+      expect(updated).toHaveBeenCalledTimes(1);
+      for (const level of ['xhigh', 'low'] as const) {
+        expect((await prompt('blocked', id, level)).errorMessage).toContain(
+          `不支持思考档位 ${level}`
+        );
+      }
+      expect(calls().filter((call) => call.type === 'prompt')).toHaveLength(4);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  it('统计无数据、失败或迟到不阻塞下一轮；同档换模型清空快照并核对原生映射', async () => {
+    const { bridge, updated, calls, prompt } = await usageBridge();
+    const neon = 'gemini-4-neon';
+    try {
+      for (const action of ['missing', 'unsupported', 'hold', 'report']) {
+        expect((await prompt(action)).stopReason).toBe('stop');
+      }
+      await vi.waitFor(() => expect(bridge.getContextUsage()?.tokens).toBe(3200));
+      expect(updated.mock.calls).toHaveLength(2);
+      await prompt('hold');
+      bridge.onModelChanged(PI_ULTRA_API_ID, neon);
+      expect(bridge.getContextUsage()).toBeUndefined();
+      await prompt('fallback', neon);
+      await vi.waitFor(() =>
+        expect(bridge.getContextUsage()).toEqual({ tokens: 0, contextWindow: 96000 })
+      );
+      expect(updated).not.toHaveBeenCalledWith(expect.objectContaining({ tokens: 99999 }));
+      expect((await prompt('blocked', neon, 'xhigh')).errorMessage).toMatch(/不支持思考档位 xhigh/);
+      expect((await prompt('blocked', neon, 'low')).errorMessage).toMatch(/不支持思考档位 low/);
+      expect(calls().filter((call) => call.type === 'set_thinking_level')).toMatchObject([
+        { level: 'high' },
+      ]);
+      expect(calls().filter((call) => call.type === 'prompt')).toHaveLength(6);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  it('启动和复用时核对实际档位，换模型重设同档，回报不符或拒绝后不发送 prompt', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'fynvra-ultra-thinking-'));
+    tempDirs.push(cwd);
+    const agentDir = join(cwd, 'agent');
+    const captureLogPath = join(cwd, 'rpc.jsonl');
+    const binaryPath = writeFakePiScript(cwd, {
+      version: '1.9.0',
+      authStatus: 'ready',
+      scenario: 'thinking',
+      captureLogPath,
+    });
+    setPiUltraWorkerConfig({ binaryPath });
+    const model = {
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+    };
+    const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+    const resolved = await registry.resolve(model);
+    expect(getSupportedThinkingLevels(resolved.model)).toEqual(['low', 'medium', 'high']);
+    const factory = createPiSessionFactory({ agentDir, resolveModel: registry.resolve });
+    const session = await factory({
+      identity: { sessionId: 'ultra-thinking', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          tools: 'all',
+          approvalMode: 'auto-edits',
+          skillIds: [],
+          mcpServerIds: [],
+          builtin: false,
+        },
+        cwd,
+        sessionFile: join(cwd, 'session.jsonl'),
+        model: { ...model, thinking: 'high' },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+    });
+    const errors: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === 'error') errors.push(event.message);
+    });
+    try {
+      await session.prompt('启动');
+      for (const thinking of ['high', 'xhigh', 'medium', 'low', 'xhigh'] as const) {
+        await session.setModel({ ...model, modelId: 'gemini-4-neon', thinking });
+        await session.prompt(thinking);
+      }
+      expect(errors).toEqual([
+        expect.stringMatching(/xhigh.*high/),
+        expect.stringContaining('low rejected'),
+        expect.stringMatching(/xhigh.*high/),
+      ]);
+      const calls = readFileSync(captureLogPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(calls).toMatchObject([
+        { args: expect.arrayContaining(['--thinking', 'high']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'get_session_stats' },
+        { type: 'set_model', provider: 'google-ai-ultra', modelId: 'gemini-4-neon' },
+        { type: 'set_thinking_level', level: 'high' },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'get_session_stats' },
+        { type: 'set_thinking_level', level: 'xhigh' },
+        { type: 'get_state' },
+        { args: expect.arrayContaining(['--thinking', 'medium']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'get_session_stats' },
+        { type: 'set_thinking_level', level: 'low' },
+        { args: expect.arrayContaining(['--thinking', 'xhigh']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('probePiUltraAuth 隔离 PI_CODING_AGENT_DIR 并识别版本号与各类认证状态', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-probe-e2e-'));
     tempDirs.push(dir);

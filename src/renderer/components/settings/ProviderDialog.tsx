@@ -34,9 +34,11 @@ import {
   draftToUpsertInput,
   type ProviderDraft,
   reasoningControl,
+  sameProviderTarget,
   setModelReasoning,
+  updateProviderDraft,
 } from './providerForm';
-import { RemoteModelsPicker } from './RemoteModelsPicker';
+import { EffortBadge, RemoteModelsPicker } from './RemoteModelsPicker';
 import {
   canListRemoteModels,
   mergeRemoteModels,
@@ -103,8 +105,11 @@ function ProviderForm({
   const [remote, setRemote] = useState<{ key: number; request: RemoteModelsRequest } | null>(null);
   const id = useId();
   const t = useT();
-  const update = (patch: Partial<ProviderDraft>) =>
-    setDraft((current) => ({ ...current, ...patch }));
+  const savedId = sameProviderTarget(draft, initial) ? initial.id : undefined;
+  const update = (patch: Partial<ProviderDraft>) => {
+    if (!sameProviderTarget(draft, { ...draft, ...patch })) setRemote(null);
+    setDraft((current) => updateProviderDraft(current, patch));
+  };
 
   // 每次点击都按表单当前的协议、地址与 key 重新拉取：换 key 让面板重新挂载
   const openRemote = () =>
@@ -272,7 +277,7 @@ function ProviderForm({
         )}
         <ul className="max-h-44 divide-y overflow-y-auto rounded-md border">
           {draft.models.map((model) => {
-            const control = reasoningControl(draft.api, model.id, described, initial.id);
+            const control = reasoningControl(draft.api, model.id, described, savedId);
             const switchId = `${id}-reasoning-${model.id}`;
             return (
               <li key={model.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
@@ -282,7 +287,12 @@ function ProviderForm({
                     <span className="ml-2 text-muted-foreground text-xs">{model.id}</span>
                   )}
                 </span>
-                {control.kind === 'catalog' ? (
+                {model.reasoningEfforts ? (
+                  <EffortBadge
+                    efforts={model.reasoningEfforts}
+                    fallback={model.defaultReasoningEffort}
+                  />
+                ) : control.kind === 'catalog' ? (
                   <Badge
                     variant="outline"
                     title={t('settings.providers.catalogDecides')}

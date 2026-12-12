@@ -85,7 +85,10 @@ function readModel(value: unknown): NonNullable<Role['model']> {
   check(isNonEmptyString(modelId), 'role.model.modelId must be a non-empty string');
   const thinking = field(value, 'thinking');
   if (thinking === undefined) return { providerId, modelId };
-  check(isThinkingLevel(thinking), `role.model.thinking must be one of ${oneOf(THINKING_LEVELS)}`);
+  check(
+    isThinkingLevel(thinking),
+    `role.model.thinking must be one of ${oneOf(THINKING_LEVELS)} or a declared model effort`
+  );
   return { providerId, modelId, thinking };
 }
 

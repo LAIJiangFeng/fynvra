@@ -1,9 +1,15 @@
 import { findCatalogProvider } from '@shared/modelCatalog';
 import type { ModelEntry, RemoteModelEntry } from '@shared/types/llm';
 import { describe, expect, it } from 'vitest';
-import { draftFromCatalog, draftFromProvider, type ProviderDraft } from './providerForm';
+import {
+  type DescribedModels,
+  draftFromCatalog,
+  draftFromProvider,
+  type ProviderDraft,
+} from './providerForm';
 import {
   canListRemoteModels,
+  effortUpdates,
   filterRemoteModels,
   invertVisible,
   MAX_PROVIDER_MODELS,
@@ -12,6 +18,7 @@ import {
   mergeSummary,
   pickedModels,
   remoteModelsRequest,
+  savedModelOptions,
   selectAllVisible,
   toggleSelected,
 } from './remoteModels';
@@ -113,6 +120,45 @@ describe('canListRemoteModels / remoteModelsRequest', () => {
 });
 
 describe('markAdded', () => {
+  it('面板只允许同账号且协议和地址未变的已保存档位兜底', () => {
+    const provider = { ...saved, id: 'relay', hasApiKey: true };
+    const described: DescribedModels = {
+      providers: [provider],
+      options: [
+        {
+          providerId: 'other',
+          name: 'Other',
+          api: provider.api,
+          models: [{ id: 'a', name: 'A', thinkingLevels: ['high'] }],
+        },
+        {
+          providerId: 'relay',
+          name: 'Relay',
+          api: provider.api,
+          models: [{ id: 'b', name: 'B', thinkingLevels: ['low'] }],
+        },
+      ],
+    };
+    expect(savedModelOptions(remoteModelsRequest(saved), described)).toEqual(
+      described.options[1].models
+    );
+    expect(savedModelOptions({ ok: true, input: { providerId: 'relay' } }, described)).toEqual(
+      described.options[1].models
+    );
+    for (const patch of [
+      { apiKey: 'new' },
+      { baseUrl: 'https://new.example.com' },
+      { api: 'openai-responses' as const },
+    ]) {
+      expect(
+        savedModelOptions(remoteModelsRequest({ ...saved, ...patch }), described)
+      ).toBeUndefined();
+    }
+    expect(
+      savedModelOptions(remoteModelsRequest({ ...saved, id: undefined, apiKey: 'k' }), described)
+    ).toBeUndefined();
+  });
+
   it('以表单当前的模型列表为准：删掉的不算已添加，手动加的算', () => {
     const current: ModelEntry[] = [{ id: 'deepseek-chat', name: 'deepseek-chat' }];
     expect(markAdded(LIST, current).map((model) => [model.id, model.alreadyAdded])).toEqual([
@@ -179,6 +225,53 @@ describe('mergeRemoteModels', () => {
     { id: 'claude-opus-5-5', name: '我的 Opus' },
     { id: 'my-model', name: 'my-model', reasoning: true },
   ];
+
+  it('拉取即刷新已有模型的档位，保留名称、推理标记和限额，取消时原条目未被改写', () => {
+    const original = {
+      id: 'm',
+      name: '自定义',
+      reasoning: false,
+      contextWindow: 8192,
+      maxOutput: 2048,
+      reasoningEfforts: ['max'],
+      defaultReasoningEffort: 'max',
+    };
+    const efforts = { reasoningEfforts: ['max', 'deep', 'deep+'], defaultReasoningEffort: 'deep+' };
+    const response = [
+      remote('m', { reasoning: true, contextWindow: 128000, ...efforts }),
+      remote('new', efforts),
+    ];
+    const updates = effortUpdates(response, [original]);
+    expect(updates.map((entry) => entry.id)).toEqual(['m']);
+    const refreshed = mergeRemoteModels([original], updates, 1);
+    expect(refreshed.models).toEqual([{ ...original, ...efforts }]);
+    expect(effortUpdates(response, refreshed.models)).toEqual([]);
+    expect(mergeRemoteModels(refreshed.models, [response[1]]).models[1]).toEqual({
+      id: 'new',
+      name: 'new',
+      ...efforts,
+    });
+    expect(original.reasoningEfforts).toEqual(['max']);
+    expect(original.defaultReasoningEffort).toBe('max');
+  });
+
+  it('未声明不覆盖，显式空列表会清除默认值，服务仅更改默认值时也会刷新', () => {
+    const model = {
+      id: 'm',
+      name: 'M',
+      reasoningEfforts: ['low', 'high'],
+      defaultReasoningEffort: 'high',
+    };
+    const empty = remote('m', { reasoningEfforts: [] });
+    expect(effortUpdates([remote('m')], [model])).toEqual([]);
+    expect(mergeRemoteModels([model], [remote('m')]).models).toEqual([model]);
+    expect(effortUpdates([empty], [model])).toEqual([empty]);
+    expect(mergeRemoteModels([model], [empty]).models).toEqual([
+      { id: 'm', name: 'M', reasoningEfforts: [] },
+    ]);
+    const change = remote('m', { ...model, defaultReasoningEffort: 'low' });
+    expect(effortUpdates([change], [model])).toEqual([change]);
+  });
 
   it('已有的条目原样保留（名称、推理标记），新条目接在后面并带上元数据；只带 reasoning: true', () => {
     const result = mergeRemoteModels(current, [

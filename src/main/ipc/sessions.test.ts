@@ -467,12 +467,15 @@ describe('sessions IPC', () => {
     expect(host.create).toHaveBeenCalledWith({ workspaceId: 'ws-1', roleId: 'worker', model });
 
     await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 's-1', model });
+    const extra = { ...model, providerId: 'relay', thinking: 'effort:max++' };
+    await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 's-1', model: extra });
     await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, {
       sessionId: 's-1',
       model: { providerId: 'local', modelId: 'qwen3:32b' },
     });
     expect(host.setModel.mock.calls).toEqual([
       [{ sessionId: 's-1', model }],
+      [{ sessionId: 's-1', model: extra }],
       [{ sessionId: 's-1', model: { providerId: 'local', modelId: 'qwen3:32b' } }],
     ]);
 
@@ -548,6 +551,14 @@ describe('sessions IPC', () => {
     [
       IPC_CHANNELS.SESSIONS_SET_MODEL,
       { sessionId: 's-1', model: { providerId: 'a', modelId: 'b', thinking: 'turbo' } },
+    ],
+    [
+      IPC_CHANNELS.SESSIONS_SET_MODEL,
+      { sessionId: 's-1', model: { providerId: 'a', modelId: 'b', thinking: 'effort:sk-secret' } },
+    ],
+    [
+      IPC_CHANNELS.SESSIONS_SET_MODEL,
+      { sessionId: 's-1', model: { providerId: 'a', modelId: 'b', reasoningEfforts: ['max++'] } },
     ],
     [
       IPC_CHANNELS.SESSIONS_SET_MODEL,

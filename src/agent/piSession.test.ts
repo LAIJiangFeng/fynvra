@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Message } from '@earendil-works/pi-ai';
-import { SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import {
+  type AgentSession,
+  SessionManager,
+  SettingsManager,
+} from '@earendil-works/pi-coding-agent';
 import type {
   ApprovalGate,
   ApprovalPolicyHooks,
@@ -10,6 +14,7 @@ import type {
   MemoryHost,
   ResolvedModel,
 } from '@fynvra/agent-runtime';
+import type { FynvraSessionEvent } from '@fynvra/core';
 import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
@@ -36,8 +41,9 @@ afterEach(() => {
 function fakePiSession<T extends object>(methods: T = {} as T) {
   return {
     agent: { convertToLlm: async (messages: Message[]) => messages },
+    messages: [],
     sessionManager: SessionManager.inMemory(),
-    getContextUsage: vi.fn(() => undefined),
+    getContextUsage: vi.fn<AgentSession['getContextUsage']>(() => undefined),
     settingsManager: SettingsManager.inMemory(),
     subscribe: () => () => {},
     abortCompaction: vi.fn(),
@@ -172,11 +178,19 @@ describe('createPiSessionFactory model switch', () => {
   const modelA = { providerId: 'fynvra-a', api: 'anthropic-messages', modelId: 'claude-opus-5-5' };
   const modelB = { providerId: 'fynvra-b', api: 'openai-responses', modelId: 'gpt-5.5' };
 
-  /** 假的 pi AgentSession：只记录换模型的调用 */
+  /** 假的 pi AgentSession：记录换模型的调用并转发原生事件 */
   async function openWith(roleThinking?: 'low') {
     const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-session-model-'));
     dirs.push(dir);
+    const listeners = new Set<(event: unknown) => void>();
     const piSession = fakePiSession({
+      subscribe: (listener: (event: unknown) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      emit(event: unknown) {
+        for (const listener of listeners) listener(event);
+      },
       setModel: vi.fn(async () => {}),
       setThinkingLevel: vi.fn(),
     });
@@ -190,6 +204,9 @@ describe('createPiSessionFactory model switch', () => {
       async (spec: SpawnSessionSpec['model']) =>
         ({
           model: { id: spec.modelId, provider: spec.providerId },
+          ...(spec.thinking && spec.thinking !== 'minimal'
+            ? { thinkingLevels: [spec.thinking] }
+            : {}),
           ...(spec.thinking && spec.thinking !== 'minimal' ? { thinking: spec.thinking } : {}),
         }) as unknown as ResolvedModel
     );
@@ -217,11 +234,109 @@ describe('createPiSessionFactory model switch', () => {
     return { session, piSession, resolveModel, onModelSelected };
   }
 
+  it('按本次输入和缓存节流显示，不把输出或累计账单算入占用，消息落盘后校准', async () => {
+    const { session, piSession } = await openWith();
+    const events: FynvraSessionEvent[] = [];
+    const read = piSession.getContextUsage;
+    read.mockReturnValue({ tokens: 70, contextWindow: 60_000, percent: 90 });
+    session.subscribe((e) => events.push(e));
+    const contexts = () =>
+      events.flatMap((e) => (e.type === 'context_runtime' ? [e.snapshot.context] : []));
+    await session.setModel({ ...modelA, thinking: 'low' });
+    expect(contexts().at(-1)).toMatchObject({ tokens: 70, source: 'sdk', contextWindow: 60_000 });
+    const update = (input: number, cacheRead = 20, cacheWrite = 30, api = modelA.api) =>
+      piSession.emit({
+        type: 'message_update',
+        message: {
+          role: 'assistant',
+          api,
+          usage: { input, cacheRead, cacheWrite, output: 600, totalTokens: 999_999 },
+        },
+        assistantMessageEvent: { type: 'text_delta', delta: 'a' },
+      });
+    read.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      update(0, 0, 0);
+      update(-1);
+      update(12, NaN);
+      update(100, 0, 0, AGY_API_ID);
+      update(100, 0, 0, PI_ULTRA_API_ID);
+      expect(contexts().at(-1)?.tokens).toBe(70);
+      update(100);
+      for (let i = 100; i <= 200; i++) update(i);
+      expect(contexts().at(-1)).toMatchObject({
+        tokens: 150,
+        source: 'live',
+        contextWindow: 60_000,
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(
+        contexts()
+          .filter((c) => c.source === 'live')
+          .map((c) => c.tokens)
+      ).toEqual([150, 250]);
+      expect(read).not.toHaveBeenCalled();
+      update(300);
+      piSession.emit({
+        type: 'message_end',
+        message: { role: 'assistant', content: [], stopReason: 'stop' },
+      });
+      read.mockReturnValue({ tokens: 477, contextWindow: 64_000, percent: 88 });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(contexts().at(-1)).toMatchObject({
+        tokens: 477,
+        contextWindow: 64_000,
+        source: 'sdk',
+      });
+      expect(contexts().filter((c) => c.source === 'live')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      await session.dispose();
+    }
+  });
+
+  it('压缩后只接受有效估算，SDK 校准后不再恢复旧估算', async () => {
+    const { session, piSession } = await openWith();
+    const events: FynvraSessionEvent[] = [];
+    const usage = (tokens: number | null) =>
+      piSession.getContextUsage.mockReturnValue({ tokens, contextWindow: 60_000, percent: null });
+    const latest = () => events.findLast((e) => e.type === 'context_runtime')?.snapshot.context;
+    usage(5500);
+    session.subscribe((e) => events.push(e));
+    for (const estimatedTokensAfter of [undefined, -1, NaN, 0.5, 777]) {
+      piSession.emit({ type: 'compaction_start', reason: 'manual' });
+      usage(null);
+      piSession.emit({
+        type: 'compaction_end',
+        reason: 'manual',
+        result: { estimatedTokensAfter },
+        aborted: false,
+      });
+      expect(latest()).toMatchObject(
+        estimatedTokensAfter === 777
+          ? { tokens: 777, source: 'compaction' }
+          : { tokens: null, source: 'unknown' }
+      );
+    }
+    usage(800);
+    piSession.emit({ type: 'agent_settled', aborted: false });
+    expect(latest()).toMatchObject({ tokens: 800, source: 'sdk' });
+    usage(null);
+    piSession.emit({ type: 'agent_settled', aborted: false });
+    expect(latest()).toMatchObject({ tokens: null, source: 'unknown' });
+    await session.dispose();
+  });
+
   it('registers the new model and hands it to pi with the settled thinking level', async () => {
     const { session, piSession, resolveModel } = await openWith();
     await session.setModel({ ...modelB, apiKey: 'k-b', thinking: 'xhigh' });
 
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelB, apiKey: 'k-b', thinking: 'xhigh' });
+    expect(resolveModel).toHaveBeenLastCalledWith(
+      { ...modelB, apiKey: 'k-b', thinking: 'xhigh' },
+      undefined
+    );
     expect(piSession.setModel).toHaveBeenCalledWith({ id: 'gpt-5.5', provider: 'fynvra-b' });
     expect(piSession.setThinkingLevel).toHaveBeenCalledWith('xhigh');
     // 先换模型再设档位：pi 的 setModel 会按新模型重新 clamp 一次档位
@@ -241,15 +356,22 @@ describe('createPiSessionFactory model switch', () => {
     await session.setModel({ ...modelB, thinking: 'xhigh' });
     expect(onModelSelected.mock.calls).toEqual([
       ['session-1', { model: { id: 'claude-opus-5-5', provider: 'fynvra-a' } }],
-      ['session-1', { model: { id: 'gpt-5.5', provider: 'fynvra-b' }, thinking: 'xhigh' }],
+      [
+        'session-1',
+        {
+          model: { id: 'gpt-5.5', provider: 'fynvra-b' },
+          thinking: 'xhigh',
+          thinkingLevels: ['xhigh'],
+        },
+      ],
     ]);
   });
 
   it("falls back to the role's thinking level when the session has none, like a spawn does", async () => {
     const { session, resolveModel } = await openWith('low');
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelA, thinking: 'low' });
+    expect(resolveModel).toHaveBeenLastCalledWith(modelA, 'low');
     await session.setModel(modelB);
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelB, thinking: 'low' });
+    expect(resolveModel).toHaveBeenLastCalledWith(modelB, 'low');
   });
 
   it('leaves the level to pi when the model settles on none (no reasoning)', async () => {
@@ -892,12 +1014,20 @@ describe('createPiSessionFactory agy-acp compaction guard', () => {
     ).toBe('native');
 
     // 切到 pi-ultra-rpc 时同样关闭宿主自动压缩并禁用 stateless completeText / suggestReply
+    fallbackPiSession.getContextUsage.mockReturnValue({
+      tokens: 999_999,
+      contextWindow: 64_000,
+      percent: 100,
+    });
     await fallbackSession.setModel({
       providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
       api: PI_ULTRA_API_ID,
       modelId: 'gemini-4-carbon',
     });
     expect(fallbackPiSession.settingsManager.getCompactionEnabled()).toBe(false);
+    expect(fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot).toMatchObject({
+      context: { tokens: null, source: 'unknown', contextWindow: 200_000 },
+    });
     expect(
       fbEvents.findLast((e) => e.type === 'context_runtime')?.snapshot?.effectiveStrategy
     ).toBe('off');

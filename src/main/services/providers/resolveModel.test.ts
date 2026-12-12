@@ -1,4 +1,5 @@
 import type { Role, ThinkingLevel } from '@fynvra/core';
+import type { AgyModelEntry } from '@shared/agy/types';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { ModelResolver } from '../agentHost/types';
 import type { StoredProvider } from './providerStore';
@@ -84,7 +85,7 @@ describe('createModelResolver', () => {
     expect(haiku.ok && 'maxOutput' in haiku.model).toBe(false);
   });
 
-  it('非法的 thinking 丢弃；Google 地址补 /v1beta', async () => {
+  it('非法的 thinking 不回落到默认档；Google 地址补 /v1beta', async () => {
     const google: StoredProvider = {
       ...anthropic,
       id: 'google',
@@ -92,11 +93,12 @@ describe('createModelResolver', () => {
       baseUrl: 'https://gemini.example.com/',
       models: [{ id: 'gemini-pro-latest', name: 'Gemini Pro' }],
     };
-    const result = await createModelResolver(source([google])).resolve({
-      providerId: 'google',
-      modelId: 'gemini-pro-latest',
-      thinking: 'turbo',
-    } as never);
+    const resolver = createModelResolver(source([google]));
+    const ref = { providerId: 'google', modelId: 'gemini-pro-latest' };
+    expect(await resolver.resolve({ ...ref, thinking: 'turbo' } as never)).toMatchObject({
+      ok: false,
+    });
+    const result = await resolver.resolve(ref);
     expect(result).toMatchObject({
       ok: true,
       model: { baseUrl: 'https://gemini.example.com/v1beta' },
@@ -162,12 +164,12 @@ describe('createModelResolver', () => {
   });
 
   it('支持 agy-cli 解析及无可用 API 服务时的默认兜底', async () => {
-    const agyModels = [
+    const agyModels: AgyModelEntry[] = [
       {
         id: 'gemini-4-neon',
         name: 'Gemini 4 Neon',
-        thinkingLevels: ['low', 'high'] as ThinkingLevel[],
-        defaultThinking: 'low' as ThinkingLevel,
+        thinkingLevels: ['low', 'high'],
+        defaultThinking: 'low',
       },
     ];
     let enabled = true;
@@ -194,7 +196,12 @@ describe('createModelResolver', () => {
       ref: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
     });
 
-    // Empty HTTP providers falls back to the first agy model.
+    for (const thinking of ['max', 'effort:max++'] as const) {
+      const unsupported = { ...agyRef, thinking };
+      expect(await resolver.resolve(unsupported)).toMatchObject({ ok: false });
+    }
+
+    // HTTP 服务为空时回退到首个可用的 AGY 模型。
     expect(await resolver.resolve(undefined)).toMatchObject({
       ok: true,
       model: { providerId: 'fynvra-agy-cli', api: 'agy-acp', modelId: 'gemini-4-neon' },
@@ -222,6 +229,13 @@ describe('createModelResolver', () => {
       providers: { list: async () => [] },
       piUltra: { enabled: () => enabled, offeredModels: () => offered },
     });
+
+    const unsupported = {
+      providerId: 'pi-google-ai-ultra',
+      modelId: 'gemini-4-carbon',
+      thinking: 'effort:max++' as const,
+    };
+    expect(await resolver.resolve(unsupported)).toMatchObject({ ok: false });
 
     expect(
       await resolver.resolve({

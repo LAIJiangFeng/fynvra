@@ -90,7 +90,9 @@ export {
 } from './prompts/orchestratorPrompt';
 export {
   type CreateRoleSessionOptions,
+  checkThinkingLevel,
   createRoleSession,
+  piModelSelection,
   type ResolvedModel,
   type RoleResourcePaths,
   type RoleSession,

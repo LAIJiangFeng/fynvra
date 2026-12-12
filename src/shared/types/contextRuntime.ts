@@ -96,11 +96,12 @@ export function parseContextRuntime(raw: unknown): ContextRuntimeSnapshot | null
     !isCompactionTimeoutMs(r.compactionTimeoutMs) ||
     !count(c.contextWindow) ||
     !(c.tokens === null || count(c.tokens)) ||
-    !member(c.source, ['sdk', 'unknown']) ||
-    (c.source === 'unknown' && c.tokens !== null) ||
+    !member(c.source, ['sdk', 'cli', 'live', 'compaction', 'unknown']) ||
+    (c.source === 'unknown') !== (c.tokens === null) ||
     !optionalCount(c.compactionThresholdTokens) ||
     !(
-      c.windowSource === undefined || member(c.windowSource, ['settings', 'catalog', 'estimated'])
+      c.windowSource === undefined ||
+      member(c.windowSource, ['settings', 'catalog', 'estimated', 'sdk', 'cli'])
     ) ||
     typeof r.recoveryRequired !== 'boolean' ||
     !count(r.pendingPromptCount)

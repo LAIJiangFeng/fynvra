@@ -3,7 +3,6 @@ import {
   classifyPiUltraAuthProbe,
   extractPiVersion,
   findPiUltraModel,
-  nearestPiUltraThinkingLevel,
   PI_ULTRA_MODELS,
   parsePiAuthCheckJson,
   parsePiUltraAuthStatus,
@@ -42,7 +41,7 @@ describe('Pi Ultra 模型目录与版本/状态收窄', () => {
     ]);
   });
 
-  it('按能力就近匹配思考档位', () => {
+  it('仅在未指定时取默认档，拒绝模型不支持的显式档位', () => {
     const carbon = findPiUltraModel('gemini-4-carbon');
     const flashLite = findPiUltraModel('gemini-3.5-flash-lite');
     const neon = findPiUltraModel('gemini-4-neon');
@@ -51,12 +50,12 @@ describe('Pi Ultra 模型目录与版本/状态收窄', () => {
     }
 
     expect(resolvePiUltraThinkingLevel(carbon, undefined)).toBe('medium');
-    expect(resolvePiUltraThinkingLevel(carbon, 'xhigh')).toBe('high');
-    expect(resolvePiUltraThinkingLevel(carbon, 'minimal')).toBe('low');
-    expect(resolvePiUltraThinkingLevel(carbon, 'off')).toBe('low');
+    for (const level of ['off', 'minimal', 'xhigh', 'max'] as const) {
+      expect(() => resolvePiUltraThinkingLevel(carbon, level)).toThrow(level);
+    }
     expect(resolvePiUltraThinkingLevel(flashLite, 'minimal')).toBe('minimal');
-    expect(resolvePiUltraThinkingLevel(flashLite, 'xhigh')).toBe('high');
-    expect(nearestPiUltraThinkingLevel(neon.thinkingLevels, 'xhigh')).toBe('xhigh');
+    expect(() => resolvePiUltraThinkingLevel(flashLite, 'xhigh')).toThrow('xhigh');
+    expect(resolvePiUltraThinkingLevel(neon, 'xhigh')).toBe('xhigh');
   });
 
   it('提取并比较 pi CLI 版本号', () => {

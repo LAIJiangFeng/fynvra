@@ -5,13 +5,13 @@ import { translatorOf } from '../../i18n';
 import {
   chooseModel,
   defaultModelChoice,
-  describedThinking,
   effectiveThinking,
   filterModelOptions,
   findModel,
   modelKey,
   modelLabel,
   thinkingChoices,
+  unavailableThinking,
 } from './modelChoice';
 
 // 档位取自 pi 1.4.0 内置目录（worker 经 sessions:model-options 交来的形状，含 max 与来源）
@@ -155,6 +155,16 @@ describe('chooseModel', () => {
 });
 
 describe('thinkingChoices', () => {
+  it('扩展值不作为翻译键，选择器、胶囊和状态栏均显示原名', () => {
+    const [choice] = thinkingChoices(['effort:max++.v2'], () => {
+      throw new Error('不应查字典');
+    });
+    expect(choice).toEqual({ value: 'effort:max++.v2', label: 'max++.v2', hint: 'max++.v2' });
+    expect(modelLabel([], { providerId: 'relay', modelId: 'm' }, choice?.value)?.thinking).toBe(
+      'max++.v2'
+    );
+  });
+
   const zh = translatorOf('zh-CN');
 
   it('renders exactly the levels it is given, in order, with official names and Chinese hints', () => {
@@ -197,7 +207,26 @@ describe('effectiveThinking', () => {
     expect(effectiveThinking(opus, undefined, 'low')).toBe('low');
     expect(effectiveThinking(opus, undefined, 'off')).toBe('medium');
     expect(effectiveThinking(opus)).toBe('medium');
-    expect(effectiveThinking(local.models[0], 'high')).toBeUndefined();
+    expect(effectiveThinking(local.models[0], undefined, 'high')).toBeUndefined();
+  });
+
+  it('刷新时保留已失效的显式选档，只有主动重选模型才落到剩余档位', () => {
+    const model = {
+      id: 'm',
+      name: 'm',
+      thinkingLevels: ['low'],
+      defaultThinking: 'low',
+    } satisfies ModelProviderOption['models'][number];
+    for (const chosen of ['high', 'effort:max+'] as const) {
+      expect(effectiveThinking(model, chosen, 'low')).toBe(chosen);
+      expect(unavailableThinking(model, chosen)).toBe(true);
+      expect(chooseModel({ provider: codex, model }, chosen).thinking).toBe('low');
+      expect(effectiveThinking(local.models[0], chosen)).toBe(chosen);
+      expect(unavailableThinking(local.models[0], chosen)).toBe(true);
+    }
+    expect(unavailableThinking(model, 'low')).toBe(false);
+    expect(unavailableThinking(local.models[0], 'off')).toBe(false);
+    expect(unavailableThinking(undefined, 'high')).toBe(false);
   });
 });
 
@@ -235,36 +264,5 @@ describe('modelLabel / modelKey', () => {
 
   it('keys a model by service and model id', () => {
     expect(modelKey({ providerId: 'local', modelId: 'qwen3:32b' })).toBe('local:qwen3:32b');
-  });
-});
-
-describe('describedThinking', () => {
-  const options = [anthropic, codex, local];
-  const described = (api: ModelProviderOption['api'], modelId: string, providerId?: string) =>
-    describedThinking(options, { api, modelId, ...(providerId ? { providerId } : {}) });
-
-  it("uses the service's own saved entry, whatever its source", () => {
-    expect(described('openai-responses', 'my-reasoner', 'codex')?.source).toBe('fallback');
-  });
-
-  it('borrows catalog and inferred levels from another service of the same api', () => {
-    expect(described('openai-responses', 'gpt-5.6', 'new')?.source).toBe('inferred:gpt-5.6-terra');
-    expect(described('anthropic-messages', 'claude-opus-5-5')?.thinkingLevels).toEqual([
-      'low',
-      'medium',
-      'high',
-      'xhigh',
-      'max',
-    ]);
-  });
-
-  it('does not borrow fallback levels, levels of another api or levels without a source', () => {
-    // 兜底的档位取决于那个服务里的推理标记
-    expect(described('openai-responses', 'my-reasoner')).toBeUndefined();
-    expect(described('openai-completions', 'gpt-5.5')).toBeUndefined();
-    // 表单里改了协议：已保存的条目是按旧协议算的
-    expect(described('openai-completions', 'gpt-5.5', 'codex')).toBeUndefined();
-    expect(described('openai-completions', 'plain-chat')).toBeUndefined();
-    expect(described('openai-responses', 'unknown')).toBeUndefined();
   });
 });

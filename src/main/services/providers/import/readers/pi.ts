@@ -1,5 +1,6 @@
 import { asRecord } from '@shared/guards';
 import { isProviderApi } from '@shared/modelCatalog';
+import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry, ProviderApi } from '@shared/types/llm';
 import { translate } from '../../../../i18n';
 import {
@@ -83,7 +84,7 @@ export function resolvePiKey(raw: unknown, env: Env): KeyResult {
 const positiveInt = (value: unknown): number | undefined =>
   Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined;
 
-/** models.json 的模型列表 → ModelEntry：保留 name、reasoning、contextWindow、maxTokens（→ maxOutput）。 */
+/** models.json 的模型列表 → ModelEntry：保留名称、推理标记、原始档位、窗口和最大输出。 */
 function piModels(raw: unknown): ModelEntry[] {
   const items = Array.isArray(raw) ? raw.map(asRecord).filter((item) => item !== null) : [];
   const byId = new Map(items.map((item) => [text(item.id), item]));
@@ -100,6 +101,7 @@ function piModels(raw: unknown): ModelEntry[] {
       ...(contextWindow ? { contextWindow } : {}),
       ...(maxOutput ? { maxOutput } : {}),
       ...(typeof item.reasoning === 'boolean' ? { reasoning: item.reasoning } : {}),
+      ...parseReasoningEfforts(item),
     };
   });
 }

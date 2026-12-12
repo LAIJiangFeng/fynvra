@@ -44,6 +44,7 @@ import { useMcpStore } from '@/stores/mcp';
 import { usePluginsStore } from '@/stores/plugins';
 import { useProvidersStore } from '@/stores/providers';
 import { useRolesStore } from '@/stores/roles';
+import { thinkingChoice } from '@/stores/sessions/modelChoice';
 import { useSkillsStore } from '@/stores/skills';
 import { Field, InlineMessage } from './common';
 import {
@@ -556,7 +557,7 @@ function ThinkingField({
       state.kind === 'follow-session'
         ? t('settings.roles.followSession')
         : current
-          ? t(`thinking.levels.${current}`)
+          ? thinkingChoice(current, t).label
           : t('common.default');
     return (
       <Field label={t('thinking.title')} htmlFor={id} hint={unknownThinkingHint(state, error, t)}>
@@ -585,12 +586,12 @@ function ThinkingField({
         value={state.value}
         disabled={disabled}
         onValueChange={(value) => {
-          if (role.model && isThinkingLevel(value)) {
+          if (role.model && isThinkingLevel(value) && state.levels.includes(value)) {
             onChange({ ...role, model: { ...role.model, thinking: value } });
           }
         }}
       >
-        <SelectTrigger id={id} title={t(`thinking.hints.${state.value}`)}>
+        <SelectTrigger id={id} title={items.find((item) => item.value === state.value)?.hint}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

@@ -24,7 +24,6 @@ import type { AgyPromptMessage } from '@shared/agy/types';
 import { asRecord, errorMessage } from '@shared/guards';
 import { findPiUltraModel, resolvePiUltraThinkingLevel } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
-import type { PiUltraThinkingLevel } from '@shared/piUltra/types';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import {
   type PiUltraBridgedToolDef,
@@ -36,7 +35,7 @@ import { ensurePiUltraBridgeExtension } from './extension';
 import { resolvePiBinary } from './launch';
 import { runWithPiUltraTurnRunner } from './provider';
 import { closePiUltraSession, getOrOpenPiUltraSession } from './registry';
-import { openPiUltraRpcSession, type PiUltraRpcSession } from './session';
+import { openPiUltraRpcSession, type PiUltraContextUsage, type PiUltraRpcSession } from './session';
 import { getPiUltraWorkerConfig } from './workerConfig';
 
 type SessionAgentMessage = AgentSession['agent']['state']['messages'][number];
@@ -65,11 +64,13 @@ export interface AttachPiUltraBridgeOptions {
   sessionId: string;
   agentDir: string;
   spec: SpawnSessionSpec;
+  onContextUpdated?(): void;
 }
 
 /** 挂载后返回的生命周期控制句柄 */
 export interface PiUltraBridgeAttachment {
-  onModelChanged(api: string | undefined): void;
+  onModelChanged(api: string | undefined, modelId?: string): void;
+  getContextUsage(): PiUltraContextUsage | undefined;
   dispose(): Promise<void>;
 }
 
@@ -239,6 +240,25 @@ export function attachPiUltraBridgeToSession(
   const activeAssistantRef: { current?: AssistantMessage } = {};
   const pendingSettledBatches: SettledToolPair[][] = [];
   const syntheticListeners = new Set<(event: AgentSessionEvent) => void>();
+  let reported: { modelId: string; usage?: PiUltraContextUsage } | undefined;
+
+  const contextReporter = (modelId: string) => {
+    if (reported?.modelId !== modelId) reported = { modelId };
+    const current = reported;
+    return (usage: PiUltraContextUsage) => {
+      // 切走又切回同一模型也不能接受旧回包。
+      if (current !== reported) return;
+      const previous = current.usage;
+      if (
+        previous?.tokens === usage.tokens &&
+        previous.contextWindow === usage.contextWindow &&
+        previous.estimated === usage.estimated
+      )
+        return;
+      current.usage = usage;
+      options.onContextUpdated?.();
+    };
+  };
 
   const syncCompactionOverride = (api: string | undefined) => {
     const disabledByCli = api === PI_ULTRA_API_ID || api === AGY_API_ID;
@@ -523,17 +543,6 @@ export function attachPiUltraBridgeToSession(
       session.agent?.state?.systemPrompt ?? ''
     );
 
-    const catalogEntry = findPiUltraModel(model.id) ?? {
-      id: model.id,
-      name: model.name,
-      thinkingLevels: ['low', 'medium', 'high'] as const,
-      defaultThinking: 'medium' as const,
-    };
-    const effectiveThinking = resolvePiUltraThinkingLevel(
-      catalogEntry,
-      streamOptions?.reasoning as PiUltraThinkingLevel | undefined
-    );
-
     const assistantMsg: AssistantMessage = {
       role: 'assistant',
       content: [],
@@ -543,7 +552,6 @@ export function attachPiUltraBridgeToSession(
       usage: zeroUsage(),
       stopReason: 'pending',
       timestamp: Date.now(),
-      thinkingLevel: effectiveThinking,
     };
     activeAssistantRef.current = assistantMsg;
     const tracker: ActiveTurnToolTracker = {
@@ -756,12 +764,20 @@ export function attachPiUltraBridgeToSession(
     };
 
     try {
+      const catalogEntry = findPiUltraModel(model.id);
+      if (!catalogEntry) throw new Error(`Google AI Ultra 试点目录中没有模型 ${model.id}`);
+      const effectiveThinking = resolvePiUltraThinkingLevel(
+        catalogEntry,
+        streamOptions?.reasoning ?? session.thinkingLevel
+      );
+      assistantMsg.thinkingLevel = effectiveThinking;
       const { binaryPath: customBinaryPath } = getPiUltraWorkerConfig();
       const resolvedBinary = resolvePiBinary(customBinaryPath);
       if (resolvedBinary.source === 'none' || !resolvedBinary.path) {
         throw new Error('未找到可用的本机官方 pi CLI 可执行文件');
       }
       const binaryPath = resolvedBinary.path;
+      const onContextUsage = contextReporter(model.id);
       const route = await ensureBridgeRoute();
       const bridgeExtensionPath = ensurePiUltraBridgeExtension(agentDir);
 
@@ -792,6 +808,7 @@ export function attachPiUltraBridgeToSession(
         images: promptInput.images,
         signal: streamOptions?.signal,
         onEvent: handleRpcEvent,
+        onContextUsage,
       });
 
       closeThinkingIfOpen();
@@ -865,13 +882,16 @@ export function attachPiUltraBridgeToSession(
   }
 
   return {
-    onModelChanged(api) {
+    onModelChanged(api, modelId = session.model?.id) {
       syncCompactionOverride(api);
+      if (api !== PI_ULTRA_API_ID || modelId !== reported?.modelId) reported = undefined;
       if (api !== PI_ULTRA_API_ID) {
         void closePiUltraSession(sessionId);
       }
     },
+    getContextUsage: () => reported?.usage,
     async dispose() {
+      reported = undefined;
       bridgeRoute?.close();
       bridgeRoute = undefined;
       bridgeRoutePromise = undefined;

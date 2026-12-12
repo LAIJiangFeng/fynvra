@@ -3,6 +3,7 @@ import {
   type FynvraSessionEvent,
   type FynvraSessionEventBody,
   isApprovalMode,
+  isStandardThinkingLevel,
   isThinkingLevel,
   normalizeThinkingLevel,
   parseRole,
@@ -14,6 +15,11 @@ import { parseAgyModelEntries } from '../agy/catalog';
 import type { AgyModelEntry } from '../agy/types';
 import { asRecord, isNonEmptyString } from '../guards';
 import { parseResolvedNetworkProxy, type ResolvedNetworkProxy } from '../networkProxy';
+import {
+  MAX_REASONING_EFFORTS,
+  parseReasoningEfforts,
+  type ReasoningEfforts,
+} from '../reasoningEfforts';
 import {
   type ApprovalDecision,
   type ApprovalKind,
@@ -49,7 +55,7 @@ export interface SessionIdentity {
 }
 
 /** 跨进程可序列化的模型描述（ARCHITECTURE §9.5）；worker 进程内再换成 agent-runtime 的 ResolvedModel。 */
-export interface ResolvedModelSpec {
+export interface ResolvedModelSpec extends ReasoningEfforts {
   providerId: string;
   api: string;
   baseUrl?: string;
@@ -72,10 +78,12 @@ export interface ResolvedModelSpec {
  * describe-models 的一项：按协议与模型 id 在 pi 内置目录里找；找不到就按目录里最接近的模型推断，
  * 再找不到时按协议兜底（看 reasoning 标记）
  */
-export interface ModelQuery {
+export interface ModelQuery extends ReasoningEfforts {
   api: string;
   modelId: string;
   reasoning?: boolean;
+  /** 仅描述能力时由 Main 按端点计算，实际请求由 worker 重新判断。 */
+  isRelay?: boolean;
 }
 
 /** models-described 的结果：成功时与 describe-models 的 models 一一对应、顺序相同 */
@@ -142,7 +150,8 @@ export interface PluginProviderSpec {
   api: string;
   baseUrl: string;
   apiKey: string;
-  models: { id: string; reasoning?: boolean }[];
+  models: (ReasoningEfforts &
+    Pick<ResolvedModelSpec, 'reasoning' | 'contextWindow' | 'maxOutput'> & { id: string })[];
 }
 
 /** 角色挂载的插件：agent 据此把调用栈里的路径对应到插件 id（识别插件按名字找了哪些模型服务） */
@@ -786,6 +795,13 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === 'boolean';
 }
 
+function parseEfforts(record: Record<string, unknown>): ReasoningEfforts | null {
+  const result = parseReasoningEfforts(record, { strict: true });
+  // 服务保存时已去重，跨进程的重复声明不再接受。
+  const raw = record.reasoningEfforts;
+  return Array.isArray(raw) && result?.reasoningEfforts?.length !== raw.length ? null : result;
+}
+
 function parseModelSpec(raw: unknown): ResolvedModelSpec | null {
   const record = asRecord(raw);
   if (!record) return null;
@@ -796,7 +812,9 @@ function parseModelSpec(raw: unknown): ResolvedModelSpec | null {
   }
   if (!isOptional(baseUrl, isNonEmptyString) || !isOptional(apiKey, isNonEmptyString)) return null;
   const level = normalizeThinkingLevel(thinking);
+  const efforts = parseEfforts(record);
   if (
+    !efforts ||
     (thinking !== undefined && !level) ||
     !isOptional(fastMode, isBoolean) ||
     !isOptional(reasoning, isBoolean)
@@ -807,6 +825,7 @@ function parseModelSpec(raw: unknown): ResolvedModelSpec | null {
     providerId,
     api,
     modelId,
+    ...efforts,
     ...(baseUrl !== undefined ? { baseUrl: baseUrl as string } : {}),
     ...(apiKey !== undefined ? { apiKey: apiKey as string } : {}),
     ...(level ? { thinking: level } : {}),
@@ -866,22 +885,36 @@ function parseModelQuery(raw: unknown): ModelQuery | null {
   if (!record) return null;
   const { api, modelId, reasoning } = record;
   if (!isNonEmptyString(api) || !isNonEmptyString(modelId)) return null;
-  if (!isOptional(reasoning, isBoolean)) return null;
-  return { api, modelId, ...(reasoning !== undefined ? { reasoning: reasoning as boolean } : {}) };
+  const efforts = parseEfforts(record);
+  if (!efforts || !isOptional(reasoning, isBoolean) || !isOptional(record.isRelay, isBoolean))
+    return null;
+  return {
+    api,
+    modelId,
+    ...efforts,
+    ...(reasoning !== undefined ? { reasoning: reasoning as boolean } : {}),
+    ...(typeof record.isRelay === 'boolean' ? { isRelay: record.isRelay } : {}),
+  };
 }
 
 /**
  * 档位都是 fynvra 认识的（含 max，别名 none 归一为 off）、归一后不重复；默认档位必须在可选集合里；
- * 来源可缺省，有就得是 catalog / fallback / inferred:<id>
+ * 只有远程声明才可能有额外档位。
  */
 function parseThinkingCapability(raw: unknown): ModelThinkingCapability | null {
   const record = asRecord(raw);
-  if (!record || !Array.isArray(record.thinkingLevels)) return null;
+  if (
+    !record ||
+    !Array.isArray(record.thinkingLevels) ||
+    record.thinkingLevels.length > MAX_REASONING_EFFORTS
+  )
+    return null;
   const thinkingLevels = parseList(
     record.thinkingLevels,
     (level) => normalizeThinkingLevel(level) ?? null
   );
   if (!thinkingLevels || new Set(thinkingLevels).size !== thinkingLevels.length) return null;
+  if (record.source !== 'remote' && !thinkingLevels.every(isStandardThinkingLevel)) return null;
   const capability: ModelThinkingCapability = { thinkingLevels };
   if (record.defaultThinking !== undefined) {
     const defaultThinking = normalizeThinkingLevel(record.defaultThinking);
@@ -994,11 +1027,15 @@ function parsePluginProvider(raw: unknown): PluginProviderSpec | null {
     if (models.length >= MAX_PLUGIN_PROVIDER_MODELS) break;
     const model = asRecord(entry);
     if (!model || !isNonEmptyString(model.id) || modelIds.has(model.id)) continue;
-    if (!isOptional(model.reasoning, isBoolean)) continue;
+    const efforts = parseEfforts(model);
+    if (!efforts || !isOptional(model.reasoning, isBoolean)) continue;
     modelIds.add(model.id);
     models.push({
       id: model.id,
+      ...efforts,
       ...(model.reasoning !== undefined ? { reasoning: model.reasoning as boolean } : {}),
+      ...(isPositiveInteger(model.contextWindow) ? { contextWindow: model.contextWindow } : {}),
+      ...(isPositiveInteger(model.maxOutput) ? { maxOutput: model.maxOutput } : {}),
     });
   }
   if (models.length === 0) return null;

@@ -10,6 +10,7 @@ import {
   type ProviderDraft,
   reasoningControl,
   setModelReasoning,
+  updateProviderDraft,
 } from './providerForm';
 
 const anthropicTemplate = findCatalogProvider('anthropic');
@@ -26,6 +27,35 @@ const saved: ModelProviderView = {
 };
 
 describe('providerForm', () => {
+  it('换协议、地址、账号或清除 key 不沿用旧档位，普通编辑和保存保留声明', () => {
+    const model = {
+      id: 'a',
+      name: '自定义',
+      reasoning: true,
+      contextWindow: 8192,
+      maxOutput: 2048,
+    };
+    const models = [
+      { ...model, reasoningEfforts: ['high', 'deep+'], defaultReasoningEffort: 'deep+' },
+    ];
+    const draft = draftFromProvider({ ...saved, models });
+    for (const patch of [
+      { api: 'openai-responses' as const },
+      { baseUrl: 'https://relay.example.com' },
+      { apiKey: 'other' },
+      { clearApiKey: true },
+    ]) {
+      const result = draftToUpsertInput(updateProviderDraft(draft, patch));
+      expect(result.ok && result.input.models).toEqual([model]);
+    }
+    const renamed = updateProviderDraft(draft, {
+      name: '新名称',
+      baseUrl: 'https://api.anthropic.com/',
+    });
+    const result = draftToUpsertInput(renamed);
+    expect(result.ok && result.input.models).toEqual(models);
+  });
+
   it('从目录模板起草：带上协议、官方地址与模型副本', () => {
     if (!anthropicTemplate) throw new Error('missing template');
     const draft = draftFromCatalog(anthropicTemplate);

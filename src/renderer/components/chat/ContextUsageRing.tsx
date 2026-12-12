@@ -129,6 +129,7 @@ export function ContextUsageRing({ sessionId }: { sessionId: string }) {
             )}
           />
         </div>
+        {meter.capacity && <p className="mt-2 text-xs tabular-nums">{meter.capacity}</p>}
         <p className="mt-2 text-muted-foreground text-xs leading-relaxed">{meter.caption}</p>
         {hasUsage && (
           <div

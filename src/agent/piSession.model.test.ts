@@ -5,12 +5,14 @@ import {
   type FauxProviderHandle,
   fauxAssistantMessage,
   fauxProvider,
+  type Message,
   type Model,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { FynvraSessionEvent } from '@fynvra/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FynvraSessionEvent, ThinkingLevel } from '@fynvra/core';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createModelRegistry } from './models';
 import { createPiSessionFactory } from './piSession';
 
 // 真实的 pi 会话（faux 模型）：单独成文件，不受其他用例对 createRoleSession 的 mock 影响。
@@ -49,6 +51,7 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
       resolveModel: async (spec) => ({
         runtime,
         model: faux.getModel(spec.modelId) as Model<string>,
+        windowSource: spec.modelId === 'faux-a' ? 'estimated' : 'catalog',
         ...(spec.thinking ? { thinking: spec.thinking } : {}),
       }),
     });
@@ -77,11 +80,11 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
     });
     const events: FynvraSessionEvent[] = [];
     session.subscribe((event) => events.push(event));
-    const requests: { model: string; reasoning?: string; messages: number }[] = [];
+    const requests: { model: string; reasoning?: string; messages: Message[] }[] = [];
     const answer =
       (text: string) =>
       (
-        context: { messages: unknown[] },
+        context: { messages: Message[] },
         options: SimpleStreamOptions | undefined,
         _state: unknown,
         model: Model<string>
@@ -89,20 +92,34 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
         requests.push({
           model: model.id,
           ...(options?.reasoning ? { reasoning: options.reasoning } : {}),
-          messages: context.messages.length,
+          messages: context.messages.filter(({ role }) => role === 'user' || role === 'assistant'),
         });
         return fauxAssistantMessage(text);
       };
     faux.setResponses([answer('from A'), answer('from B')]);
     try {
       await session.prompt('first question');
+      const latest = () => events.findLast((e) => e.type === 'context_runtime')?.snapshot.context;
+      expect(latest()).toMatchObject({ source: 'sdk', windowSource: 'estimated' });
       await session.setModel({
         providerId: 'fynvra-faux',
         api: faux.api,
         modelId: 'faux-b',
         thinking: 'high',
       });
+      expect(latest()).toMatchObject({
+        tokens: null,
+        contextWindow: 256_000,
+        source: 'unknown',
+        windowSource: 'catalog',
+      });
+      const next = events.length;
       await session.prompt('second question');
+      const updates = events.slice(next).filter((event) => event.type === 'context_runtime');
+      const live = updates.findIndex((e) => e.snapshot.context.source === 'live');
+      expect(live).toBeGreaterThan(0);
+      expect(updates.slice(0, live).every((e) => e.snapshot.context.tokens === null)).toBe(true);
+      expect(latest()?.source).toBe('sdk');
     } finally {
       await session.dispose();
     }
@@ -119,8 +136,12 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
       { model: 'faux-a' },
       { model: 'faux-b', reasoning: 'high' },
     ]);
-    // 第二轮比第一轮多出第一轮的回答与新问题：历史保留（第一轮的计数含 pi 自己的消息）
-    expect((requests[1]?.messages ?? 0) - (requests[0]?.messages ?? 0)).toBe(2);
+    // 切换模型时 pi 可能追加系统消息，只核对第二轮的对话历史与顺序。
+    expect(requests[1]?.messages).toMatchObject([
+      { role: 'user', content: [{ type: 'text', text: 'first question' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'from A' }] },
+      { role: 'user', content: [{ type: 'text', text: 'second question' }] },
+    ]);
     // pi 在 jsonl 里记下切换：重启后续写时 pi 也能读到
     const entries = (await readFile(sessionFile, 'utf8'))
       .trim()
@@ -134,6 +155,82 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
     expect(
       entries.filter((entry) => entry.type === 'thinking_level_change').at(-1)?.thinkingLevel
     ).toBe('high');
+  });
+
+  it('同一中转模型的两个真实会话在换档和恢复后仍各自发送原始 effort', async () => {
+    const registry = createModelRegistry(runtime);
+    const open = createPiSessionFactory({
+      agentDir: join(tmp, 'agent'),
+      resolveModel: registry.resolve,
+    });
+    const model = {
+      providerId: 'fynvra-relay',
+      api: 'openai-responses',
+      baseUrl: 'https://relay.invalid/v1',
+      apiKey: 'k',
+      modelId: 'gpt-6.3-astra',
+      reasoningEfforts: ['medium', 'max', 'max+', 'max++'],
+    };
+    const spawn = (sessionId: string, thinking: ThinkingLevel) =>
+      open({
+        identity: { sessionId, generation: 1 },
+        spec: {
+          role: {
+            id: 'worker',
+            name: 'Worker',
+            skillIds: [],
+            mcpServerIds: [],
+            tools: 'readonly',
+            approvalMode: 'full',
+          },
+          cwd: join(tmp, 'repo'),
+          sessionFile: join(tmp, 'agent', 'sessions', `${sessionId}.jsonl`),
+          compactionStrategy: 'native',
+          model: { ...model, thinking },
+          skills: [],
+          mcpServers: [],
+          worker: false,
+          roles: [],
+        },
+        host: null,
+        workerHost: null,
+      });
+    const requests: unknown[] = [];
+    const stream = runtime.streamSimple.bind(runtime);
+    const intercept = vi
+      .spyOn(runtime, 'streamSimple')
+      .mockImplementation((selected, context, options) =>
+        stream(selected, context, {
+          ...options,
+          onPayload: (payload) => {
+            requests.push(payload);
+            throw new Error('请求已截获');
+          },
+        })
+      );
+    let a = await spawn('extra-a', 'effort:max+');
+    const b = await spawn('extra-b', 'effort:max++');
+    try {
+      await a.prompt('first');
+      await b.prompt('second');
+      await a.setModel({ ...model, thinking: 'max' });
+      await a.prompt('third');
+      await a.setModel({ ...model, thinking: 'effort:max++' });
+      await a.prompt('fourth');
+      await b.prompt('fifth');
+      await a.dispose();
+      a = await spawn('extra-a', 'effort:max++');
+      await a.prompt('last');
+      expect(requests).toEqual(
+        ['max+', 'max++', 'max', 'max++', 'max++', 'max++'].map((effort) =>
+          expect.objectContaining({ reasoning: expect.objectContaining({ effort }) })
+        )
+      );
+    } finally {
+      intercept.mockRestore();
+      await a.dispose();
+      await b.dispose();
+    }
   });
 
   it("switches to pi's max level and pi sends and records max", async () => {

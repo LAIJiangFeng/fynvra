@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from '@fynvra/core';
+import { isStandardThinkingLevel, type ThinkingLevel, thinkingLevelName } from '@fynvra/core';
 import { supportsFastMode } from '@shared/modelFast';
 import {
   type ModelOption,
@@ -17,13 +17,18 @@ export interface ThinkingChoice {
   hint: string;
 }
 
+/** 仅标准档位查字典，服务自定义名称只作纯文本显示。 */
+export function thinkingChoice(value: ThinkingLevel, t: T): ThinkingChoice {
+  if (!isStandardThinkingLevel(value)) {
+    const label = thinkingLevelName(value);
+    return { value, label, hint: label };
+  }
+  return { value, label: t(`thinking.levels.${value}`), hint: t(`thinking.hints.${value}`) };
+}
+
 /** 档位控件只渲染模型自己的档位（sessions:model-options 给的数组），顺序不变；角色编辑器也用它 */
 export function thinkingChoices(levels: readonly ThinkingLevel[], t: T): ThinkingChoice[] {
-  return levels.map((level) => ({
-    value: level,
-    label: t(`thinking.levels.${level}`),
-    hint: t(`thinking.hints.${level}`),
-  }));
+  return levels.map((value) => thinkingChoice(value, t));
 }
 
 type ModelRef = Pick<SessionModelRef, 'providerId' | 'modelId'>;
@@ -88,13 +93,23 @@ export function defaultModelChoice({
   return provider && model ? chooseModel({ provider, model }) : undefined;
 }
 
-/** 会话实际用的档位：会话自己的，缺省用角色的，再按模型能力落定（worker 也这么定） */
+/** 刷新能力后也保留会话的显式选择；只有隐式角色偏好才回落到模型默认值。 */
 export function effectiveThinking(
   model: ModelOption | undefined,
   sessionThinking?: ThinkingLevel,
   roleThinking?: ThinkingLevel
 ): ThinkingLevel | undefined {
-  return model ? pickThinkingLevel(model, sessionThinking ?? roleThinking) : sessionThinking;
+  return sessionThinking ?? (model ? pickThinkingLevel(model, roleThinking) : undefined);
+}
+
+export function unavailableThinking(
+  model: ModelOption | undefined,
+  thinking?: ThinkingLevel
+): boolean {
+  if (!model || !thinking) return false;
+  return model.thinkingLevels.length === 0
+    ? thinking !== 'off'
+    : !model.thinkingLevels.includes(thinking);
 }
 
 /** 搜索：服务名命中保留整组，否则只留模型名或 id 命中的；忽略大小写与首尾空白 */
@@ -126,30 +141,6 @@ export function modelLabel(
   return {
     provider: found?.provider.name ?? ref.providerId,
     model: found?.model.name ?? ref.modelId,
-    ...(thinking ? { thinking } : {}),
+    ...(thinking ? { thinking: thinkingLevelName(thinking) } : {}),
   };
-}
-
-/**
- * 拉取面板里一个远程模型的档位（只有 sessions:model-options 已经描述过的才有）：本服务存过的就用它；
- * 别的同协议服务存过、而且是按目录或按目录推断来的也能借——这两种与设置里的推理标记无关。
- * 按协议兜底的（fallback）取决于那个服务的推理标记，不借；表单里改了协议时，本服务存的条目也不算。
- */
-export function describedThinking(
-  providers: readonly ModelProviderOption[],
-  {
-    api,
-    modelId,
-    providerId,
-  }: { api: ModelProviderOption['api']; modelId: string; providerId?: string }
-): ModelOption | undefined {
-  const own = providers.find((provider) => provider.providerId === providerId);
-  const saved = own?.api === api ? own.models.find((model) => model.id === modelId) : undefined;
-  if (saved) return saved;
-  for (const provider of providers) {
-    if (provider.api !== api) continue;
-    const model = provider.models.find((candidate) => candidate.id === modelId);
-    if (model?.source && model.source !== 'fallback') return model;
-  }
-  return undefined;
 }

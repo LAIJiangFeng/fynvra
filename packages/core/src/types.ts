@@ -12,10 +12,11 @@ export type ApprovalMode = 'supervised' | 'auto-edits' | 'full';
 export type ToolPolicy = 'all' | 'readonly' | 'orchestrator';
 
 /**
- * 模型思考档位，由低到高；与 pi 的档位同一组（含 `max`）。每个模型实际可选哪些由 pi 的模型目录决定。
+ * pi 原生思考档位，由低到高；各模型另可声明自己的 HTTP effort。
  * OpenAI 把「关闭」叫 `none`：外部输入经 `normalizeThinkingLevel` 归一为 `off`。
  */
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type StandardThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ThinkingLevel = StandardThinkingLevel | `effort:${string}`;
 
 /** 角色 = 系统提示词 + 技能 + MCP + 模型 / 思考档位 + 工具策略 + 审批档位，每个 agent 会话挂一个。 */
 export interface Role {
@@ -303,10 +304,11 @@ export interface ContextRuntimeSnapshot {
   context: {
     tokens: number | null;
     contextWindow: number;
-    source: 'sdk' | 'unknown';
+    /** 按实际管理上下文的 Pi SDK 或 CLI 估算；实时输入与压缩后的临时估算只用于展示。 */
+    source: 'sdk' | 'cli' | 'live' | 'compaction' | 'unknown';
     compactionThresholdTokens?: number;
-    /** Where contextWindow came from; `estimated` = inferred / fallback, not shown as the real window. */
-    windowSource?: 'settings' | 'catalog' | 'estimated';
+    /** SDK 窗口与模型配置不同时单独标记；推断窗口不能显示为真实上限。 */
+    windowSource?: 'settings' | 'catalog' | 'estimated' | 'sdk' | 'cli';
   };
   compaction?: CompactionState;
   retry?: RetryState;

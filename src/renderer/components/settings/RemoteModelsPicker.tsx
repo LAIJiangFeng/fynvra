@@ -1,7 +1,8 @@
+import { thinkingLevelName } from '@fynvra/core';
 import type { ModelOption } from '@shared/types/chat';
 import type { ModelEntry, RemoteModelEntry } from '@shared/types/llm';
 import { Loader2, RefreshCw, Search, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react';
 import { thinkingSourceNote } from '@/components/chat/ModelPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,9 +12,9 @@ import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { useProvidersStore } from '@/stores/providers';
-import { describedThinking } from '@/stores/sessions/modelChoice';
 import { InlineMessage, WarningList } from './common';
 import {
+  effortUpdates,
   filterRemoteModels,
   invertVisible,
   type MergeResult,
@@ -21,6 +22,7 @@ import {
   mergeSummary,
   pickedModels,
   type RemoteModelsRequest,
+  savedModelOptions,
   selectAllVisible,
   toggleSelected,
 } from './remoteModels';
@@ -36,8 +38,7 @@ type Notice = { tone: 'success' | 'muted' | 'error'; text: string };
 /**
  * 服务弹窗里的「拉取模型列表」面板。挂载时按 request 请求一次；「重新拉取 / 重试」交给父组件按表单当前的
  * 协议、地址与 key 重新算 request、换 key 重新挂载。勾选的模型经 onAdd 合并进表单，随「保存」提交。
- * 「推理」徽标先看 sessions:model-options（worker 按 pi 目录与推断给的档位，弹窗挂载时已读）里描述过的，
- * 没描述过的模型（还没存进任何可用服务）才退回 Main 按设置页内置目录给的 reasoning。
+ * 「推理」徽标优先用本次拉取的声明，未声明时看本服务已保存的档位，再退回内置目录。
  */
 export function RemoteModelsPicker({
   request,
@@ -57,8 +58,7 @@ export function RemoteModelsPicker({
   closeLabel?: string;
 }) {
   const listRemoteModels = useProvidersStore((state) => state.listRemoteModels);
-  const savedProviders = useProvidersStore((state) => state.providers);
-  const described = useProvidersStore((state) => state.modelOptions?.options ?? null);
+  const described = useProvidersStore((state) => state.modelOptions);
   const [load, setLoad] = useState<LoadState>(() =>
     request.ok ? { phase: 'loading' } : { phase: 'failed', error: request.error }
   );
@@ -67,12 +67,24 @@ export function RemoteModelsPicker({
   const [notice, setNotice] = useState<Notice | null>(null);
   const t = useT();
 
+  // 拉取期间可能增删过模型；按响应到达时的草稿刷新，不重新请求。
+  const refreshExisting = useEffectEvent((models: RemoteModelEntry[]) => {
+    const updates = effortUpdates(models, current);
+    if (!updates.length) return;
+    onAdd(updates);
+    setNotice({
+      tone: 'success',
+      text: t('settings.remoteModels.refreshed', { count: updates.length }),
+    });
+  });
+
   // request 每次挂载固定不变：只请求一次；关掉弹窗或重新拉取后，迟到的回答丢弃
   useEffect(() => {
     if (!request.ok) return;
     let active = true;
     void listRemoteModels(request.input).then((result) => {
       if (!active) return;
+      if (result.ok) refreshExisting(result.models);
       setLoad(
         result.ok
           ? {
@@ -98,15 +110,7 @@ export function RemoteModelsPicker({
   const picked = pickedModels(models, selected);
   const visibleNew = visible.filter((model) => !model.alreadyAdded);
   const addedCount = models.filter((model) => model.alreadyAdded).length;
-  // 档位按表单当前的协议查；已保存的服务带 id，它自己存过的条目优先
-  const providerId = request.ok ? request.input.providerId : undefined;
-  const api = request.ok
-    ? (request.input.draft?.api ?? savedProviders.find((saved) => saved.id === providerId)?.api)
-    : undefined;
-  const thinkingOf = (modelId: string) =>
-    described && api
-      ? describedThinking(described, { api, modelId, ...(providerId ? { providerId } : {}) })
-      : undefined;
+  const saved = savedModelOptions(request, described);
 
   const add = (entries: RemoteModelEntry[]) => {
     const result = onAdd(entries);
@@ -213,7 +217,7 @@ export function RemoteModelsPicker({
               <RemoteModelRow
                 key={model.id}
                 model={model}
-                thinking={thinkingOf(model.id)}
+                thinking={saved?.find((entry) => entry.id === model.id)}
                 checked={checked.has(model.id)}
                 onCheckedChange={(on) => setSelected((ids) => toggleSelected(ids, model.id, on))}
               />
@@ -262,10 +266,26 @@ export function RemoteModelsPicker({
   );
 }
 
-/**
- * 「推理」徽标的悬停提示；null 表示不显示徽标。describe-models 描述过的以它为准（列出档位与来源），
- * 没描述过的看 Main 按设置页内置目录给的 reasoning
- */
+function servedTitle(t: T, levels: string, fallback?: string) {
+  return fallback
+    ? t('settings.remoteModels.servedDefault', { levels, fallback })
+    : t('settings.remoteModels.servedLevels', { levels });
+}
+
+/** 不支持调节强度不等于不能推理。 */
+export function EffortBadge({ efforts, fallback }: { efforts: string[]; fallback?: string }) {
+  const t = useT();
+  if (!efforts.length)
+    return <Badge variant="outline">{t('settings.remoteModels.noEfforts')}</Badge>;
+  const title = servedTitle(t, efforts.join(' / '), fallback);
+  return (
+    <Badge variant="outline" title={title}>
+      {t('settings.remoteModels.reasoning')}
+    </Badge>
+  );
+}
+
+/** 服务未声明档位时的悬停提示；null 表示不显示徽标。 */
 function reasoningBadgeTitle(
   model: RemoteModelEntry,
   thinking: ModelOption | undefined,
@@ -273,11 +293,13 @@ function reasoningBadgeTitle(
 ): string | null {
   if (thinking) {
     if (thinking.thinkingLevels.length === 0) return null;
+    const levels = thinking.thinkingLevels.map(thinkingLevelName).join(' / ');
+    if (thinking.source === 'remote') {
+      const fallback = thinking.defaultThinking;
+      return servedTitle(t, levels, fallback && thinkingLevelName(fallback));
+    }
     const from = thinkingSourceNote(thinking.source, t) ?? t('settings.remoteModels.catalog');
-    return t('settings.remoteModels.levels', {
-      from,
-      levels: thinking.thinkingLevels.join(' / '),
-    });
+    return t('settings.remoteModels.levels', { from, levels });
   }
   return model.reasoning ? t('settings.remoteModels.catalogReasoning') : null;
 }
@@ -319,10 +341,14 @@ function RemoteModelRow({
           <span className="font-mono text-xs">{model.id}</span>
           {named && <span className="ml-2 text-muted-foreground text-xs">{model.name}</span>}
         </span>
-        {reasoningTitle && (
-          <Badge variant="outline" title={reasoningTitle}>
-            {t('settings.remoteModels.reasoning')}
-          </Badge>
+        {model.reasoningEfforts ? (
+          <EffortBadge efforts={model.reasoningEfforts} fallback={model.defaultReasoningEffort} />
+        ) : (
+          reasoningTitle && (
+            <Badge variant="outline" title={reasoningTitle}>
+              {t('settings.remoteModels.reasoning')}
+            </Badge>
+          )
         )}
         {model.alreadyAdded && <Badge>{t('common.added')}</Badge>}
       </label>

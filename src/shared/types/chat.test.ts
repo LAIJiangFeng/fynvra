@@ -92,7 +92,13 @@ describe('approval modes', () => {
 
 describe('thinking source', () => {
   it('accepts catalog, fallback and inferred:<catalog model id>', () => {
-    for (const source of ['catalog', 'fallback', 'inferred:claude-opus-4-8', 'inferred:gpt-5.6']) {
+    for (const source of [
+      'remote',
+      'catalog',
+      'fallback',
+      'inferred:claude-opus-4-8',
+      'inferred:gpt-5.6',
+    ]) {
       expect(isThinkingSource(source)).toBe(true);
     }
     for (const source of ['inferred:', 'inferred: gpt', 'Catalog', 'guess', '', 1, null, {}]) {
@@ -107,6 +113,7 @@ describe('thinking source', () => {
     });
     expect(describeThinkingSource('fallback')).toEqual({ kind: 'fallback' });
     expect(describeThinkingSource('catalog')).toBeUndefined();
+    expect(describeThinkingSource('remote')).toBeUndefined();
     expect(describeThinkingSource(undefined)).toBeUndefined();
   });
 });

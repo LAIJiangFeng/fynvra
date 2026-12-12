@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isThinkingLevel, type ThinkingLevel } from '@fynvra/core';
+import { isStandardThinkingLevel, isThinkingLevel, type ThinkingLevel } from '@fynvra/core';
 import {
   AGY_API_ID,
   AGY_CONTEXT_WINDOW,
@@ -21,6 +21,8 @@ import {
   PI_ULTRA_RUNTIME_PROVIDER_ID,
 } from '@shared/piUltra/constants';
 import type { PiUltraModelEntry } from '@shared/piUltra/types';
+import { modelReasoning } from '@shared/reasoningEfforts';
+import type { ModelEntry } from '@shared/types/llm';
 import { translate } from '../../i18n';
 import { getProviderStore } from '../../ipc/providers';
 import type { ModelRef, ModelResolver } from '../agentHost/types';
@@ -78,6 +80,9 @@ export function createModelResolver(
 
   return {
     async resolve(ref: RoleModelRef | undefined) {
+      if (ref?.thinking !== undefined && !isThinkingLevel(ref.thinking)) {
+        return { ok: false, error: 'invalid thinking level' };
+      }
       if (ref?.providerId === AGY_PROVIDER_ID) {
         return resolveAgyRef(agy, ref);
       }
@@ -116,10 +121,25 @@ function resolveAgyRef(agy: AgyModelSource | undefined, ref: RoleModelRef): Reso
       error: translate('providers.modelMissing', { name: AGY_PROVIDER_NAME, model: ref.modelId }),
     };
   }
+  if (!supportsCliThinking(entry, ref.thinking)) {
+    return { ok: false, error: `model ${entry.id} does not support this thinking level` };
+  }
   return toAgySpec(entry.id, ref.thinking);
 }
 
-function toAgySpec(modelId: string, thinking?: unknown): ResolveResult {
+function supportsCliThinking(
+  entry: AgyModelEntry | PiUltraModelEntry,
+  thinking?: ThinkingLevel
+): boolean {
+  const levels: readonly string[] = entry.thinkingLevels;
+  return (
+    thinking === undefined ||
+    (isStandardThinkingLevel(thinking) &&
+      (levels.includes(thinking) || (!levels.length && thinking === 'off')))
+  );
+}
+
+function toAgySpec(modelId: string, thinking?: ThinkingLevel): ResolveResult {
   return {
     ok: true,
     model: {
@@ -128,7 +148,7 @@ function toAgySpec(modelId: string, thinking?: unknown): ResolveResult {
       modelId,
       contextWindow: AGY_CONTEXT_WINDOW,
       maxOutput: AGY_MAX_OUTPUT,
-      ...(isThinkingLevel(thinking) ? { thinking } : {}),
+      ...(thinking ? { thinking } : {}),
     },
     ref: { providerId: AGY_PROVIDER_ID, modelId },
   };
@@ -158,10 +178,13 @@ function resolvePiUltraRef(
       }),
     };
   }
+  if (!supportsCliThinking(entry, ref.thinking)) {
+    return { ok: false, error: `model ${entry.id} does not support this thinking level` };
+  }
   return toPiUltraSpec(entry.id, ref.thinking);
 }
 
-function toPiUltraSpec(modelId: string, thinking?: unknown): ResolveResult {
+function toPiUltraSpec(modelId: string, thinking?: ThinkingLevel): ResolveResult {
   return {
     ok: true,
     model: {
@@ -170,7 +193,7 @@ function toPiUltraSpec(modelId: string, thinking?: unknown): ResolveResult {
       modelId,
       contextWindow: PI_ULTRA_CONTEXT_WINDOW,
       maxOutput: PI_ULTRA_MAX_OUTPUT,
-      ...(isThinkingLevel(thinking) ? { thinking } : {}),
+      ...(thinking ? { thinking } : {}),
     },
     ref: { providerId: PI_ULTRA_PROVIDER_ID, modelId },
   };
@@ -183,13 +206,14 @@ function resolveRef(providers: StoredProvider[], ref: RoleModelRef): ResolveResu
   }
   if (!provider.enabled)
     return { ok: false, error: translate('providers.providerDisabled', { name: provider.name }) };
-  if (!provider.models.some((model) => model.id === ref.modelId)) {
+  const entry = provider.models.find((model) => model.id === ref.modelId);
+  if (!entry) {
     return {
       ok: false,
       error: translate('providers.modelMissing', { name: provider.name, model: ref.modelId }),
     };
   }
-  return toSpec(provider, ref.modelId, ref.thinking, ref.fastMode);
+  return toSpec(provider, entry, ref.thinking, ref.fastMode);
 }
 
 function resolveDefault(
@@ -199,7 +223,7 @@ function resolveDefault(
 ): ResolveResult {
   for (const provider of providers) {
     const [model] = provider.models;
-    if (provider.enabled && provider.apiKey && model) return toSpec(provider, model.id);
+    if (provider.enabled && provider.apiKey && model) return toSpec(provider, model);
   }
   if (agy?.enabled()) {
     const first = agy.offeredModels()[0];
@@ -217,16 +241,15 @@ function resolveDefault(
 
 function toSpec(
   provider: StoredProvider,
-  modelId: string,
-  thinking?: unknown,
+  entry: ModelEntry,
+  thinking?: ThinkingLevel,
   fastMode?: unknown
 ): ResolveResult {
   const { apiKey } = provider;
   if (!apiKey)
     return { ok: false, error: translate('providers.noApiKeyFor', { name: provider.name }) };
   const baseUrl = resolveBaseUrl(provider.api, provider.baseUrl);
-  // 设置里的真实窗口（用户填写或服务端、导入带来的），worker 优先于 pi 目录使用
-  const entry = provider.models.find((model) => model.id === modelId);
+  const modelId = entry.id;
   return {
     ok: true,
     model: {
@@ -235,9 +258,10 @@ function toSpec(
       baseUrl,
       apiKey,
       modelId,
-      ...(entry?.contextWindow ? { contextWindow: entry.contextWindow } : {}),
-      ...(entry?.maxOutput ? { maxOutput: entry.maxOutput } : {}),
-      ...(isThinkingLevel(thinking) ? { thinking } : {}),
+      ...modelReasoning(entry),
+      ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
+      ...(entry.maxOutput ? { maxOutput: entry.maxOutput } : {}),
+      ...(thinking ? { thinking } : {}),
       // Main 也在这里校验协议：切到不支持 Fast 的服务时清掉，不把旧开关带进请求
       ...(fastMode === true && supportsFastMode(provider.api) ? { fastMode: true } : {}),
     },

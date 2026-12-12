@@ -1,3 +1,4 @@
+import { thinkingLevelName } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { type AgentWorkerEvent, parseAgentCommand } from '@shared/types/agent';
 import { closeHostMcp } from './agy/hostMcp';
@@ -43,7 +44,7 @@ const pluginLookups = createPluginLookupTracker((pluginId, name) => {
 
 let models: Promise<ModelRegistry> | undefined;
 const modelRegistry = (): Promise<ModelRegistry> =>
-  (models ??= createWorkerModelRuntime(agentDir).then((runtime) => {
+  (models ??= createWorkerModelRuntime(agentDir, fetch).then((runtime) => {
     try {
       pluginLookups.instrument(runtime);
     } catch {
@@ -55,7 +56,7 @@ const supervisor = new SessionSupervisor({
   post,
   openSession: createPiSessionFactory({
     agentDir,
-    resolveModel: async (spec) => (await modelRegistry()).resolve(spec),
+    resolveModel: async (spec, preferred) => (await modelRegistry()).resolve(spec, preferred),
     registerPlugins: (refs) => pluginLookups.register(refs),
     // 失败只记 warning，不让会话启动失败；只记服务 id，不记地址与 key
     exposePluginProviders: async (providers) => {
@@ -74,11 +75,11 @@ const supervisor = new SessionSupervisor({
     onContextLog: (message) => log('info', `context ${message}`),
     onListenerError: (error) =>
       log('error', `session event listener failed: ${errorMessage(error)}`),
-    // 只写协议、模型、档位与请求地址（去掉 userinfo 与 query），不写 key
+    // 只写协议、模型与选中的档位，端点路径也可能含凭证。
     onModelSelected: (sessionId, { model, thinking }) =>
       log(
         'info',
-        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinking}` : ''} → ${endpointOf(model.baseUrl)}`
+        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinkingLevelName(thinking)}` : ''}`
       ),
   }),
   describeModels: async (queries) => {
@@ -96,15 +97,6 @@ const supervisor = new SessionSupervisor({
     await closePiUltraBridgeServer();
   },
 });
-
-function endpointOf(baseUrl: string): string {
-  try {
-    const url = new URL(baseUrl);
-    return `${url.origin}${url.pathname}`;
-  } catch {
-    return '(invalid base URL)';
-  }
-}
 
 let exiting = false;
 function exit(): void {

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyAuthProbe,
   extractModelsFromSessionNew,
-  nearestThinkingLevel,
   parseAgyModelEntries,
   parseSemver,
   versionAtLeast,
@@ -48,6 +47,7 @@ describe('extractModelsFromSessionNew', () => {
         { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
         { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
         { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Neon)' },
+        { modelId: 'gemini-pro-orchestrator-effort:custom', name: '仅 HTTP 使用' },
         { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
         { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
         { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
@@ -79,7 +79,7 @@ describe('extractModelsFromSessionNew', () => {
       {
         id: 'claude-opus-5-5',
         name: 'Claude Opus 5.5',
-        thinkingLevels: ['low', 'medium', 'high'],
+        thinkingLevels: ['low', 'medium', 'high', 'max'],
         defaultThinking: 'medium',
       },
     ]);
@@ -111,17 +111,13 @@ describe('classifyAuthProbe', () => {
     ).toEqual({ status: 'signed-in', version: '1.5.26', models: [] });
   });
 
-  it('picks nearest supported thinking level and validates persisted entries', () => {
-    expect(nearestThinkingLevel('medium', ['low', 'high'])).toBe('low');
-    expect(nearestThinkingLevel('xhigh', ['low', 'high'])).toBe('high');
-    expect(nearestThinkingLevel('high', [])).toBeUndefined();
-
+  it('保留缓存中的 max，过滤无效档位和 HTTP 专用的默认档位', () => {
     const parsed = parseAgyModelEntries([
       {
         id: 'gemini-4-neon',
         name: 'Neon',
-        thinkingLevels: ['low', 'high'],
-        defaultThinking: 'bad',
+        thinkingLevels: ['low', 'high', 'max', 'bad', 'effort:custom'],
+        defaultThinking: 'effort:custom',
       },
       { id: 'gemini-4-neon', name: 'Duplicate' },
       { id: '' },
@@ -130,7 +126,7 @@ describe('classifyAuthProbe', () => {
       {
         id: 'gemini-4-neon',
         name: 'Neon',
-        thinkingLevels: ['low', 'high'],
+        thinkingLevels: ['low', 'high', 'max'],
         defaultThinking: 'high',
       },
     ]);

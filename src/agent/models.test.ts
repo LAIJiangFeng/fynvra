@@ -11,10 +11,13 @@ import {
 import { stream, streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as streamResponses } from '@earendil-works/pi-ai/api/openai-responses';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { piModelSelection } from '@fynvra/agent-runtime';
 import type { ThinkingLevel } from '@fynvra/core';
+import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { ModelQuery } from '@shared/types/agent';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { setAgyWorkerConfig } from './agy/workerConfig';
 import {
   createModelRegistry,
   createWorkerModelRuntime,
@@ -217,14 +220,15 @@ describe('createModelRegistry', () => {
     });
     expect(bare.windowSource).toBe('catalog');
     expect(bare.model.contextWindow).toBe(272_000);
-    // 写了 openai/ 前缀：第 1 步同协议完全同名就命中 openrouter 的条目
+    // 即使同协议网关恰好列了完整别名，也优先使用官方规格，不继承网关配置。
     const routed = await registry.resolve({
       ...relay,
       api: 'openai-completions',
       modelId: 'openai/gpt-6-sol',
     });
     expect(routed.windowSource).toBe('catalog');
-    expect(routed.model.contextWindow).toBe(1_050_000);
+    expect(routed.model.contextWindow).toBe(272_000);
+    expect(routed.model.compat).toBeUndefined();
     expect(runtime.getModels().find((model) => model.id === 'openai/gpt-6-sol')?.provider).toBe(
       'openrouter'
     );
@@ -468,6 +472,245 @@ describe('createModelRegistry', () => {
   });
 });
 
+describe('服务声明的真实 effort', () => {
+  const relay = {
+    providerId: KEY_A,
+    baseUrl: 'https://relay.invalid/v1',
+    apiKey: 'k',
+    modelId: 'gpt-6.3-astra',
+    reasoningEfforts: ['none', 'high', 'max', 'max+', 'max++'],
+  };
+  const context = { messages: [{ role: 'user' as const, content: 'hi', timestamp: 0 }] };
+
+  it.each(['openai-responses', 'openai-completions'])(
+    '%s 每档按原文发送，独立选择互不污染',
+    async (api) => {
+      const registry = createModelRegistry(runtime);
+      const spec = { ...relay, api, defaultReasoningEffort: 'high' };
+      const levels = ['off', 'high', 'max', 'effort:max+', 'effort:max++'] as const;
+      expect(registry.describe({ ...spec, isRelay: true })).toEqual({
+        thinkingLevels: levels,
+        defaultThinking: 'high',
+        source: 'remote',
+      });
+      const selections = await Promise.all(
+        levels.map(async (thinking) => {
+          const resolved = await registry.resolve({ ...spec, thinking });
+          expect(resolved.thinking).toBe(thinking);
+          return piModelSelection(resolved, resolved.thinking);
+        })
+      );
+      const payloads: unknown[] = [];
+      for (const { model, thinking } of selections) {
+        const result = await runtime
+          .streamSimple(model, context, {
+            ...(thinking && thinking !== 'off' ? { reasoning: thinking } : {}),
+            onPayload: (payload) => {
+              payloads.push(payload);
+              throw new Error('请求已截获');
+            },
+          })
+          .result();
+        expect(result.errorMessage).toContain('请求已截获');
+      }
+      expect(payloads).toEqual(
+        relay.reasoningEfforts.map((effort) =>
+          expect.objectContaining(
+            api === 'openai-responses'
+              ? { reasoning: expect.objectContaining({ effort }) }
+              : { reasoning_effort: effort }
+          )
+        )
+      );
+      expect(runtime.getModel(KEY_A, relay.modelId)?.thinkingLevelMap?.max).toBe('max');
+      const resolved = await registry.resolve(spec, 'medium');
+      expect(resolved.thinking).toBe('high');
+      await expect(registry.resolve({ ...spec, thinking: 'effort:max+++' })).rejects.toThrow(
+        'max+++; supported: off, high, max, max+, max++'
+      );
+      const complete = vi
+        .spyOn(runtime, 'completeSimple')
+        .mockImplementation((model, input, options) =>
+          runtime
+            .streamSimple(model, input, {
+              ...options,
+              onPayload: (payload) => {
+                payloads.push(payload);
+                throw new Error('补全已截获');
+              },
+            })
+            .result()
+        );
+      try {
+        const input = { systemPrompt: 's', prompt: 'p', maxTokens: 128 };
+        const signal = new AbortController().signal;
+        await expect(
+          completeText(resolved, { ...input, thinking: 'effort:max+' }, signal)
+        ).rejects.toThrow('补全已截获');
+        expect(payloads.at(-1)).toMatchObject(
+          api === 'openai-responses'
+            ? { reasoning: { effort: 'max+' } }
+            : { reasoning_effort: 'max+' }
+        );
+        await expect(
+          completeText(resolved, { ...input, thinking: 'effort:unknown' }, signal)
+        ).rejects.toThrow('does not support thinking unknown');
+        expect(complete).toHaveBeenCalledTimes(1);
+      } finally {
+        complete.mockRestore();
+      }
+    }
+  );
+
+  it('选择服务默认值，缺省优先 medium，空声明不再推断；官方、无声明和其他协议不接受扩展', async () => {
+    const registry = createModelRegistry(runtime);
+    const spec = { ...relay, api: 'openai-responses' };
+    expect((await registry.resolve({ ...spec, defaultReasoningEffort: 'max+' })).thinking).toBe(
+      'effort:max+'
+    );
+    expect((await registry.resolve({ ...spec, defaultReasoningEffort: 'none' })).thinking).toBe(
+      'off'
+    );
+    expect(
+      (await registry.resolve({ ...spec, reasoningEfforts: ['max+', 'medium', 'max'] })).thinking
+    ).toBe('medium');
+    expect((await registry.resolve({ ...spec, reasoningEfforts: ['low', 'max'] })).thinking).toBe(
+      'low'
+    );
+    const mixed = await registry.resolve({
+      ...spec,
+      reasoningEfforts: ['max+', 'max', 'deep', 'low'],
+    });
+    expect(mixed.thinkingLevels).toEqual(['effort:max+', 'max', 'effort:deep', 'low']);
+    expect(mixed.thinking).toBe('low');
+    const onlyExtra = await registry.resolve({ ...spec, reasoningEfforts: ['max+', 'max++'] });
+    expect(onlyExtra.thinking).toBe('effort:max+');
+    expect(() => piModelSelection(onlyExtra, 'max')).toThrow('max; supported: max+, max++');
+    expect(registry.describe({ ...spec, reasoningEfforts: [] })).toEqual({
+      thinkingLevels: [],
+      source: 'remote',
+    });
+    expect(registry.describe(spec).thinkingLevels).toEqual(['off', 'high', 'max']);
+    for (const patch of [
+      { baseUrl: 'https://api.openai.com/v1/' },
+      { api: 'openai-completions', baseUrl: 'https://api.openai.com' },
+      { reasoningEfforts: [] },
+      { reasoningEfforts: undefined },
+      { api: 'google-generative-ai', modelId: 'gemini-pro-latest' },
+      { api: 'openai-completions', modelId: 'Ling-3.0-flash' },
+      { api: 'anthropic-messages', modelId: 'claude-opus-5-5' },
+    ]) {
+      await expect(
+        registry.resolve({ ...spec, ...patch, thinking: 'effort:max+' })
+      ).rejects.toThrow(/does not support thinking max\+/);
+    }
+  });
+
+  it('插件按服务注册真实的标准映射，不借用其他服务的声明', async () => {
+    const registry = createModelRegistry(runtime);
+    const api = 'openai-responses';
+    const modelId = 'unique-alias-123';
+    const exposed = await registry.exposeProviders([
+      {
+        ...relay,
+        id: 'my-alias',
+        name: 'Alias',
+        api,
+        models: [
+          {
+            id: modelId,
+            reasoningEfforts: ['none', 'max', 'max+'],
+            contextWindow: 8192,
+            maxOutput: 16_384,
+          },
+        ],
+      },
+    ]);
+    expect(exposed.skipped).toEqual([]);
+    expect(runtime.getModel('my-alias', modelId)).toMatchObject({
+      contextWindow: 8192,
+      maxTokens: 8192,
+      thinkingLevelMap: { off: 'none', medium: null, max: 'max' },
+    });
+    expect(registry.describe({ api, modelId })).toEqual({ thinkingLevels: [], source: 'fallback' });
+    await registry.exposeProviders([]);
+  });
+
+  it('Anthropic 标准集合按声明发送，官方保留内联缓存优化，不把仅预算模型当作支持 effort', async () => {
+    const registry = createModelRegistry(runtime);
+    const spec = {
+      ...relay,
+      api: 'anthropic-messages',
+      modelId: 'claude-opus-5-5',
+      reasoningEfforts: ['minimal', 'low', 'high', 'max'],
+    };
+    expect(registry.describe(spec)).toEqual({
+      thinkingLevels: ['low', 'high', 'max'],
+      defaultThinking: 'low',
+      source: 'remote',
+    });
+    await expect(registry.resolve({ ...spec, thinking: 'medium' })).rejects.toThrow(
+      /supported: low, high, max/
+    );
+    await expect(
+      registry.resolve({ ...spec, modelId: 'claude-haiku-4-5', thinking: 'max' })
+    ).rejects.toThrow(/does not support/);
+    const budget = await registry.resolve({
+      ...spec,
+      modelId: 'claude-haiku-4-5',
+      reasoningEfforts: [],
+      thinking: 'minimal',
+    });
+    expect(budget.thinking).toBe('minimal');
+    expect(budget.model.reasoning).toBe(true);
+    expect(budget.model.compat).not.toMatchObject({ forceAdaptiveThinking: true });
+    for (const baseUrl of [relay.baseUrl, 'https://api.anthropic.com']) {
+      const { model } = await registry.resolve({ ...spec, baseUrl, thinking: 'max' });
+      let captured: unknown;
+      await runtime
+        .streamSimple(model, context, {
+          reasoning: 'max',
+          onPayload: (payload) => {
+            captured = payload;
+            throw new Error('请求已截获');
+          },
+        })
+        .result();
+      const selected = { output_config: { effort: 'max' } };
+      expect(captured).toMatchObject(
+        baseUrl === relay.baseUrl
+          ? selected
+          : {
+              messages: expect.arrayContaining([expect.objectContaining(selected)]),
+            }
+      );
+    }
+  });
+
+  it('AGY 不继承 HTTP 声明，也不接受未支持的显式档位', async () => {
+    setAgyWorkerConfig({
+      models: [{ id: 'agy', name: 'AGY', thinkingLevels: ['low', 'high'], defaultThinking: 'low' }],
+    });
+    try {
+      const registry = createModelRegistry(runtime);
+      const spec = {
+        ...relay,
+        providerId: AGY_RUNTIME_PROVIDER_ID,
+        api: AGY_API_ID,
+        modelId: 'agy',
+      };
+      for (const thinking of ['medium', 'effort:max+'] as const) {
+        await expect(registry.resolve({ ...spec, thinking })).rejects.toThrow(
+          /supported: low, high/
+        );
+      }
+      expect((await registry.resolve(spec, 'medium')).thinking).toBe('low');
+    } finally {
+      setAgyWorkerConfig({ models: [] });
+    }
+  });
+});
+
 describe('createModelRegistry thinking levels', () => {
   const levelsOf = (query: ModelQuery) => createModelRegistry(runtime).describe(query);
   const anthropic = (modelId: string, reasoning?: boolean) =>
@@ -483,10 +726,9 @@ describe('createModelRegistry thinking levels', () => {
     return getSupportedThinkingLevels(model);
   };
 
-  it('gives each catalog model exactly the levels pi offers for it, max included', () => {
-    // pi 1.4.0 目录（总结里贴了完整输出）
+  it('保留目录的真实档位，去掉自适应 Claude 会改成 low 的 minimal', () => {
     expect(anthropic('claude-fable-5-1')).toEqual({
-      thinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
       defaultThinking: 'medium',
       source: 'catalog',
     });
@@ -515,7 +757,6 @@ describe('createModelRegistry thinking levels', () => {
     ]);
     expect(anthropic('claude-opus-4-8').thinkingLevels).toEqual([
       'off',
-      'minimal',
       'low',
       'medium',
       'high',
@@ -525,7 +766,6 @@ describe('createModelRegistry thinking levels', () => {
     // sonnet 4.6 只映射了 max：没有 xhigh
     expect(anthropic('claude-sonnet-4-6').thinkingLevels).toEqual([
       'off',
-      'minimal',
       'low',
       'medium',
       'high',
@@ -573,6 +813,11 @@ describe('createModelRegistry thinking levels', () => {
     ]);
     expect(openai('gpt-6-astra').thinkingLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(openai('gpt-6.1-sol').thinkingLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(openai('gpt-6.3-astra')).toEqual({
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultThinking: 'medium',
+      source: 'catalog',
+    });
   });
 
   it('has no levels for models without reasoning', () => {
@@ -586,7 +831,7 @@ describe('createModelRegistry thinking levels', () => {
   describe('models the catalog does not list: the closest catalog model of the same api', () => {
     it('matches the catalog id case-insensitively', () => {
       expect(anthropic('Claude-Fable-5-1')).toEqual({
-        thinkingLevels: piLevelsOf('anthropic', 'claude-fable-5-1'),
+        thinkingLevels: anthropic('claude-fable-5-1').thinkingLevels,
         defaultThinking: 'medium',
         source: 'catalog',
       });
@@ -594,7 +839,7 @@ describe('createModelRegistry thinking levels', () => {
 
     it('drops bracketed tags such as [1m]', () => {
       expect(anthropic('claude-opus-4-8[1m]')).toMatchObject({
-        thinkingLevels: piLevelsOf('anthropic', 'claude-opus-4-8'),
+        thinkingLevels: anthropic('claude-opus-4-8').thinkingLevels,
         source: 'inferred:claude-opus-4-8',
       });
     });
@@ -622,10 +867,10 @@ describe('createModelRegistry thinking levels', () => {
         thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
         source: expect.stringMatching(/^inferred:gpt-5\.6-(luna|sol|terra)$/),
       });
-      // 6.3 不在目录里：退到「gpt-6」，下一段版本号最近的是 gpt-6.2-sol
+      // 目录里没有 6.3-sol：退到「gpt-6.3」就能找到同版本的 astra
       expect(openai('gpt-6.3-sol')).toMatchObject({
-        thinkingLevels: piLevelsOf('openai', 'gpt-6.2-sol'),
-        source: 'inferred:gpt-6.2-sol',
+        thinkingLevels: piLevelsOf('openai', 'gpt-6.3-astra'),
+        source: 'inferred:gpt-6.3-astra',
       });
       // 新出的小版本按最近的版本推断：opus 4.9 → 4.8；opus 4.0 → 4.5（老一代，没有 xhigh / max）
       expect(anthropic('claude-opus-4-9').source).toBe('inferred:claude-opus-4-8');
@@ -658,37 +903,22 @@ describe('createModelRegistry thinking levels', () => {
   });
 
   describe('falling back by protocol when nothing in the catalog is close', () => {
-    it("gives an Anthropic model marked as reasoning pi's levels for the current Claude generation", () => {
-      expect(anthropic('acme-relay-model', true)).toEqual({
-        thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    it.each([
+      'anthropic-messages',
+      'openai-responses',
+      'openai-completions',
+      'google-generative-ai',
+    ])('%s 未知推理模型沿用 pi 默认值，不借其它模型的 xhigh / max', (api) => {
+      expect(levelsOf({ api, modelId: 'acme-relay-model', reasoning: true })).toEqual({
+        thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'],
         defaultThinking: 'medium',
         source: 'fallback',
       });
-      expect(anthropic('acme-relay-model', true).thinkingLevels).toEqual(
-        piLevelsOf('anthropic', 'claude-opus-5-5')
-      );
     });
 
-    it('gives an OpenAI model marked as reasoning low / medium / high / xhigh, on both OpenAI apis', () => {
-      const levels = ['low', 'medium', 'high', 'xhigh'];
-      expect(openai('gpt-7-sol', true)).toEqual({
-        thinkingLevels: levels,
-        defaultThinking: 'medium',
-        source: 'fallback',
-      });
-      expect(
-        levelsOf({ api: 'openai-completions', modelId: 'qwen3-coder-local', reasoning: true })
-          .thinkingLevels
-      ).toEqual(levels);
-    });
-
-    it('gives a Google model marked as reasoning the levels of the newest Gemini in the catalog', () => {
-      // pi 1.9.0 里版本号最大的是 gemini-4-neon
-      expect(google('gemini-5-flash', true)).toEqual({
-        thinkingLevels: piLevelsOf('google', 'gemini-4-neon'),
-        defaultThinking: 'medium',
-        source: 'fallback',
-      });
+    it('跨协议同名只保留实际协议可以发送的档位', () => {
+      expect(anthropic('openai/gpt-6.3-astra').thinkingLevels).toEqual(['low', 'medium', 'high']);
+      expect(google('openai/gpt-6.3-astra').thinkingLevels).toEqual(['low', 'medium', 'high']);
     });
 
     it("keeps pi's default set for an api without a fallback, and no levels without the reasoning flag", () => {
@@ -767,7 +997,7 @@ describe('createModelRegistry thinking levels', () => {
     expect(unknown.compat).toBeUndefined();
   });
 
-  it("applies the requested level when the model offers it, otherwise the model's default", async () => {
+  it('显式指定档位不支持时列出可用档，隐式偏好可回落到模型默认档', async () => {
     const registry = createModelRegistry(runtime);
     const resolve = (modelId: string, thinking?: ThinkingLevel, api = 'anthropic-messages') =>
       registry.resolve({
@@ -780,21 +1010,31 @@ describe('createModelRegistry thinking levels', () => {
     expect((await resolve('claude-opus-5-5', 'xhigh')).thinking).toBe('xhigh');
     expect((await resolve('claude-fable-5-1', 'max')).thinking).toBe('max');
     expect((await resolve('claude-opus-4-8[1m]', 'max')).thinking).toBe('max');
-    // gpt-5.5 没有 max：回落到默认档位，不是就近的 xhigh
-    expect((await resolve('gpt-5.5', 'max', 'openai-responses')).thinking).toBe('medium');
-    // opus 5.5 没有 off：回落到默认档位（pi 自己 clamp 会就近取 low）
-    expect((await resolve('claude-opus-5-5', 'off')).thinking).toBe('medium');
+    await expect(resolve('gpt-5.5', 'max', 'openai-responses')).rejects.toThrow(
+      /max; supported: off, low, medium, high, xhigh/
+    );
+    await expect(resolve('claude-opus-5-5', 'off')).rejects.toThrow(/off; supported: low/);
+    await expect(resolve('claude-opus-4.8', 'minimal')).rejects.toThrow(
+      /minimal; supported: off, low/
+    );
+    const implicit = await registry.resolve(
+      { providerId: KEY_B, api: 'anthropic-messages', apiKey: 'k', modelId: 'claude-opus-5-5' },
+      'off'
+    );
+    expect(implicit.thinking).toBe('medium');
     expect((await resolve('claude-haiku-5-5', 'off')).thinking).toBe('off');
     expect((await resolve('claude-opus-5-5')).thinking).toBe('medium');
-    const plain = await registry.resolve({
+    const plain = {
       providerId: KEY_B,
       api: 'openai-completions',
       baseUrl: 'http://127.0.0.1:9/v1',
       apiKey: 'k',
       modelId: 'plain-local',
-      thinking: 'high',
-    });
-    expect(plain.thinking).toBeUndefined();
+    };
+    await expect(registry.resolve({ ...plain, thinking: 'high' })).rejects.toThrow(
+      /supported: off/
+    );
+    expect((await registry.resolve({ ...plain, thinking: 'off' })).thinking).toBeUndefined();
   });
 });
 
@@ -894,14 +1134,14 @@ describe('findClosestModel', () => {
     expect(carbonHigh.windowSource).toBe('catalog');
     expect(carbonHigh.thinking).toBe('high');
 
-    // 不支持的档位由 pickThinkingLevel 回落到模型默认档位 medium
-    const carbonUnsupported = await registry.resolve({
-      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
-      api: PI_ULTRA_API_ID,
-      modelId: 'gemini-4-carbon',
-      thinking: 'xhigh',
-    });
-    expect(carbonUnsupported.thinking).toBe('medium');
+    await expect(
+      registry.resolve({
+        providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+        api: PI_ULTRA_API_ID,
+        modelId: 'gemini-4-carbon',
+        thinking: 'xhigh',
+      })
+    ).rejects.toThrow(/xhigh; supported: low, medium, high/);
 
     const neonXhigh = await registry.resolve({
       providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,

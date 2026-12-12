@@ -230,13 +230,13 @@ describe('createRoleSession tool policies', () => {
       expect(session.thinkingLevel).toBe('max');
     });
 
-    it('does not filter levels itself: pi clamps max on a model without it', async () => {
-      // 落定档位是 worker（models.ts 的 pickThinkingLevel）的事；这里原样交给 pi，pi 就近取到 high
-      const { session } = await open({
-        role: role({}),
-        model: { runtime, model: faux.getModel(), thinking: 'max' },
-      });
-      expect(session.thinkingLevel).toBe('high');
+    it('不让 pi 把模型不支持的显式 max 就近改为 high', async () => {
+      await expect(
+        open({
+          role: role({}),
+          model: { runtime, model: faux.getModel(), thinking: 'max' },
+        })
+      ).rejects.toThrow(/does not support thinking max; supported: .*high/);
     });
   });
 });

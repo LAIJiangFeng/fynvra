@@ -2,6 +2,7 @@ import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { asRecord } from '@shared/guards';
 import { isProviderApi } from '@shared/modelCatalog';
 import { PI_ULTRA_PROVIDER_ID } from '@shared/piUltra/constants';
+import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry } from '@shared/types/llm';
 import type { ProviderUpsertInput } from '../../../preload/domains/providers';
 import { translate } from '../../i18n';
@@ -10,7 +11,15 @@ import { isRegistryId } from './jsonRegistry';
 export type ParseInputResult<T> = { ok: true; input: T } | { ok: false; error: string };
 
 const UPSERT_KEYS = new Set(['id', 'name', 'api', 'baseUrl', 'enabled', 'models', 'apiKey']);
-const MODEL_KEYS = new Set(['id', 'name', 'contextWindow', 'maxOutput', 'reasoning']);
+const MODEL_KEYS = new Set([
+  'id',
+  'name',
+  'contextWindow',
+  'maxOutput',
+  'reasoning',
+  'reasoningEfforts',
+  'defaultReasoningEffort',
+]);
 export const MAX_NAME_LENGTH = 80;
 export const MAX_URL_LENGTH = 2048;
 const MAX_MODELS = 500;
@@ -65,7 +74,7 @@ function readUpsert(raw: unknown): ProviderUpsertInput {
     api,
     ...(baseUrl === undefined ? {} : { baseUrl }),
     enabled,
-    models: readModels(record.models),
+    models: readModels(record.models, apiKey),
     ...(apiKey === undefined ? {} : { apiKey }),
   };
 }
@@ -97,19 +106,19 @@ function readApiKey(value: unknown): string | null | undefined {
   return key;
 }
 
-function readModels(value: unknown): ModelEntry[] {
+function readModels(value: unknown, apiKey?: string | null): ModelEntry[] {
   check(Array.isArray(value), translate('providers.modelsArray'));
   check(value.length <= MAX_MODELS, translate('providers.modelsTooMany', { max: MAX_MODELS }));
   const seen = new Set<string>();
   return value.map((item) => {
-    const model = readModel(item);
+    const model = readModel(item, apiKey);
     check(!seen.has(model.id), translate('providers.modelDuplicate', { id: model.id }));
     seen.add(model.id);
     return model;
   });
 }
 
-function readModel(raw: unknown): ModelEntry {
+function readModel(raw: unknown, apiKey?: string | null): ModelEntry {
   const record = asRecord(raw);
   check(record, translate('providers.modelObject'));
   const unknownKey = Object.keys(record).find((key) => !MODEL_KEYS.has(key));
@@ -127,8 +136,9 @@ function readModel(raw: unknown): ModelEntry {
     name === undefined || name === null || typeof name === 'string',
     translate('providers.modelName', { id })
   );
+  const efforts = parseReasoningEfforts(record, { strict: true, apiKey });
   check(
-    reasoning === undefined || typeof reasoning === 'boolean',
+    efforts && (reasoning === undefined || typeof reasoning === 'boolean'),
     translate('providers.modelReasoning', { id })
   );
   const contextWindow = readPositiveInt(
@@ -145,6 +155,7 @@ function readModel(raw: unknown): ModelEntry {
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(maxOutput === undefined ? {} : { maxOutput }),
     ...(reasoning === undefined ? {} : { reasoning }),
+    ...efforts,
   };
 }
 

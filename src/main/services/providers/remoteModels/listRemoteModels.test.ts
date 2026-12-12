@@ -118,6 +118,98 @@ describe('remoteModelsRequests', () => {
 });
 
 describe('listRemoteModels', () => {
+  it('仅 OpenAI 中转可从 Codex 菜单读取扩展档，保序去重并排除产品模式、无效值和密钥', async () => {
+    const apiKey = 'testtoken';
+    const response = ok({
+      data: [
+        {
+          id: 'levels',
+          supportedReasoningLevels: ['deep-2', 'high', 'pro', 'max', 'deep-2', 'bad id'],
+          defaultReasoningLevel: 'deep-2',
+        },
+        {
+          id: 'options',
+          supported_reasoning_efforts: [
+            'ultra',
+            { reasoning_effort: 'max++', description: apiKey },
+            { effort: 'persistent' },
+            { reasoning_effort: 'pro' },
+            { reasoning_effort: 'low' },
+            { reasoning_effort: 'constructor' },
+            { reasoning_effort: `echo-${apiKey}` },
+            { description: 'max', displayName: 'high' },
+          ],
+          default_reasoning_effort: `echo-${apiKey}`,
+        },
+      ],
+    });
+    const result = await listRemoteModels(
+      { api: 'openai-completions', baseUrl: 'https://relay.invalid/v1', apiKey, savedModelIds: [] },
+      { fetch: fakeFetch(response) }
+    );
+    expect(result.ok && result.models).toEqual([
+      {
+        id: 'levels',
+        name: 'levels',
+        alreadyAdded: false,
+        reasoningEfforts: ['deep-2', 'high', 'max'],
+        defaultReasoningEffort: 'deep-2',
+      },
+      { id: 'options', name: 'options', alreadyAdded: false, reasoningEfforts: ['max++', 'low'] },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+
+    const official = await listRemoteModels(
+      { api: 'openai-responses', apiKey, savedModelIds: [] },
+      { fetch: fakeFetch(response) }
+    );
+    const fallback = await listRemoteModels(anthropic({ apiKey }), {
+      fetch: fakeFetch(http(404), response),
+    });
+    for (const listed of [official, fallback]) {
+      expect(listed.ok && listed.models.map((model) => model.reasoningEfforts)).toEqual([
+        ['high', 'max'],
+        undefined,
+      ]);
+    }
+  });
+
+  it('按本次响应返回已添加模型的档位，不泄漏服务回显的 key 或说明', async () => {
+    const apiKey = 'testtoken';
+    const result = await listRemoteModels(
+      { api: 'openai-responses', apiKey, savedModelIds: ['custom'] },
+      {
+        fetch: fakeFetch(
+          ok({
+            data: [
+              {
+                id: 'custom',
+                reasoning_efforts: ['max', 'deep', { effort: 'deep+', description: apiKey }],
+                default_reasoning_effort: 'deep+',
+              },
+              {
+                id: 'other',
+                reasoning_efforts: ['low', `prefix-${apiKey}`],
+                default_reasoning_effort: `prefix-${apiKey}`,
+              },
+            ],
+          })
+        ),
+      }
+    );
+    expect(result.ok && result.models).toEqual([
+      {
+        id: 'custom',
+        name: 'custom',
+        alreadyAdded: true,
+        reasoningEfforts: ['max', 'deep', 'deep+'],
+        defaultReasoningEffort: 'deep+',
+      },
+      { id: 'other', name: 'other', alreadyAdded: false, reasoningEfforts: ['low'] },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+  });
+
   it('Anthropic 官方：按 id 排序，内置目录补上下文与推理，标出已添加；GET、禁止重定向', async () => {
     const fetch = fakeFetch(ok(ANTHROPIC_MODELS));
     const result = await listRemoteModels(

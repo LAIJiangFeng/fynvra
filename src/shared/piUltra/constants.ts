@@ -41,13 +41,3 @@ export const PI_ULTRA_CLI_PROVIDER_ID = 'google-ai-ultra';
 
 /** 官方 pi CLI 默认思考档位 */
 export const PI_ULTRA_DEFAULT_THINKING = 'medium' as const;
-
-/** 支持思考档位的模型能力有序序列，用于就近匹配 */
-export const PI_ULTRA_THINKING_ORDER = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-] as const;

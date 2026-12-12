@@ -7,6 +7,7 @@ import {
   type Role,
   type Task,
   THINKING_LEVELS,
+  thinkingLevelName,
   workflowNodeLabel,
   workflowProgressLine,
 } from '@fynvra/core';
@@ -577,9 +578,10 @@ function dispatchTaskSchema(
         })
       ),
       thinking: Type.Optional(
-        stringEnum([...THINKING_LEVELS], {
+        Type.String({
+          pattern: `^(?:${THINKING_LEVELS.join('|')}|effort:[a-z][a-z0-9+._-]{0,31})$`,
           description:
-            'Thinking level for the worker. Only set it when the user names one; omitted = the default of the model, role or your session.',
+            'Thinking level for the worker. Use effort:<name> only for extra efforts explicitly listed by the selected model. Only set it when the user names one; omitted = the default of the model, role or your session.',
         })
       ),
       fast: Type.Optional(
@@ -680,6 +682,7 @@ function emptyToUndefined(value: unknown): unknown {
 function normalizeThinking(value: unknown): unknown {
   if (value === null) return undefined;
   if (typeof value !== 'string') return value;
+  if (value.includes(':')) return value;
   const wanted = value.trim().toLowerCase();
   if (wanted === '') return undefined;
   return normalizeThinkingLevel(wanted) ?? wanted;
@@ -719,7 +722,10 @@ function parseDispatchArgs(
   }
   const thinking = args.thinking === undefined ? undefined : normalizeThinkingLevel(args.thinking);
   if (args.thinking !== undefined && thinking === undefined) {
-    return { ok: false, error: `thinking must be one of ${THINKING_LEVELS.join(', ')}` };
+    return {
+      ok: false,
+      error: `thinking must be one of ${THINKING_LEVELS.join(', ')} or a declared model effort`,
+    };
   }
   if (args.fast !== undefined && typeof args.fast !== 'boolean') {
     return { ok: false, error: 'fast must be a boolean' };
@@ -887,7 +893,7 @@ function firstLine(text: string): string {
 function modelLines(task: Task): string[] {
   if (task.model === undefined && task.thinking === undefined && task.fastMode === undefined)
     return [];
-  const thinking = task.thinking ? ` · thinking: ${task.thinking}` : '';
+  const thinking = task.thinking ? ` · thinking: ${thinkingLevelName(task.thinking)}` : '';
   const fast =
     task.fastMode === undefined
       ? ''

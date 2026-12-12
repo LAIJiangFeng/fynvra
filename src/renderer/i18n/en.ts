@@ -400,11 +400,14 @@ export const en: MessagesShape<typeof zhCN> = {
     contextUsage: 'Current context ≈ {tokens} / {window}',
     contextReestimatingUnknownWindow: 'Current context: awaiting estimate · window unknown',
     contextUsageUnknownWindow: 'Current context ≈ {tokens} · window unknown',
-    contextWindowEstimatedHint:
-      "The model's context window is not known yet; auto-compaction uses an estimate of {window}",
+    contextWindowEstimatedHint: 'Window unknown, estimated at {window}',
     contextNearThreshold: 'Compaction threshold reached',
     contextTitle: 'Context',
-    contextEstimatedFromLastResponse: 'Estimated from the last response',
+    contextCapacity: '{percent}% used · {remaining} remaining',
+    contextSdkEstimate: 'Pi SDK estimate',
+    contextCliEstimate: 'Pi CLI estimate',
+    contextLiveEstimate: 'Live input estimate',
+    contextCompactionEstimate: 'Post-compaction estimate',
     contextNotEstimatedYet: 'Not yet estimated',
     contextAwaitingEstimate: 'Awaiting estimate',
     startHint: 'Send a message to start',
@@ -520,6 +523,7 @@ export const en: MessagesShape<typeof zhCN> = {
   },
   thinking: {
     title: 'Thinking',
+    unavailable: '{level} is unavailable. Choose a level or reselect a model',
     levels: {
       off: 'off',
       minimal: 'minimal',
@@ -1395,6 +1399,11 @@ export const en: MessagesShape<typeof zhCN> = {
       addPicked: 'Add selected ({count})',
       catalog: 'pi catalog',
       levels: 'Thinking ({from}): {levels}',
+      servedLevels: 'Reasoning efforts reported by the server: {levels}',
+      servedDefault: 'Reasoning efforts reported by the server: {levels} (default: {fallback})',
+      noEfforts: 'No adjustable effort',
+      refreshed:
+        'Updated reasoning efforts for {count} existing {count|model|models}; save to apply',
       catalogReasoning: 'Reasoning model in the built-in catalog',
       reasoning: 'Reasoning',
       baseUrlFirst: 'Enter a Base URL first',

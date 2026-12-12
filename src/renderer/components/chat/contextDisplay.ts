@@ -36,10 +36,17 @@ export function strategyNotice(
   return undefined;
 }
 
-/**
- * Only backend-resolved context/window/threshold values are used, never cumulative usage.
- * An estimated window (inferred / fallback) is not shown as the model's window; `hint` explains it.
- */
+/** 临时估算不代表压缩引擎的实际判断。 */
+function thresholdReached({ context, effectiveStrategy }: ContextRuntimeSnapshot): boolean {
+  return (
+    context.source === 'sdk' &&
+    context.tokens !== null &&
+    effectiveStrategy !== 'off' &&
+    context.compactionThresholdTokens !== undefined &&
+    context.tokens >= context.compactionThresholdTokens
+  );
+}
+
 export function contextLabel(
   snapshot: ContextRuntimeSnapshot | undefined,
   t: T
@@ -64,16 +71,14 @@ export function contextLabel(
     label: estimated
       ? t('chat.contextUsageUnknownWindow', { tokens })
       : t('chat.contextUsage', { tokens, window }),
-    nearThreshold:
-      snapshot.effectiveStrategy !== 'off' &&
-      context.compactionThresholdTokens !== undefined &&
-      context.tokens >= context.compactionThresholdTokens,
+    nearThreshold: thresholdReached(snapshot),
   };
 }
 
 export interface ContextMeter {
   ratio: number;
   valueText: string;
+  capacity?: string;
   caption: string;
   nearThreshold: boolean;
   ariaLabel: string;
@@ -123,25 +128,36 @@ export function contextMeter(snapshot: ContextRuntimeSnapshot | undefined, t: T)
     };
   }
 
-  const ratio = Math.min(1, Math.max(0, context.tokens / context.contextWindow));
-  const nearThreshold =
-    snapshot.effectiveStrategy !== 'off' &&
-    context.compactionThresholdTokens !== undefined &&
-    context.tokens >= context.compactionThresholdTokens;
+  const fraction = context.tokens / context.contextWindow;
+  const capacity = estimated
+    ? undefined
+    : t('chat.contextCapacity', {
+        percent: Number((fraction * 100).toFixed(1)),
+        remaining: formatContextTokens(Math.max(0, context.contextWindow - context.tokens)),
+      });
+  const nearThreshold = thresholdReached(snapshot);
   const tokensText = formatContextTokens(context.tokens);
   const valueText = estimated ? tokensText : `${tokensText}/${window}`;
-  const baseCaption = estimated
-    ? t('chat.contextWindowEstimatedHint', { window })
-    : t('chat.contextEstimatedFromLastResponse');
-  const caption = nearThreshold
-    ? `${baseCaption} · ${t('chat.contextNearThreshold')}`
-    : baseCaption;
+  const source = {
+    sdk: t('chat.contextSdkEstimate'),
+    cli: t('chat.contextCliEstimate'),
+    live: t('chat.contextLiveEstimate'),
+    compaction: t('chat.contextCompactionEstimate'),
+  }[context.source];
+  const caption = [
+    source,
+    estimated && t('chat.contextWindowEstimatedHint', { window }),
+    nearThreshold && t('chat.contextNearThreshold'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return {
-    ratio,
+    ratio: Math.min(1, Math.max(0, fraction)),
     valueText,
+    ...(capacity ? { capacity } : {}),
     caption,
     nearThreshold,
-    ariaLabel: `${title} ${valueText} · ${caption}`,
+    ariaLabel: [`${title} ${valueText}`, capacity, caption].filter(Boolean).join(' · '),
   };
 }

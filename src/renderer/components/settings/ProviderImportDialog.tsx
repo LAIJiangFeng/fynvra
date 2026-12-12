@@ -166,7 +166,7 @@ function ImportedProviderModels({
     input: { providerId: provider.id },
   });
   const [reload, setReload] = useState(0);
-  const [added, setAdded] = useState(false);
+  const [changed, setChanged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const t = useT();
 
@@ -177,7 +177,7 @@ function ImportedProviderModels({
   const addRemote = (picked: RemoteModelEntry[]) => {
     const result = mergeRemoteModels(draft.models, picked);
     setDraft((current) => ({ ...current, models: result.models }));
-    if (result.added > 0) setAdded(true);
+    if (result.added > 0 || result.existing > 0) setChanged(true);
     setError(null);
     return result;
   };
@@ -221,7 +221,7 @@ function ImportedProviderModels({
           <Button size="sm" variant="outline" onClick={onSkip}>
             {t('settings.providers.skipModels')}
           </Button>
-          <Button size="sm" disabled={!added || busy} onClick={() => void save()}>
+          <Button size="sm" disabled={!changed || busy} onClick={() => void save()}>
             {t(busy ? 'common.saving' : 'settings.providers.saveModelsAndContinue')}
           </Button>
         </DialogFooter>

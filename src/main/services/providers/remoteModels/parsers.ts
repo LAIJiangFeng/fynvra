@@ -1,10 +1,15 @@
 import { asRecord } from '@shared/guards';
+import {
+  MAX_REASONING_EFFORTS,
+  parseReasoningEfforts,
+  type ReasoningEfforts,
+} from '@shared/reasoningEfforts';
 
 // 三种协议「列模型」接口的返回 → 模型条目。纯函数：入参是 JSON.parse 的结果（解析失败时是 undefined）；
 // 结构不对返回 null，由调用方决定换一种请求再试还是报「接口返回的不是模型列表」。
 
 /** 解析出的一个模型。id 只保证是字符串，去空白、校验与去重在 listRemoteModels 里做。 */
-export interface ParsedModel {
+export interface ParsedModel extends ReasoningEfforts {
   id: string;
   name?: string;
   contextWindow?: number;
@@ -28,17 +33,78 @@ export function parseAnthropicModels(body: unknown): ParsedModelList | null {
   const list = collect(record.data, (item) => ({
     id: item.id,
     name: item.display_name,
+    efforts: anthropicEfforts(item) ?? openAiEfforts(item),
     ...servedLimits(item),
   }));
   return list && { ...list, more: record.has_more === true };
 }
 
 /** OpenAI 兼容 `GET /models`：`{ object: 'list', data: [{ id, object, created, owned_by }] }`，没有显示名。 */
-export function parseOpenAiModels(body: unknown): ParsedModelList | null {
+export function parseOpenAiModels(body: unknown, isRelay = false): ParsedModelList | null {
   const record = asRecord(body);
   if (!record || !Array.isArray(record.data)) return null;
-  const list = collect(record.data, (item) => ({ id: item.id, ...servedLimits(item) }));
+  const list = collect(record.data, (item) => ({
+    id: item.id,
+    efforts: openAiEfforts(item, isRelay),
+    ...servedLimits(item),
+  }));
   return list && { ...list, more: false };
+}
+
+const OPENAI_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const CODEX_MODES = new Set(['ultra', 'persistent', 'pro']);
+
+function openAiEfforts(item: Record<string, unknown>, isRelay = false): ReasoningEfforts | null {
+  const efforts =
+    item.supported_reasoning_efforts ??
+    item.supportedReasoningEfforts ??
+    item.reasoning_efforts ??
+    item.reasoningEfforts;
+  const list = efforts ?? item.supported_reasoning_levels ?? item.supportedReasoningLevels;
+  if (!Array.isArray(list) || list.length > MAX_REASONING_EFFORTS) return null;
+  // Codex 选项可与字符串混排，按整份菜单排除客户端模式；原始 HTTP effort 数组不受此限制。
+  const menu =
+    efforts == null ||
+    list.some((entry) => {
+      const option = asRecord(entry);
+      return option && ('reasoningEffort' in option || 'reasoning_effort' in option);
+    });
+  const effortOf = (entry: unknown) => {
+    if (typeof entry === 'string') return entry;
+    const option = asRecord(entry);
+    if (!isRelay) return option?.effort;
+    return option?.effort ?? option?.reasoningEffort ?? option?.reasoning_effort;
+  };
+  const fallback =
+    item.default_reasoning_effort ??
+    item.defaultReasoningEffort ??
+    item.default_reasoning_level ??
+    item.defaultReasoningLevel;
+  return parseReasoningEfforts({
+    reasoningEfforts: list.map((entry) => {
+      const value = effortOf(entry);
+      if (!menu) return value;
+      if (typeof value !== 'string' || CODEX_MODES.has(value)) return null;
+      return isRelay || OPENAI_EFFORTS.has(value) ? value : null;
+    }),
+    defaultReasoningEffort: effortOf(fallback),
+  });
+}
+
+/** effort 是强度能力，与是否能关闭 thinking 无关。 */
+function anthropicEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
+  const effort = asRecord(asRecord(item.capabilities)?.effort);
+  if (!effort) return null;
+  if (effort.supported === false) return { reasoningEfforts: [] };
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const declared = levels.filter(
+    (level) => typeof asRecord(effort[level])?.supported === 'boolean'
+  );
+  if (!declared.length) return null;
+  return parseReasoningEfforts({
+    reasoningEfforts: declared.filter((level) => asRecord(effort[level])?.supported === true),
+    defaultReasoningEffort: item.default_reasoning_effort ?? item.defaultReasoningEffort,
+  });
 }
 
 /** 各家服务端 / 中转在列表条目里给窗口用的字段名（vLLM、LiteLLM、OpenRouter 等），取第一个正整数 */
@@ -87,6 +153,7 @@ export function parseGoogleModels(body: unknown): ParsedModelList | null {
 interface Picked {
   id: unknown;
   name?: unknown;
+  efforts?: ReasoningEfforts | null;
   contextWindow?: unknown;
   maxOutput?: unknown;
 }
@@ -107,6 +174,7 @@ function collect(
       ...(name ? { name } : {}),
       ...(isPositiveInt(picked.contextWindow) ? { contextWindow: picked.contextWindow } : {}),
       ...(isPositiveInt(picked.maxOutput) ? { maxOutput: picked.maxOutput } : {}),
+      ...picked.efforts,
     });
   }
   if (items.length > 0 && models.length === 0) return null;

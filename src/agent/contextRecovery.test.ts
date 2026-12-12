@@ -196,6 +196,88 @@ const compactionsIn = (manager: SessionManager) =>
   manager.getEntries().filter((e) => e.type === 'compaction');
 const FAILED = 'Context compaction failed; the conversation is kept. Send a message to try again.';
 
+describe('Pi 上下文快照', () => {
+  it('一次读取实际路由的用量和窗口，阈值使用同一窗口及 SDK 预留量', async () => {
+    const env = await setup(true);
+    vi.spyOn(env.session, 'routedModel', 'get').mockReturnValue({
+      model: { ...env.faux.getModel(), contextWindow: 32_000 },
+    });
+    const read = vi.spyOn(env.session, 'getContextUsage');
+    env.recovery.publish();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(env.latest().context).toEqual({
+      tokens: 9020,
+      source: 'sdk',
+      contextWindow: 32_000,
+      windowSource: 'sdk',
+      compactionThresholdTokens: 30_000,
+    });
+    for (const contextWindow of [NaN, -1, 0, 1.5, Infinity]) {
+      read.mockReturnValue({ tokens: 45, contextWindow, percent: 100 });
+      env.recovery.publish();
+      expect(env.latest().context).toMatchObject({
+        tokens: 45,
+        contextWindow: 10_000,
+        compactionThresholdTokens: 8000,
+      });
+    }
+    for (const tokens of [NaN, -1, 1.5, Infinity, null]) {
+      read.mockReturnValue({ tokens, contextWindow: 32_000, percent: null });
+      env.recovery.publish();
+      expect(env.latest().context).toMatchObject({
+        tokens: null,
+        source: 'unknown',
+        contextWindow: 32_000,
+      });
+    }
+    read.mockReturnValue({ tokens: 0, contextWindow: 32_000, percent: 0 });
+    env.recovery.publish();
+    expect(env.latest().context).toMatchObject({ tokens: 0, source: 'sdk' });
+  });
+
+  it('压缩开始即丢弃旧值，成功后临时使用 Pi 的估算，直至新回复校准', async () => {
+    const env = await setup(true);
+    let estimated: number | undefined;
+    env.session.subscribe((e) => {
+      if (e.type === 'compaction_end') estimated = e.result?.estimatedTokensAfter;
+    });
+    env.faux.setResponses([fauxAssistantMessage('摘要'), fauxAssistantMessage('新回复')]);
+    await env.recovery.compact();
+    const running = env.events.find(
+      (e) => e.type === 'context_runtime' && e.snapshot.compaction?.phase === 'running'
+    );
+    expect(running).toMatchObject({ snapshot: { context: { tokens: null, source: 'unknown' } } });
+    expect(estimated).toBeGreaterThan(0);
+    expect(env.session.getContextUsage()?.tokens).toBeNull();
+    expect(env.latest().context).toMatchObject({ tokens: estimated, source: 'compaction' });
+    env.recovery.publish();
+    expect(env.latest().context.tokens).toBe(estimated);
+    const reopened = await env.reopen();
+    expect(reopened.latest().context).toMatchObject({ tokens: null, source: 'unknown' });
+    await reopened.recovery.prompt('下一轮');
+    expect(reopened.latest().context).toMatchObject({
+      tokens: reopened.session.getContextUsage()?.tokens,
+      source: 'sdk',
+    });
+  });
+
+  it('重新打开切换模型后尚无新回复的会话时不沿用旧占用', async () => {
+    const env = await setup(false, 0, 'native', {
+      beforeOpen(manager) {
+        manager.appendModelChange('other', 'old');
+        const reply = fauxAssistantMessage('旧回复');
+        reply.usage = { ...reply.usage, input: 120, totalTokens: 120 };
+        manager.appendMessage(reply);
+        manager.appendModelChange('context-test', 'context-test');
+      },
+    });
+    expect(env.latest().context).toMatchObject({ tokens: null, source: 'unknown' });
+    env.faux.setResponses([fauxAssistantMessage('已切换')]);
+    await env.recovery.prompt('继续');
+    expect(env.latest().context.source).toBe('sdk');
+  });
+});
+
 describe('compaction failures end the turn without locking the session', () => {
   it('a timeout aborts downstream, rejects late summaries and sends no oversized request', async () => {
     const env = await setup(true, 2);

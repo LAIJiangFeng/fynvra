@@ -1,4 +1,4 @@
-import { type CatalogProvider, MODEL_CATALOG } from '@shared/modelCatalog';
+import { type CatalogProvider, MODEL_CATALOG, resolveBaseUrl } from '@shared/modelCatalog';
 import type { ModelProviderOption } from '@shared/types/chat';
 import type { ModelEntry, ModelProviderView, ProviderApi } from '@shared/types/llm';
 import type { ProviderUpsertInput } from '../../../preload/domains/providers';
@@ -26,6 +26,37 @@ export interface ProviderDraft {
 }
 
 type FormResult<T> = ({ ok: true } & T) | { ok: false; error: string };
+
+type ProviderTarget = {
+  api: ProviderApi;
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+};
+
+export function sameProviderTarget(a: ProviderTarget, b: ProviderTarget): boolean {
+  return (
+    a.api === b.api &&
+    resolveBaseUrl(a.api, a.baseUrl) === resolveBaseUrl(b.api, b.baseUrl) &&
+    (a.apiKey ?? '').trim() === (b.apiKey ?? '').trim() &&
+    Boolean(a.clearApiKey) === Boolean(b.clearApiKey)
+  );
+}
+
+export function withoutReasoningEfforts(model: ModelEntry): ModelEntry {
+  const { reasoningEfforts: _efforts, defaultReasoningEffort: _default, ...rest } = model;
+  return rest;
+}
+
+/** 档位属于拉取时的协议、地址和账号；用户设置的名称、推理标记和限额不随它清除。 */
+export function updateProviderDraft(
+  draft: ProviderDraft,
+  patch: Partial<ProviderDraft>
+): ProviderDraft {
+  const next = { ...draft, ...patch };
+  if (!sameProviderTarget(draft, next)) next.models = next.models.map(withoutReasoningEfforts);
+  return next;
+}
 
 /** 模板的显示名：自定义 OpenAI 兼容按界面语言，其余是服务商名 */
 export function catalogName(entry: CatalogProvider, t: T): string {

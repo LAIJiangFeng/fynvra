@@ -5,6 +5,8 @@ import {
   isApprovalMode,
   isDispatchOutcome,
   isMessageType,
+  isReasoningEffort,
+  isStandardThinkingLevel,
   isTaskStatus,
   isThinkingLevel,
   isToolPolicy,
@@ -13,6 +15,7 @@ import {
   TASK_STATUSES,
   THINKING_LEVELS,
   TOOL_POLICIES,
+  thinkingLevelName,
 } from './guards';
 
 describe('enum lists', () => {
@@ -63,6 +66,35 @@ describe('guards', () => {
 
   it('isThinkingLevel 不把别名 none 当成档位（none 只经 normalizeThinkingLevel 归一）', () => {
     expect(isThinkingLevel('none')).toBe(false);
+  });
+
+  it('扩展名有界且不能伪装成标准档或别名，原始值不能直接当作档位', () => {
+    for (const raw of ['max++', 'tier.2_3-a', 'x'.repeat(32)]) {
+      expect(isReasoningEffort(raw)).toBe(true);
+      expect(isThinkingLevel(raw)).toBe(false);
+      expect(isThinkingLevel(`effort:${raw}`)).toBe(true);
+      expect(normalizeThinkingLevel(`effort:${raw}`)).toBe(`effort:${raw}`);
+      expect(thinkingLevelName(`effort:${raw}`)).toBe(raw);
+      expect(isStandardThinkingLevel(`effort:${raw}`)).toBe(false);
+    }
+    for (const raw of [
+      '',
+      'a b',
+      'A',
+      '1a',
+      'a:b',
+      'constructor',
+      'prototype',
+      '__proto__',
+      'x'.repeat(33),
+    ]) {
+      expect(isReasoningEffort(raw)).toBe(false);
+      expect(isThinkingLevel(`effort:${raw}`)).toBe(false);
+    }
+    for (const raw of [...THINKING_LEVELS, 'none']) {
+      expect(isReasoningEffort(raw)).toBe(true);
+      expect(isThinkingLevel(`effort:${raw}`)).toBe(false);
+    }
   });
 });
 

@@ -1,8 +1,7 @@
+/** pi CLI 可以接收的原生档位，具体模型仍需按试点目录校验。 */
+export type { CliThinkingLevel as PiUltraThinkingLevel } from '../agy/constants';
 /** Google AI Ultra (Pi CLI) 的自定义 Api 标识类型 */
 export type { PiUltraApiId } from './constants';
-
-/** Pi CLI 可用到的思考档位（兼容 Fynvra 思考档位体系） */
-export type PiUltraThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 /** 官方 pi CLI 中 Google AI Ultra 试点模型实际支持的思考档位 */
 export type PiUltraSupportedThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';

@@ -1,14 +1,15 @@
 import { dirname } from 'node:path';
-import { getSupportedThinkingLevels, isContextOverflow, type Message } from '@earendil-works/pi-ai';
+import { isContextOverflow, type Message } from '@earendil-works/pi-ai';
 import { type AgentSession, loadSkills, SessionManager } from '@earendil-works/pi-coding-agent';
 import {
   type ApprovalGate,
   createRoleSession,
   type McpServerConfig,
+  piModelSelection,
   type ResolvedModel,
   subscribeNormalized,
 } from '@fynvra/agent-runtime';
-import type { MagicContextFallbackReason, Role } from '@fynvra/core';
+import type { MagicContextFallbackReason, ThinkingLevel } from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
 import { supportsFastMode, withFastServiceTier } from '@shared/modelFast';
 import { commandEnvironment } from '@shared/networkProxy';
@@ -70,7 +71,7 @@ export interface PiSessionFactoryOptions {
   /** fynvra 的 pi agentDir（userData/agent），与 PI_CODING_AGENT_DIR 相同 */
   agentDir: string;
   /** 注册 provider 并取 pi 的模型；思考档位按模型的可选集合落定（见 models.ts） */
-  resolveModel(spec: ResolvedModelSpec): Promise<WorkerResolvedModel>;
+  resolveModel(spec: ResolvedModelSpec, preferred?: ThinkingLevel): Promise<WorkerResolvedModel>;
   /** 把 spec.pluginProviders 按服务 id 注册给插件查找（见 models.ts 的 exposeProviders）；只在 spec 带了时调用 */
   exposePluginProviders?(providers: readonly PluginProviderSpec[]): Promise<void>;
   /** 登记 spec.pluginRefs（插件 id 与根路径），用于识别插件按名字找了哪些模型服务；只在 spec 带了时调用 */
@@ -102,7 +103,10 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     approval,
     onMaxOutputLearned,
   }) => {
-    const model = await options.resolveModel(withRoleThinking(spec.model, spec.role));
+    // 角色档位是隐式偏好，不能当作用户显式选择交给新模型。
+    const resolve = (next: ResolvedModelSpec) =>
+      options.resolveModel(next, spec.role.model?.thinking);
+    const model = await resolve(spec.model);
     // 插件在 createRoleSession 里加载，此前先让它们按服务 id 找得到模型服务
     if (spec.pluginRefs?.length) options.registerPlugins?.(spec.pluginRefs);
     if (spec.pluginProviders) await options.exposePluginProviders?.(spec.pluginProviders);
@@ -262,6 +266,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           sessionId: identity.sessionId,
           agentDir: options.agentDir,
           spec,
+          onContextUpdated: () => recoveryGate?.publish(),
         })
       : undefined;
     const recovery = createContextRecovery({
@@ -271,10 +276,22 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       compactionDisabled: () =>
         activeModel.model?.api === AGY_API_ID || activeModel.model?.api === PI_ULTRA_API_ID,
       timeoutMs,
+      // 外部 CLI 未提供自己的用量前，宿主账单或投影都不能代表它的实际占用。
+      externalContext: () => {
+        if (activeModel.model?.api !== PI_ULTRA_API_ID) return undefined;
+        const usage = piUltraBridge?.getContextUsage();
+        const tokens = usage?.tokens ?? null;
+        return {
+          tokens,
+          source: tokens === null ? 'unknown' : usage?.estimated ? 'compaction' : 'cli',
+          contextWindow: usage?.contextWindow ?? activeModel.model.contextWindow,
+          windowSource: usage ? 'cli' : 'estimated',
+        };
+      },
       contextWindow: () => {
         if (activeModel.model?.api === AGY_API_ID) {
           const reported = agyBridge?.getContextWindow();
-          if (reported && reported > 0) return reported;
+          if (reported && Number.isSafeInteger(reported) && reported > 0) return reported;
         }
         return activeModel.model?.contextWindow ?? 0;
       },
@@ -366,16 +383,24 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       compact: () => recovery.compact(),
       takeBackQueued: () => recovery.takeBackQueued(),
       setModel: async (next) => {
-        const resolved = await options.resolveModel(withRoleThinking(next, spec.role));
+        const resolved = await resolve(next);
+        const selection = piModelSelection(resolved, resolved.thinking);
         // pi 先按新模型 clamp 当前档位；再显式设上已按可选集合落定的档位（含 max；不支持推理时没有）
         magic?.interrupt();
-        await session.setModel(resolved.model);
-        if (resolved.thinking) session.setThinkingLevel(resolved.thinking);
+        await session.setModel(selection.model);
+        if (selection.thinking) session.setThinkingLevel(selection.thinking);
         // Fast 与模型 / 档位独立：下一次请求起按新切换的值；不支持的协议在请求时也不会带字段
         setFastMode(next.fastMode === true);
+        if (
+          activeModel.model?.provider !== resolved.model?.provider ||
+          activeModel.model?.id !== resolved.model?.id ||
+          activeModel.model?.api !== resolved.model?.api
+        ) {
+          recovery.modelChanged();
+        }
         activeModel = resolved;
         agyBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
-        piUltraBridge?.onModelChanged(resolved.model?.api);
+        piUltraBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
         if (resolved.model?.api !== AGY_API_ID) {
           void closeAgySession(identity.sessionId);
         }
@@ -443,12 +468,6 @@ function installFastMode(session: AgentSession, initial: boolean): (enabled: boo
   };
 }
 
-/** 会话没定思考档位时取角色的 model.thinking（与 createRoleSession 的回落顺序相同），再缺省才是模型的默认档位 */
-function withRoleThinking(model: ResolvedModelSpec, role: Role): ResolvedModelSpec {
-  const thinking = model.thinking ?? role.model?.thinking;
-  return thinking ? { ...model, thinking } : model;
-}
-
 /**
  * 独立的辅助生成：直接调 ModelRuntime，不经过 AgentSession.prompt，不写 jsonl、不用工具、不派 worker。
  * 只在这轮已 settle（调用方已确认空闲）且最近有纯文本对话时调用；超时 / 取消 / 任何错误都由调用方当空结果处理。
@@ -504,12 +523,9 @@ export async function completeText(
   if (model.model.api === AGY_API_ID || model.model.api === PI_ULTRA_API_ID) {
     throw new Error(`${model.model.api} does not support stateless text completion`);
   }
-  const { thinking } = input;
-  if (thinking !== undefined && !getSupportedThinkingLevels(model.model).includes(thinking)) {
-    throw new Error(`text completion model does not support thinking ${thinking}`);
-  }
+  const { model: requestModel, thinking } = piModelSelection(model, input.thinking);
   const answer = await model.runtime.completeSimple(
-    model.model,
+    requestModel,
     {
       systemPrompt: input.systemPrompt,
       messages: [{ role: 'user', content: input.prompt, timestamp: Date.now() }],

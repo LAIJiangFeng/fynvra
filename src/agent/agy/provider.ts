@@ -3,13 +3,11 @@ import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream,
   type Model,
-  type ModelThinkingLevel,
   type SimpleStreamOptions,
-  type ThinkingLevelMap,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { nearestThinkingLevel } from '@shared/agy/catalog';
+import { cliThinkingLevelMap } from '@shared/agy/catalog';
 import {
   AGY_API_ID,
   AGY_CONTEXT_WINDOW,
@@ -20,29 +18,6 @@ import {
 } from '@shared/agy/constants';
 import type { AgyModelEntry } from '@shared/agy/types';
 import { getAgyBridge } from './sessionBridge';
-
-const ALL_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-];
-
-function buildThinkingLevelMap(supported: readonly string[]): ThinkingLevelMap {
-  const map: ThinkingLevelMap = {};
-  for (const level of ALL_THINKING_LEVELS) {
-    const mapped = nearestThinkingLevel(level, supported);
-    if (mapped) {
-      map[level] = mapped;
-    } else {
-      map[level] = null;
-    }
-  }
-  return map;
-}
 
 /**
  * Custom `pi` stream adapter routing `AgentSession` turns to the session's active `agy acp` bridge.
@@ -93,7 +68,7 @@ export function registerAgyProvider(
         name: entry.name,
         api: AGY_API_ID,
         reasoning: hasThinking,
-        ...(hasThinking ? { thinkingLevelMap: buildThinkingLevelMap(entry.thinkingLevels) } : {}),
+        ...(hasThinking ? { thinkingLevelMap: cliThinkingLevelMap(entry.thinkingLevels) } : {}),
         input: ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: AGY_CONTEXT_WINDOW,

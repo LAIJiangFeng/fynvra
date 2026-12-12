@@ -4,13 +4,11 @@ import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream,
   type Model,
-  type ModelThinkingLevel,
   type SimpleStreamOptions,
-  type ThinkingLevelMap,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { nearestThinkingLevel } from '@shared/agy/catalog';
+import { cliThinkingLevelMap } from '@shared/agy/catalog';
 import {
   PI_ULTRA_API_ID,
   PI_ULTRA_CONTEXT_WINDOW,
@@ -32,25 +30,6 @@ export interface PiUltraStreamTurnRequest {
 export type PiUltraStreamTurnRunner = (req: PiUltraStreamTurnRequest) => Promise<void>;
 
 const piUltraTurnStorage = new AsyncLocalStorage<PiUltraStreamTurnRunner>();
-
-const ALL_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-];
-
-function buildThinkingLevelMap(supported: readonly string[]): ThinkingLevelMap {
-  const map: ThinkingLevelMap = {};
-  for (const level of ALL_THINKING_LEVELS) {
-    const mapped = nearestThinkingLevel(level, supported);
-    map[level] = mapped ?? null;
-  }
-  return map;
-}
 
 /** 在当前异步上下文绑定活跃的 Pi Ultra 回合执行器，供 `streamPiUltra` 路由回来 */
 export function runWithPiUltraTurnRunner<T>(runner: PiUltraStreamTurnRunner, fn: () => T): T {
@@ -87,16 +66,10 @@ export function streamPiUltra(
 export function registerPiUltraProvider(
   runtime: ModelRuntime,
   models: readonly PiUltraModelEntry[],
-  fallbackModelId?: string
+  requestedModelId?: string
 ): void {
-  const list: PiUltraModelEntry[] = [...models];
-  if (fallbackModelId && !list.some((entry) => entry.id === fallbackModelId)) {
-    list.push({
-      id: fallbackModelId,
-      name: fallbackModelId,
-      thinkingLevels: ['low', 'medium', 'high'],
-      defaultThinking: 'medium',
-    });
+  if (requestedModelId && !models.some((entry) => entry.id === requestedModelId)) {
+    throw new Error(`Google AI Ultra 试点目录中没有模型 ${requestedModelId}`);
   }
 
   runtime.registerProvider(PI_ULTRA_RUNTIME_PROVIDER_ID, {
@@ -105,14 +78,14 @@ export function registerPiUltraProvider(
     apiKey: PI_ULTRA_PLACEHOLDER_API_KEY,
     api: PI_ULTRA_API_ID,
     streamSimple: streamPiUltra,
-    models: list.map((entry) => {
+    models: models.map((entry) => {
       const hasThinking = entry.thinkingLevels.length > 0;
       return {
         id: entry.id,
         name: entry.name,
         api: PI_ULTRA_API_ID,
         reasoning: hasThinking,
-        ...(hasThinking ? { thinkingLevelMap: buildThinkingLevelMap(entry.thinkingLevels) } : {}),
+        ...(hasThinking ? { thinkingLevelMap: cliThinkingLevelMap(entry.thinkingLevels) } : {}),
         input: ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: PI_ULTRA_CONTEXT_WINDOW,
