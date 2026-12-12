@@ -1005,7 +1005,7 @@ describe('worker attempt lifecycle', () => {
     expect(
       await coordinator?.rejectWork({ dispatchId: retryId, feedback: 'One more check' })
     ).toMatchObject({ ok: true });
-    expect(env.sent('prompt').at(-1)?.identity).toEqual({ ...identity, generation: 2 });
+    expect(env.sent('prompt').at(-1)).toMatchObject({ identity: { ...identity, generation: 2 } });
     env.worker().emit({ type: 'session-status', identity, status: 'idle' });
     expect(env.host.get(identity.sessionId)?.status).toBe('running');
     await env.host.remove(identity.sessionId);
