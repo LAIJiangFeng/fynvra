@@ -2643,6 +2643,38 @@ describe('createAgentHost model choice', () => {
     expect(captured).toMatchObject({ reasoning: { effort: 'max++' } });
   });
 
+  it('活会话拒绝继续用已移除的档位或自动换账号，保留原选择直到用户重选', async () => {
+    const entry = { id: 'm', name: 'M', reasoningEfforts: ['low', 'high'] };
+    const relay = { ...openai, baseUrl: 'https://a.invalid', models: [entry] };
+    const env = modelEnv({
+      models: modelsOf([relay]),
+      providers: { list: async () => [toProviderView(relay)] },
+    });
+    env.worker().describe = createModelRegistry(await createWorkerModelRuntime(env.dir)).describe;
+    const model = { providerId: relay.id, modelId: entry.id, thinking: 'high' as const };
+    const created = await env.host.create({ workspaceId: 'ws-1', roleId: 'worker', model });
+    if (!created.ok) throw new Error(created.error);
+    const sessionId = created.session.id;
+    const identity = { sessionId, generation: 1 };
+    await env.host.prompt(sessionId, 'first');
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    entry.reasoningEfforts = ['low'];
+    await env.modelOptions();
+    expect(await env.host.prompt(sessionId, 'blocked')).toMatchObject({ ok: false });
+    expect(env.store.get(sessionId)?.model).toEqual(model);
+    expect(env.sent('set-model')).toHaveLength(0);
+    expect(
+      await env.host.setModel({ sessionId, model: { ...model, thinking: 'low' } })
+    ).toMatchObject({ ok: true });
+    expect(await env.host.prompt(sessionId, 'second')).toEqual({ ok: true });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    relay.apiKey = 'other-account';
+    expect(await env.host.prompt(sessionId, 'blocked')).toMatchObject({ ok: false });
+    expect(env.sent('prompt')).toHaveLength(2);
+    expect(env.sent('set-model')).toHaveLength(1);
+    expect(env.sent('describe-models')).toHaveLength(2);
+  });
+
   it('lists enabled providers with a key, with the thinking levels the worker gives per model', async () => {
     const env = modelEnv();
     const options = await env.modelOptions('ws-1');

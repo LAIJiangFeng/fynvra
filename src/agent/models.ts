@@ -339,16 +339,14 @@ function defineModel(
   const openai = chat || api === 'openai-responses';
   const compat = definition.compat;
   const adaptive = compat && 'forceAdaptiveThinking' in compat && compat.forceAdaptiveThinking;
-  if (reasoningEfforts === undefined) {
+  // 旧 Claude 用 token 预算推理；不支持调节 effort 不能据此关闭预算。
+  if (reasoningEfforts === undefined || (anthropic && !adaptive && !reasoningEfforts.length)) {
     // pi 的自适应 Claude 未映射 minimal 时也发 low；目录还可能显式把两档映射成同一个值。
     if (openai || (anthropic && adaptive)) {
       for (const level of THINKING_LEVELS) {
         if (level === 'off') continue;
         const mapped = definition.thinkingLevelMap?.[level];
-        if (
-          (mapped && mapped !== level) ||
-          (adaptive && level === 'minimal' && mapped === undefined)
-        ) {
+        if ((mapped && mapped !== level) || (adaptive && level === 'minimal')) {
           definition.thinkingLevelMap = { ...definition.thinkingLevelMap, [level]: null };
         }
       }
@@ -364,7 +362,7 @@ function defineModel(
     api === 'openai-responses' ||
     (chat && !noEffort && (!format || format === 'openai' || format === 'openrouter')) ||
     (anthropic && (adaptive || source === 'fallback'));
-  const extra: ThinkingLevel[] = [];
+  const thinkingLevels: ThinkingLevel[] = [];
   const map: ThinkingLevelMap = {};
   for (const level of THINKING_LEVELS) map[level] = null;
   let preferred: ThinkingLevel | undefined;
@@ -373,16 +371,22 @@ function defineModel(
       if (!isReasoningEffort(effort)) continue;
       const level = normalizeThinkingLevel(effort);
       if (level && isStandardThinkingLevel(level)) {
+        if (anthropic && level === 'minimal') continue;
         map[level] = effort;
+        thinkingLevels.push(level);
       } else if (openai && spec.isRelay === true) {
-        extra.push(`effort:${effort}`);
+        thinkingLevels.push(`effort:${effort}`);
       } else continue;
       if (effort === defaultReasoningEffort) preferred = level ?? `effort:${effort}`;
     }
   }
-  const thinkingLevels = [...THINKING_LEVELS.filter((level) => map[level] !== null), ...extra];
+  // 展示顺序按服务声明，未指定默认档时仍优先 medium、最低标准档，最后才选扩展档。
   const defaultThinking =
-    preferred ?? (thinkingLevels.includes('medium') ? 'medium' : thinkingLevels[0]);
+    preferred ??
+    (thinkingLevels.includes('medium')
+      ? 'medium'
+      : THINKING_LEVELS.find((level) => map[level] !== null)) ??
+    thinkingLevels[0];
   definition.reasoning = thinkingLevels.length > 0;
   definition.thinkingLevelMap = map;
   if (!definition.reasoning && compat && 'supportsMidConvoEffort' in compat) {

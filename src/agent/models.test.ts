@@ -576,6 +576,12 @@ describe('服务声明的真实 effort', () => {
     expect((await registry.resolve({ ...spec, reasoningEfforts: ['low', 'max'] })).thinking).toBe(
       'low'
     );
+    const mixed = await registry.resolve({
+      ...spec,
+      reasoningEfforts: ['max+', 'max', 'deep', 'low'],
+    });
+    expect(mixed.thinkingLevels).toEqual(['effort:max+', 'max', 'effort:deep', 'low']);
+    expect(mixed.thinking).toBe('low');
     const onlyExtra = await registry.resolve({ ...spec, reasoningEfforts: ['max+', 'max++'] });
     expect(onlyExtra.thinking).toBe('effort:max+');
     expect(() => piModelSelection(onlyExtra, 'max')).toThrow('max; supported: max+, max++');
@@ -628,7 +634,7 @@ describe('服务声明的真实 effort', () => {
       ...relay,
       api: 'anthropic-messages',
       modelId: 'claude-opus-5-5',
-      reasoningEfforts: ['low', 'high', 'max'],
+      reasoningEfforts: ['minimal', 'low', 'high', 'max'],
     };
     expect(registry.describe(spec)).toEqual({
       thinkingLevels: ['low', 'high', 'max'],
@@ -641,6 +647,15 @@ describe('服务声明的真实 effort', () => {
     await expect(
       registry.resolve({ ...spec, modelId: 'claude-haiku-4-5', thinking: 'max' })
     ).rejects.toThrow(/does not support/);
+    const budget = await registry.resolve({
+      ...spec,
+      modelId: 'claude-haiku-4-5',
+      reasoningEfforts: [],
+      thinking: 'minimal',
+    });
+    expect(budget.thinking).toBe('minimal');
+    expect(budget.model.reasoning).toBe(true);
+    expect(budget.model.compat).not.toMatchObject({ forceAdaptiveThinking: true });
     for (const baseUrl of [relay.baseUrl, 'https://api.anthropic.com']) {
       const { model } = await registry.resolve({ ...spec, baseUrl, thinking: 'max' });
       let captured: unknown;

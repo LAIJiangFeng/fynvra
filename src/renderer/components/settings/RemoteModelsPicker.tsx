@@ -1,3 +1,4 @@
+import { thinkingLevelName } from '@fynvra/core';
 import type { ModelOption } from '@shared/types/chat';
 import type { ModelEntry, RemoteModelEntry } from '@shared/types/llm';
 import { Loader2, RefreshCw, Search, X } from 'lucide-react';
@@ -265,15 +266,18 @@ export function RemoteModelsPicker({
   );
 }
 
+function servedTitle(t: T, levels: string, fallback?: string) {
+  return fallback
+    ? t('settings.remoteModels.servedDefault', { levels, fallback })
+    : t('settings.remoteModels.servedLevels', { levels });
+}
+
 /** 不支持调节强度不等于不能推理。 */
 export function EffortBadge({ efforts, fallback }: { efforts: string[]; fallback?: string }) {
   const t = useT();
   if (!efforts.length)
     return <Badge variant="outline">{t('settings.remoteModels.noEfforts')}</Badge>;
-  const levels = efforts.join(' / ');
-  const title = fallback
-    ? t('settings.remoteModels.servedDefault', { levels, fallback })
-    : t('settings.remoteModels.servedLevels', { levels });
+  const title = servedTitle(t, efforts.join(' / '), fallback);
   return (
     <Badge variant="outline" title={title}>
       {t('settings.remoteModels.reasoning')}
@@ -289,11 +293,13 @@ function reasoningBadgeTitle(
 ): string | null {
   if (thinking) {
     if (thinking.thinkingLevels.length === 0) return null;
+    const levels = thinking.thinkingLevels.map(thinkingLevelName).join(' / ');
+    if (thinking.source === 'remote') {
+      const fallback = thinking.defaultThinking;
+      return servedTitle(t, levels, fallback && thinkingLevelName(fallback));
+    }
     const from = thinkingSourceNote(thinking.source, t) ?? t('settings.remoteModels.catalog');
-    return t('settings.remoteModels.levels', {
-      from,
-      levels: thinking.thinkingLevels.join(' / '),
-    });
+    return t('settings.remoteModels.levels', { from, levels });
   }
   return model.reasoning ? t('settings.remoteModels.catalogReasoning') : null;
 }

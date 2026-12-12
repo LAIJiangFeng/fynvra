@@ -1056,8 +1056,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (model.api === AGY_API_ID || model.api === PI_ULTRA_API_ID) {
       return choice ? resolved : resolveChoice(ref, thinking);
     }
+    const checked = await checkQuery(ref, queryOf(model), thinking);
+    return checked.ok ? resolved : checked;
+  }
+
+  async function checkQuery(
+    ref: ModelRef,
+    query: ModelQuery,
+    thinking: ThinkingLevel
+  ): Promise<Result> {
     const name = qualifiedModelId(ref);
-    const query = queryOf(model);
     const level = thinkingLevelName(thinking);
     if (
       !isStandardThinkingLevel(thinking) &&
@@ -1068,7 +1076,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const described = await describeModels([query]);
     if (!described.ok) return described;
     const levels = described.models[0]?.thinkingLevels ?? [];
-    if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) return resolved;
+    if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off'))
+      return { ok: true };
     return fail(
       levels.length > 0
         ? `model ${name} does not support thinking "${level}"; supported: ${levels.map(thinkingLevelName).join(', ')}`
@@ -1243,6 +1252,28 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     return state.transcript;
   }
 
+  /** 活会话的显式档位也受最新声明约束。只查本地注册表，能力变化才重新校验，不自动切换账号。 */
+  async function checkLiveChoice(state: LiveSession): Promise<Result> {
+    const previous = state.spec?.model;
+    const ref = state.modelRef;
+    if (
+      !previous?.thinking ||
+      !ref ||
+      previous.api === AGY_API_ID ||
+      previous.api === PI_ULTRA_API_ID
+    ) {
+      return { ok: true };
+    }
+    const current = await deps.models.resolve(ref);
+    if (!current.ok) return current;
+    if (current.model.providerId !== previous.providerId || current.model.api !== previous.api) {
+      return fail('The model service has changed. Select the model again before sending.');
+    }
+    const query = queryOf(current.model);
+    if (capabilityKey(query) === capabilityKey(queryOf(previous))) return { ok: true };
+    return checkQuery(ref, query, previous.thinking);
+  }
+
   /** 会话首次使用（或 worker 丢了它）时在 worker 里创建；transcript 先从 jsonl 初始化，再接实时事件 */
   async function ensureSpawned(
     stored: StoredSession,
@@ -1250,7 +1281,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     reload = false
   ): Promise<Result> {
     const state = liveOf(stored.id);
-    if (state.spawned && !reload) return { ok: true };
+    if (state.spawned && !reload) {
+      const generation = state.generation;
+      const checked = await checkLiveChoice(state);
+      if (!state.spawned || state.generation !== generation || !wanted()) {
+        return fail('The session operation was cancelled.');
+      }
+      return checked;
+    }
     if (client.state === 'stopped') client.start();
     if (client.state !== 'starting' && client.state !== 'ready')
       return fail(translate('agent.workerUnavailable'));
