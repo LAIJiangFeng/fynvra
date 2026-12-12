@@ -1,10 +1,10 @@
-import type { ThinkingLevel } from '@fynvra/core';
+import type { CliThinkingLevel } from './constants';
 
 export interface AgyModelEntry {
   id: string;
   name: string;
-  thinkingLevels: ThinkingLevel[];
-  defaultThinking?: ThinkingLevel;
+  thinkingLevels: CliThinkingLevel[];
+  defaultThinking?: CliThinkingLevel;
 }
 
 export type AgyBinarySource = 'custom' | 'path' | 'default' | 'none';

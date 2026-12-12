@@ -1,14 +1,16 @@
-import { isThinkingLevel, type ThinkingLevel } from '@fynvra/core';
 import { asRecord } from '../guards';
-import { AGY_MIN_VERSION, SIGNED_OUT_NO_BROWSER } from './constants';
+import {
+  AGY_MIN_VERSION,
+  CLI_THINKING_LEVELS,
+  type CliThinkingLevel,
+  SIGNED_OUT_NO_BROWSER,
+} from './constants';
 import type { AgyAuthStatus, AgyModelEntry } from './types';
 
-const THINKING_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-
 /** pi 会默认开放未指定的常规档位，两个 CLI 桥都必须把不支持的档位显式标为 null。 */
-export function cliThinkingLevelMap(supported: readonly ThinkingLevel[]) {
+export function cliThinkingLevelMap(supported: readonly CliThinkingLevel[]) {
   return Object.fromEntries(
-    THINKING_ORDER.map((level) => [level, supported.includes(level) ? level : null] as const)
+    CLI_THINKING_LEVELS.map((level) => [level, supported.includes(level) ? level : null] as const)
   );
 }
 
@@ -82,10 +84,6 @@ export function extractModelsFromSessionNew(result: unknown): {
       (row) =>
         (row?.id === 'thought_level' || row?.category === 'thought_level') && row?.type === 'select'
     );
-  const defaultThought =
-    thoughtOption && isThinkingLevel(thoughtOption.currentValue)
-      ? thoughtOption.currentValue
-      : undefined;
 
   const available = asRecord(root?.models);
   const rawAvailable = Array.isArray(available?.availableModels) ? available.availableModels : [];
@@ -110,7 +108,7 @@ export function extractModelsFromSessionNew(result: unknown): {
   if (logical.length > 0) {
     const models = logical.map((item): AgyModelEntry => {
       const levels = deriveModelThinkingLevels(item.value, availableIds);
-      const fallbackDefault = pickDefaultThinking(levels, defaultThought);
+      const fallbackDefault = pickDefaultThinking(levels, thoughtOption?.currentValue);
       return {
         id: item.value,
         name: item.name,
@@ -133,16 +131,17 @@ export function extractModelsFromSessionNew(result: unknown): {
 function deriveModelThinkingLevels(
   logicalId: string,
   availableIds: readonly string[]
-): ThinkingLevel[] {
-  return THINKING_ORDER.filter((level) => availableIds.includes(`${logicalId}-${level}`));
+): CliThinkingLevel[] {
+  return CLI_THINKING_LEVELS.filter((level) => availableIds.includes(`${logicalId}-${level}`));
 }
 
 function pickDefaultThinking(
-  levels: readonly ThinkingLevel[],
-  preferred?: ThinkingLevel
-): ThinkingLevel | undefined {
+  levels: readonly CliThinkingLevel[],
+  preferred?: unknown
+): CliThinkingLevel | undefined {
   if (levels.length === 0) return undefined;
-  if (preferred && levels.includes(preferred)) return preferred;
+  const match = levels.find((level) => level === preferred);
+  if (match) return match;
   if (levels.includes('medium')) return 'medium';
   if (levels.includes('high')) return 'high';
   return levels[Math.floor((levels.length - 1) / 2)];
@@ -190,11 +189,8 @@ export function parseAgyModelEntries(raw: unknown): AgyModelEntry[] {
     seen.add(id);
     const name = typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : id;
     const rawLevels = Array.isArray(row?.thinkingLevels) ? row.thinkingLevels : [];
-    const levels: ThinkingLevel[] = THINKING_ORDER.filter((level) => rawLevels.includes(level));
-    const defaultThinking =
-      isThinkingLevel(row?.defaultThinking) && levels.includes(row.defaultThinking)
-        ? row.defaultThinking
-        : pickDefaultThinking(levels);
+    const levels = CLI_THINKING_LEVELS.filter((level) => rawLevels.includes(level));
+    const defaultThinking = pickDefaultThinking(levels, row?.defaultThinking);
     entries.push({
       id,
       name,

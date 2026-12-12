@@ -47,6 +47,7 @@ describe('extractModelsFromSessionNew', () => {
         { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
         { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
         { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Neon)' },
+        { modelId: 'gemini-pro-orchestrator-effort:custom', name: '仅 HTTP 使用' },
         { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
         { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
         { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
@@ -110,13 +111,13 @@ describe('classifyAuthProbe', () => {
     ).toEqual({ status: 'signed-in', version: '1.5.26', models: [] });
   });
 
-  it('保留缓存中的 max 并过滤无效档位', () => {
+  it('保留缓存中的 max，过滤无效档位和 HTTP 专用的默认档位', () => {
     const parsed = parseAgyModelEntries([
       {
         id: 'gemini-4-neon',
         name: 'Neon',
-        thinkingLevels: ['low', 'high', 'max', 'bad'],
-        defaultThinking: 'bad',
+        thinkingLevels: ['low', 'high', 'max', 'bad', 'effort:custom'],
+        defaultThinking: 'effort:custom',
       },
       { id: 'gemini-4-neon', name: 'Duplicate' },
       { id: '' },

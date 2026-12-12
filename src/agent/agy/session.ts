@@ -1,7 +1,12 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { versionAtLeast } from '@shared/agy/catalog';
-import { AGY_MIN_VERSION, AGY_STEER_MIN_VERSION } from '@shared/agy/constants';
+import {
+  AGY_MIN_VERSION,
+  AGY_STEER_MIN_VERSION,
+  CLI_THINKING_LEVELS,
+  type CliThinkingLevel,
+} from '@shared/agy/constants';
 import { agySessionModeFor } from '@shared/agy/permission';
 import {
   contextUsageOf,
@@ -82,7 +87,11 @@ export interface AgySession {
   setContextUsageListener(listener: ((context: AgyContextUsage) => void) | undefined): void;
   consumeFreshFlags(): { isFresh: boolean; inlineSystemAppend: boolean };
   resetSession(systemAppend?: string): Promise<void>;
-  alignSession(opts: { modelId: string; thinkingLevel?: string; planMode: boolean }): Promise<void>;
+  alignSession(opts: {
+    modelId: string;
+    thinkingLevel?: CliThinkingLevel;
+    planMode: boolean;
+  }): Promise<void>;
   turn(opts: {
     prompt: AgyPromptContentBlock[];
     signal?: AbortSignal;
@@ -491,7 +500,10 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       const thoughtOption = configOptions.find(
         (opt) => opt.id === 'thought_level' || opt.category === 'thought_level'
       );
-      if (!thoughtOption?.options.some((opt) => opt.value === thinkingLevel)) {
+      if (
+        !CLI_THINKING_LEVELS.includes(thinkingLevel) ||
+        !thoughtOption?.options.some((opt) => opt.value === thinkingLevel)
+      ) {
         throw new Error(`agy 模型 ${modelId} 不支持思考档位 ${thinkingLevel}`);
       }
       if (thoughtOption.currentValue !== thinkingLevel) {

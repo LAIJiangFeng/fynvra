@@ -6,6 +6,17 @@ export const AGY_RUNTIME_PROVIDER_ID = 'fynvra-agy-cli';
 export const AGY_API_ID = 'agy-acp' as const;
 export type AgyApiId = typeof AGY_API_ID;
 export const AGY_PROVIDER_NAME = 'Google Antigravity (agy)';
+/** 两个授权桥仅使用 pi 原生档位，不接受 HTTP 专用的 effort 标签。 */
+export const CLI_THINKING_LEVELS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+export type CliThinkingLevel = (typeof CLI_THINKING_LEVELS)[number];
 /** Minimum agy version supporting configOptions + ACP HTTP MCP + resume cleanly. */
 export const AGY_MIN_VERSION = '1.5.1';
 /** Minimum agy version supporting mid-turn prompt steering. */
