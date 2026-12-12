@@ -805,6 +805,11 @@ describe('createModelRegistry thinking levels', () => {
     ]);
     expect(openai('gpt-6-astra').thinkingLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(openai('gpt-6.1-sol').thinkingLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(openai('gpt-6.3-astra')).toEqual({
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultThinking: 'medium',
+      source: 'catalog',
+    });
   });
 
   it('has no levels for models without reasoning', () => {
@@ -854,10 +859,10 @@ describe('createModelRegistry thinking levels', () => {
         thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
         source: expect.stringMatching(/^inferred:gpt-5\.6-(luna|sol|terra)$/),
       });
-      // 6.3 不在目录里：退到「gpt-6」，下一段版本号最近的是 gpt-6.2-sol
+      // 目录里没有 6.3-sol：退到「gpt-6.3」就能找到同版本的 astra
       expect(openai('gpt-6.3-sol')).toMatchObject({
-        thinkingLevels: piLevelsOf('openai', 'gpt-6.2-sol'),
-        source: 'inferred:gpt-6.2-sol',
+        thinkingLevels: piLevelsOf('openai', 'gpt-6.3-astra'),
+        source: 'inferred:gpt-6.3-astra',
       });
       // 新出的小版本按最近的版本推断：opus 4.9 → 4.8；opus 4.0 → 4.5（老一代，没有 xhigh / max）
       expect(anthropic('claude-opus-4-9').source).toBe('inferred:claude-opus-4-8');

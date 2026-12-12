@@ -5,6 +5,7 @@ import {
   type FauxProviderHandle,
   fauxAssistantMessage,
   fauxProvider,
+  type Message,
   type Model,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
@@ -78,11 +79,11 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
     });
     const events: FynvraSessionEvent[] = [];
     session.subscribe((event) => events.push(event));
-    const requests: { model: string; reasoning?: string; messages: number }[] = [];
+    const requests: { model: string; reasoning?: string; messages: Message[] }[] = [];
     const answer =
       (text: string) =>
       (
-        context: { messages: unknown[] },
+        context: { messages: Message[] },
         options: SimpleStreamOptions | undefined,
         _state: unknown,
         model: Model<string>
@@ -90,7 +91,7 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
         requests.push({
           model: model.id,
           ...(options?.reasoning ? { reasoning: options.reasoning } : {}),
-          messages: context.messages.length,
+          messages: context.messages.filter(({ role }) => role === 'user' || role === 'assistant'),
         });
         return fauxAssistantMessage(text);
       };
@@ -120,8 +121,12 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
       { model: 'faux-a' },
       { model: 'faux-b', reasoning: 'high' },
     ]);
-    // 第二轮比第一轮多出第一轮的回答与新问题：历史保留（第一轮的计数含 pi 自己的消息）
-    expect((requests[1]?.messages ?? 0) - (requests[0]?.messages ?? 0)).toBe(2);
+    // 切换模型时 pi 可能追加系统消息，只核对第二轮的对话历史与顺序。
+    expect(requests[1]?.messages).toMatchObject([
+      { role: 'user', content: [{ type: 'text', text: 'first question' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'from A' }] },
+      { role: 'user', content: [{ type: 'text', text: 'second question' }] },
+    ]);
     // pi 在 jsonl 里记下切换：重启后续写时 pi 也能读到
     const entries = (await readFile(sessionFile, 'utf8'))
       .trim()
