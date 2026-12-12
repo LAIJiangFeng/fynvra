@@ -269,7 +269,12 @@ async function resolvePluginProviders(): Promise<PluginProviderSpec[]> {
             api: provider.api,
             baseUrl: resolveBaseUrl(provider.api, provider.baseUrl),
             apiKey: provider.apiKey,
-            models: provider.models.map((model) => ({ id: model.id, ...modelReasoning(model) })),
+            models: provider.models.map((model) => ({
+              id: model.id,
+              ...modelReasoning(model),
+              ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+              ...(model.maxOutput !== undefined ? { maxOutput: model.maxOutput } : {}),
+            })),
           },
         ]
       : []

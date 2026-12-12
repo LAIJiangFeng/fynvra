@@ -615,14 +615,21 @@ describe('服务声明的真实 effort', () => {
         id: 'my-alias',
         name: 'Alias',
         api,
-        models: [{ id: modelId, reasoningEfforts: ['none', 'max', 'max+'] }],
+        models: [
+          {
+            id: modelId,
+            reasoningEfforts: ['none', 'max', 'max+'],
+            contextWindow: 8192,
+            maxOutput: 16_384,
+          },
+        ],
       },
     ]);
     expect(exposed.skipped).toEqual([]);
-    expect(runtime.getModel('my-alias', modelId)?.thinkingLevelMap).toMatchObject({
-      off: 'none',
-      medium: null,
-      max: 'max',
+    expect(runtime.getModel('my-alias', modelId)).toMatchObject({
+      contextWindow: 8192,
+      maxTokens: 8192,
+      thinkingLevelMap: { off: 'none', medium: null, max: 'max' },
     });
     expect(registry.describe({ api, modelId })).toEqual({ thinkingLevels: [], source: 'fallback' });
     await registry.exposeProviders([]);

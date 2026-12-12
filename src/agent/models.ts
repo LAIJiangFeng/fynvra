@@ -208,21 +208,19 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
           name: provider.name,
           api: provider.api as Api,
           baseUrl: provider.baseUrl,
-          models: provider.models.map((model) =>
-            forEndpoint(
-              defineModel(
-                runtime,
-                {
-                  ...model,
-                  api: provider.api,
-                  modelId: model.id,
-                  isRelay: isOpenAiRelay(provider.api, provider.baseUrl),
-                },
-                excluded
-              ).definition,
-              provider.baseUrl
-            )
-          ),
+          models: provider.models.map((model) => {
+            const info = defineModel(
+              runtime,
+              {
+                ...model,
+                api: provider.api,
+                modelId: model.id,
+                isRelay: isOpenAiRelay(provider.api, provider.baseUrl),
+              },
+              excluded
+            );
+            return forEndpoint(withSpecLimits(info, model).definition, provider.baseUrl);
+          }),
         });
         aliases.add(id);
         // key 只放内存，不写 auth.json，也不经 pi 的配置值解析

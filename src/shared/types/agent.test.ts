@@ -96,6 +96,11 @@ describe('parseAgentCommand', () => {
       }
     }
     expect(parseAgentCommand(query({ isRelay: 'yes' }))).toBeNull();
+    const limits = { ...efforts, contextWindow: 65_536, maxOutput: 8192 };
+    expect(parseAgentCommand(plugin(limits))).toEqual(plugin(limits));
+    expect(parseAgentCommand(plugin({ ...efforts, contextWindow: -1, maxOutput: '8192' }))).toEqual(
+      plugin(efforts)
+    );
     for (const fields of [
       { defaultReasoningEffort: 'max' },
       { ...efforts, defaultReasoningEffort: 'off' },

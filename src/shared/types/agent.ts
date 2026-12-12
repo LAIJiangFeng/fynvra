@@ -150,7 +150,8 @@ export interface PluginProviderSpec {
   api: string;
   baseUrl: string;
   apiKey: string;
-  models: (ReasoningEfforts & { id: string; reasoning?: boolean })[];
+  models: (ReasoningEfforts &
+    Pick<ResolvedModelSpec, 'reasoning' | 'contextWindow' | 'maxOutput'> & { id: string })[];
 }
 
 /** 角色挂载的插件：agent 据此把调用栈里的路径对应到插件 id（识别插件按名字找了哪些模型服务） */
@@ -1033,6 +1034,8 @@ function parsePluginProvider(raw: unknown): PluginProviderSpec | null {
       id: model.id,
       ...efforts,
       ...(model.reasoning !== undefined ? { reasoning: model.reasoning as boolean } : {}),
+      ...(isPositiveInteger(model.contextWindow) ? { contextWindow: model.contextWindow } : {}),
+      ...(isPositiveInteger(model.maxOutput) ? { maxOutput: model.maxOutput } : {}),
     });
   }
   if (models.length === 0) return null;
