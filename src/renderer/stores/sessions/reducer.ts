@@ -150,7 +150,9 @@ export function reduceSessionEvent<S extends ChatProjection>(
   state: S,
   envelope: SessionEventEnvelope,
   now: number = Date.now(),
-  stopping = false
+  stopping = false,
+  // 同批连续增量沿用首包的消息 id，只把运行态水位推进到末包。
+  lastSeq = envelope.event.seq
 ): S {
   const { sessionId, event } = envelope;
   const before = sliceOf(state, sessionId);
@@ -163,12 +165,12 @@ export function reduceSessionEvent<S extends ChatProjection>(
     ...before,
     runtime: {
       ...before.runtime,
-      lastSeq: event.seq,
+      lastSeq,
       ...(isContextMetadata(event) ? { contextSeq: event.seq } : {}),
       activitySeq:
         isContextMetadata(event) || event.type === 'warning' || event.type === 'tool_notice'
           ? (before.runtime.activitySeq ?? before.runtime.lastSeq)
-          : event.seq,
+          : lastSeq,
     },
   };
   // 冻结点击时可见的回复，但照常推进 seq、确认用户输入并结算工具和用量。
