@@ -40,21 +40,21 @@ export function parseAnthropicModels(body: unknown): ParsedModelList | null {
 }
 
 /** OpenAI 兼容 `GET /models`：`{ object: 'list', data: [{ id, object, created, owned_by }] }`，没有显示名。 */
-export function parseOpenAiModels(body: unknown): ParsedModelList | null {
+export function parseOpenAiModels(body: unknown, isRelay = false): ParsedModelList | null {
   const record = asRecord(body);
   if (!record || !Array.isArray(record.data)) return null;
   const list = collect(record.data, (item) => ({
     id: item.id,
-    efforts: openAiEfforts(item),
+    efforts: openAiEfforts(item, isRelay),
     ...servedLimits(item),
   }));
   return list && { ...list, more: false };
 }
 
-// Codex 的菜单还包含多智能体、长运行等模式；只有明确的 API effort 列表能声明自定义值。
 const OPENAI_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const CODEX_MODES = new Set(['ultra', 'persistent', 'pro']);
 
-function openAiEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
+function openAiEfforts(item: Record<string, unknown>, isRelay = false): ReasoningEfforts | null {
   const efforts =
     item.supported_reasoning_efforts ??
     item.supportedReasoningEfforts ??
@@ -62,6 +62,19 @@ function openAiEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
     item.reasoningEfforts;
   const list = efforts ?? item.supported_reasoning_levels ?? item.supportedReasoningLevels;
   if (!Array.isArray(list) || list.length > MAX_REASONING_EFFORTS) return null;
+  // Codex 选项可与字符串混排，按整份菜单排除客户端模式；原始 HTTP effort 数组不受此限制。
+  const menu =
+    efforts == null ||
+    list.some((entry) => {
+      const option = asRecord(entry);
+      return option && ('reasoningEffort' in option || 'reasoning_effort' in option);
+    });
+  const effortOf = (entry: unknown) => {
+    if (typeof entry === 'string') return entry;
+    const option = asRecord(entry);
+    if (!isRelay) return option?.effort;
+    return option?.effort ?? option?.reasoningEffort ?? option?.reasoning_effort;
+  };
   const fallback =
     item.default_reasoning_effort ??
     item.defaultReasoningEffort ??
@@ -69,11 +82,12 @@ function openAiEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
     item.defaultReasoningLevel;
   return parseReasoningEfforts({
     reasoningEfforts: list.map((entry) => {
-      const value = typeof entry === 'string' ? entry : asRecord(entry)?.effort;
-      if (efforts == null && !(typeof value === 'string' && OPENAI_EFFORTS.has(value))) return null;
-      return value;
+      const value = effortOf(entry);
+      if (!menu) return value;
+      if (typeof value !== 'string' || CODEX_MODES.has(value)) return null;
+      return isRelay || OPENAI_EFFORTS.has(value) ? value : null;
     }),
-    defaultReasoningEffort: typeof fallback === 'string' ? fallback : asRecord(fallback)?.effort,
+    defaultReasoningEffort: effortOf(fallback),
   });
 }
 

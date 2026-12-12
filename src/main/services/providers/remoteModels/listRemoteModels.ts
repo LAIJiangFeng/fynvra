@@ -1,5 +1,5 @@
 import { errorMessage } from '@shared/guards';
-import { MODEL_CATALOG, resolveBaseUrl } from '@shared/modelCatalog';
+import { isOpenAiRelay, MODEL_CATALOG, resolveBaseUrl } from '@shared/modelCatalog';
 import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry, ProviderApi, RemoteModelEntry } from '@shared/types/llm';
 import type { ListRemoteModelsResult } from '../../../../preload/domains/providers';
@@ -59,7 +59,9 @@ const GOOGLE_PAGE_SIZE = 1000;
 /** 与 modelCatalog.resolveBaseUrl 判断 Google 版本段的规则相同 */
 const VERSION_SEGMENT = /\/v\d+(?:alpha|beta)?$/;
 
-const PARSERS: Readonly<Record<ListShape, (body: unknown) => ParsedModelList | null>> = {
+const PARSERS: Readonly<
+  Record<ListShape, (body: unknown, isRelay: boolean) => ParsedModelList | null>
+> = {
   anthropic: parseAnthropicModels,
   openai: parseOpenAiModels,
   google: parseGoogleModels,
@@ -144,10 +146,11 @@ export async function listRemoteModels(
   if (!apiKey) return { ok: false, error: translate('remote.noApiKey') };
   const redact = (text: string) => text.split(apiKey).join('***');
   const requests = remoteModelsRequests(target.api, target.baseUrl, apiKey);
+  const isRelay = isOpenAiRelay(target.api, target.baseUrl);
   const failures: Array<{ request: ModelsRequest; failure: Failure }> = [];
 
   for (const [index, request] of requests.entries()) {
-    const outcome = await send(request, fetch, timeoutMs);
+    const outcome = await send(request, fetch, timeoutMs, isRelay);
     if (outcome.kind === 'list') {
       const { models, notes } = toEntries(outcome.list, target);
       const fallbacks = failures.map((previous) =>
@@ -175,7 +178,12 @@ export async function listRemoteModels(
   return { ok: false, error: redact(mostTelling(failures.map((entry) => entry.failure))) };
 }
 
-async function send(request: ModelsRequest, fetch: FetchLike, timeoutMs: number): Promise<Outcome> {
+async function send(
+  request: ModelsRequest,
+  fetch: FetchLike,
+  timeoutMs: number,
+  isRelay: boolean
+): Promise<Outcome> {
   const endpoint = endpointOf(request.url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -191,7 +199,7 @@ async function send(request: ModelsRequest, fetch: FetchLike, timeoutMs: number)
       const error = `${describeHttpError(response.status, body)} · ${endpoint}`;
       return { kind: 'http', status: response.status, error };
     }
-    const list = PARSERS[request.shape](parseJson(body));
+    const list = PARSERS[request.shape](parseJson(body), isRelay);
     if (list) return { kind: 'list', list };
     const detail = serverMessage(body);
     return {

@@ -33,7 +33,7 @@ import { configureMainLocale } from '../../i18n';
 import { createOrchestrationRegistry } from '../orchestration/registry';
 import { createFakeExec, createFakeRoles } from '../orchestration/testing';
 import { type StoredProvider, toProviderView } from '../providers/providerStore';
-import { parseOpenAiModels } from '../providers/remoteModels/parsers';
+import { listRemoteModels } from '../providers/remoteModels/listRemoteModels';
 import { createModelResolver, runtimeProviderId } from '../providers/resolveModel';
 import { BRANCH_REFRESH_THROTTLE_MS, createBranchTracker } from '../sessions/branches';
 import * as historyProjection from '../sessions/history';
@@ -2553,26 +2553,30 @@ describe('createAgentHost model choice', () => {
     expect(env.sent('describe-models')).toHaveLength(5);
   });
 
-  it('从远端列表经会话创建、切档、落盘到 SDK 发包保留原始档位，拒绝越界选择', async () => {
+  it.each([
+    {
+      supported_reasoning_efforts: ['none', 'off', 'max', 'max+', 'max++'],
+      default_reasoning_effort: 'max+',
+    },
+    {
+      supportedReasoningEfforts: ['none', 'max', 'ultra', 'max+', 'persistent', 'max++', 'pro'].map(
+        (reasoningEffort) => ({ reasoningEffort, description: '说明' })
+      ),
+      defaultReasoningEffort: 'max+',
+    },
+    {
+      supported_reasoning_levels: ['none', { effort: 'max' }, 'max+', 'pro', { effort: 'max++' }],
+      default_reasoning_level: 'max+',
+    },
+  ])('从远端列表到 SDK 发包保留切档原值，拒绝越界选择（%#）', async (fields) => {
     const id = 'gpt-6.3-astra';
-    const remote = parseOpenAiModels({
-      data: [
-        {
-          id,
-          supported_reasoning_efforts: ['none', 'off', 'max', 'max+', 'max++'],
-          default_reasoning_effort: 'max+',
-        },
-      ],
-    })?.models[0];
-    if (!remote) throw new Error('模拟模型列表解析失败');
-    const providers = [
-      {
-        ...openai,
-        id: 'relay',
-        baseUrl: 'https://relay.invalid/v1',
-        models: [{ ...remote, name: id }],
-      },
-    ];
+    const baseUrl = 'https://relay.invalid/v1';
+    const result = await listRemoteModels(
+      { api: openai.api, apiKey: 'test-key', baseUrl, savedModelIds: [] },
+      { fetch: async () => Response.json({ data: [{ id, ...fields }] }) }
+    );
+    if (!result.ok) throw new Error(result.error);
+    const providers = [{ ...openai, id: 'relay', baseUrl, models: result.models }];
     const env = modelEnv({
       models: modelsOf(providers),
       providers: { list: async () => providers.map(toProviderView) },
@@ -2625,7 +2629,7 @@ describe('createAgentHost model choice', () => {
     const resolved = await registry.resolve(change.model);
     const selection = piModelSelection(resolved, resolved.thinking);
     let captured: unknown;
-    await runtime
+    const response = await runtime
       .streamSimple(
         selection.model,
         { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] },
@@ -2640,6 +2644,7 @@ describe('createAgentHost model choice', () => {
         }
       )
       .result();
+    expect(response.errorMessage).toContain('请求已截获');
     expect(captured).toMatchObject({ reasoning: { effort: 'max++' } });
   });
 
