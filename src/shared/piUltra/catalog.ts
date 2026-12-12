@@ -1,9 +1,5 @@
 import { versionAtLeast as agyVersionAtLeast, parseSemver } from '../agy/catalog';
-import {
-  PI_ULTRA_CLI_PROVIDER_ID,
-  PI_ULTRA_MIN_VERSION,
-  PI_ULTRA_THINKING_ORDER,
-} from './constants';
+import { PI_ULTRA_CLI_PROVIDER_ID, PI_ULTRA_MIN_VERSION } from './constants';
 import type {
   PiAuthCheckPayload,
   PiUltraAuthStatus,
@@ -88,47 +84,16 @@ export function findPiUltraModel(modelId: string): PiUltraModelEntry | undefined
 }
 
 /**
- * 在模型声明的思考档位集合中寻找就近匹配值。
- * 注：Google AI Ultra 4 款模型均包含思考档位（不含 `off`），若传入 `off` 或其他档位会映射到最接近的支持档位。
- */
-export function nearestPiUltraThinkingLevel(
-  supported: readonly PiUltraSupportedThinkingLevel[],
-  requested: PiUltraThinkingLevel,
-  fallback: PiUltraSupportedThinkingLevel = 'medium'
-): PiUltraSupportedThinkingLevel {
-  if (supported.length === 0) return fallback;
-  if (supported.includes(requested as PiUltraSupportedThinkingLevel)) {
-    return requested as PiUltraSupportedThinkingLevel;
-  }
-
-  const targetIdx = PI_ULTRA_THINKING_ORDER.indexOf(requested);
-  if (targetIdx === -1) {
-    return supported.includes(fallback) ? fallback : supported[0];
-  }
-
-  let best = supported.includes(fallback) ? fallback : supported[0];
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (const level of supported) {
-    const idx = PI_ULTRA_THINKING_ORDER.indexOf(level);
-    const dist = Math.abs(idx - targetIdx);
-    // 同距离优先取较低/更保守的一档（顺序表已按从低到高排列）
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = level;
-    }
-  }
-  return best;
-}
-
-/**
  * 为指定 Google AI Ultra 模型挑选最终生效的思考档位。
  */
 export function resolvePiUltraThinkingLevel(
   model: PiUltraModelEntry,
   requested?: PiUltraThinkingLevel
 ): PiUltraSupportedThinkingLevel {
-  if (!requested) return model.defaultThinking;
-  return nearestPiUltraThinkingLevel(model.thinkingLevels, requested, model.defaultThinking);
+  const level = requested ?? model.defaultThinking;
+  const supported = model.thinkingLevels.find((value) => value === level);
+  if (!supported) throw new Error(`Google AI Ultra 模型 ${model.id} 不支持思考档位 ${level}`);
+  return supported;
 }
 
 /**

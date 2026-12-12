@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { nearestThinkingLevel, thinkingOptionValues, versionAtLeast } from '@shared/agy/catalog';
+import { versionAtLeast } from '@shared/agy/catalog';
 import { AGY_MIN_VERSION, AGY_STEER_MIN_VERSION } from '@shared/agy/constants';
 import { agySessionModeFor } from '@shared/agy/permission';
 import {
@@ -412,6 +412,7 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
   }
 
   const setConfig = async (configId: string, value: string): Promise<void> => {
+    const previousOptions = configOptions;
     const raw = await conn.request('session/set_config_option', {
       sessionId: agySessionId,
       configId,
@@ -420,7 +421,8 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     const row = asRecord(raw);
     if (Array.isArray(row?.configOptions)) {
       configOptions = parseConfigOptions(row.configOptions);
-    } else {
+    } else if (configOptions === previousOptions) {
+      // 空响应不能覆盖请求期间由 config_option_update 回报的实际值。
       configOptions = configOptions.map((opt) =>
         opt.id === configId ? { ...opt, currentValue: value } : opt
       );
@@ -463,21 +465,12 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       const currentModel = configValue(configOptions, 'model');
       if (currentModel !== modelId) {
         await setConfig('model', modelId);
+        const actual = configValue(configOptions, 'model');
+        if (actual !== undefined && actual !== modelId) {
+          throw new Error(`agy 请求模型 ${modelId}，实际回报 ${actual}`);
+        }
         latestContextUsed = undefined;
         latestContextSize = undefined;
-      }
-
-      const thoughtOption = configOptions.find(
-        (opt) => opt.id === 'thought_level' || opt.category === 'thought_level'
-      );
-      if (thoughtOption) {
-        const wantedThought = nearestThinkingLevel(
-          thinkingLevel,
-          thinkingOptionValues(configOptions)
-        );
-        if (wantedThought && thoughtOption.currentValue !== wantedThought) {
-          await setConfig(thoughtOption.id, wantedThought);
-        }
       }
 
       const wantedMode = agySessionModeFor(planMode);
@@ -492,6 +485,21 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
       ) {
         await conn.request('session/set_mode', { sessionId: agySessionId, modeId: wantedMode });
         currentModeId = wantedMode;
+      }
+
+      if (thinkingLevel === undefined) return;
+      const thoughtOption = configOptions.find(
+        (opt) => opt.id === 'thought_level' || opt.category === 'thought_level'
+      );
+      if (!thoughtOption?.options.some((opt) => opt.value === thinkingLevel)) {
+        throw new Error(`agy 模型 ${modelId} 不支持思考档位 ${thinkingLevel}`);
+      }
+      if (thoughtOption.currentValue !== thinkingLevel) {
+        await setConfig(thoughtOption.id, thinkingLevel);
+        const actual = configValue(configOptions, 'thought_level');
+        if (actual !== thinkingLevel) {
+          throw new Error(`agy 请求思考档位 ${thinkingLevel}，实际回报 ${actual ?? '未知'}`);
+        }
       }
     },
     turn({ prompt, signal, onUpdate }) {

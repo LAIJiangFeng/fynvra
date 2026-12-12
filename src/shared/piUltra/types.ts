@@ -2,7 +2,7 @@
 export type { PiUltraApiId } from './constants';
 
 /** Pi CLI 可用到的思考档位（兼容 Fynvra 思考档位体系） */
-export type PiUltraThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type PiUltraThinkingLevel = 'off' | PiUltraSupportedThinkingLevel | 'max';
 
 /** 官方 pi CLI 中 Google AI Ultra 试点模型实际支持的思考档位 */
 export type PiUltraSupportedThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';

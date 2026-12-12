@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { Role } from '@fynvra/core';
 import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
@@ -30,6 +31,7 @@ function writeFakeAgyBinary(
   outsideSecretPath: string,
   scenario:
     | 'default'
+    | 'thinking'
     | 'usage-update'
     | 'multi-step-fallback'
     | 'pending-question-recovery'
@@ -37,6 +39,7 @@ function writeFakeAgyBinary(
 ): string {
   const scriptPath = join(dir, `fake-agy-${scenario}.mjs`);
   const script = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const outsideSecret = ${JSON.stringify(outsideSecretPath)};
@@ -61,6 +64,7 @@ function buildSetupResult(sessionId) {
         type: 'select',
         currentValue: 'high',
         options: [
+          ...(scenario === 'thinking' ? [{ value: 'off' }, { value: 'max' }] : []),
           { value: 'low', name: 'Low' },
           { value: 'high', name: 'High' },
         ],
@@ -155,11 +159,23 @@ rl.on('line', async (line) => {
     return;
   }
   if (method === 'session/set_config_option' || method === 'session/set_mode') {
+    if (scenario === 'thinking') {
+      appendFileSync('thinking.log', params.configId + ':' + params.value + '\\n');
+      const { configOptions } = buildSetupResult(params.sessionId);
+      configOptions[1].currentValue = params.value === 'low' ? 'high' : params.value;
+      send({ jsonrpc: '2.0', id, result: { configOptions } });
+      return;
+    }
     send({ jsonrpc: '2.0', id, result: {} });
     return;
   }
   if (method === 'session/prompt') {
     const sid = params.sessionId;
+    if (scenario === 'thinking') {
+      appendFileSync('thinking.log', 'prompt\\n');
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 1 } } });
+      return;
+    }
     if (scenario === 'pending-question-recovery') {
       const promptBlocks = Array.isArray(params.prompt) ? params.prompt : [];
       const hasImage = promptBlocks.some((b) => b && b.type === 'image');
@@ -461,6 +477,85 @@ rl.on('line', async (line) => {
 }
 
 describe('agy sessionBridge end-to-end', () => {
+  it('按原值发送 max 和 off，实时选项缺档或 ACP 回报不同档时不提交提示词', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'fynvra-agy-thinking-'));
+    tempDirs.push(cwd);
+    const agentDir = join(cwd, 'agent');
+    const model = {
+      providerId: AGY_RUNTIME_PROVIDER_ID,
+      api: AGY_API_ID,
+      modelId: 'gemini-4-neon',
+    };
+    setAgyWorkerConfig({
+      binaryPath: writeFakeAgyBinary(cwd, '', 'thinking'),
+      models: [
+        {
+          id: model.modelId,
+          name: '测试模型',
+          thinkingLevels: ['off', 'low', 'high', 'xhigh', 'max'],
+        },
+      ],
+    });
+    const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+    const resolved = await registry.resolve({ ...model, thinking: 'max' });
+    expect(getSupportedThinkingLevels(resolved.model)).toEqual([
+      'off',
+      'low',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    const factory = createPiSessionFactory({ agentDir, resolveModel: registry.resolve });
+    const session = await factory({
+      identity: { sessionId: 'agy-thinking', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          tools: 'all',
+          approvalMode: 'auto-edits',
+          skillIds: [],
+          mcpServerIds: [],
+          builtin: false,
+        },
+        cwd,
+        sessionFile: join(cwd, 'session.jsonl'),
+        model: { ...model, thinking: 'max' },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+    });
+    const errors: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === 'error') errors.push(event.message);
+    });
+    try {
+      await session.prompt('max');
+      for (const thinking of ['off', 'xhigh', 'low'] as const) {
+        await session.setModel({ ...model, thinking });
+        await session.prompt(thinking);
+      }
+      expect(errors).toEqual([
+        expect.stringContaining('xhigh'),
+        expect.stringMatching(/low.*high/),
+      ]);
+      expect(readFileSync(join(cwd, 'thinking.log'), 'utf8').trim().split('\n')).toEqual([
+        'thought_level:max',
+        'prompt',
+        'thought_level:off',
+        'prompt',
+        'thought_level:low',
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('bridges streaming, Host MCP tools, approval gate, fs boundary, and jsonl history', async () => {
     const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-e2e-'));
     tempDirs.push(root);

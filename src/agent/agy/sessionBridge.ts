@@ -568,6 +568,9 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   const bridge: AgySessionBridge = {
     isInAgentTurn: () => turnDepth > 0,
     async runStreamTurn({ model, context, options: streamOptions, stream }) {
+      // pi 在关闭思考时省略 reasoning；无思考选项的模型则不应设置任何档位。
+      const thinkingLevel =
+        streamOptions?.reasoning ?? (model.reasoning ? session.thinkingLevel : undefined);
       const assistantMsg: AssistantMessage = {
         role: 'assistant',
         content: [],
@@ -577,7 +580,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
         usage: zeroUsage(),
         stopReason: 'pending',
         timestamp: Date.now(),
-        ...(streamOptions?.reasoning ? { thinkingLevel: streamOptions.reasoning } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       };
       activeAssistantRef.current = assistantMsg;
       const tracker: ActiveTurnToolTracker = {
@@ -649,13 +652,12 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
         const systemAppend = fynvraSystemAppend(rawSystemPrompt, appendSkills);
 
         const agySession = await getAgySession(systemAppend);
-        const { isFresh, inlineSystemAppend } = agySession.consumeFreshFlags();
-
         await agySession.alignSession({
           modelId: model.id,
-          thinkingLevel: streamOptions?.reasoning,
+          thinkingLevel,
           planMode: options.getPlanMode(),
         });
+        const { isFresh, inlineSystemAppend } = agySession.consumeFreshFlags();
 
         const promptMessages: AgyPromptMessage[] = context.messages
           .filter((msg) => msg.role !== 'system')
@@ -769,12 +771,12 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
           }
           // 旧 ACP 会话被 pending question 锁死时，在同连接新建会话并携带历史摘要与全部用户图文重试一次
           await agySession.resetSession(systemAppend);
-          const resetFlags = agySession.consumeFreshFlags();
           await agySession.alignSession({
             modelId: model.id,
-            thinkingLevel: streamOptions?.reasoning,
+            thinkingLevel,
             planMode: options.getPlanMode(),
           });
+          const resetFlags = agySession.consumeFreshFlags();
           const retryPromptBlocks = buildAgyPrompt({
             messages: promptMessages,
             interactionMode: options.getPlanMode() ? 'plan' : 'default',

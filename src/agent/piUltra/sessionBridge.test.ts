@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Role } from '@fynvra/core';
 import { PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
@@ -30,7 +31,7 @@ interface FakePiOptions {
   authStatus: 'ready' | 'not_ready' | 'invalid';
   authReason?: string;
   captureLogPath?: string;
-  scenario?: 'normal' | 'abort-wait';
+  scenario?: 'normal' | 'abort-wait' | 'thinking';
 }
 
 function writeFakePiScript(dir: string, options: FakePiOptions): string {
@@ -128,13 +129,31 @@ function emit(payload) {
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let aborted = false;
+let model = { provider: args[args.indexOf('--provider') + 1], id: args[args.indexOf('--model') + 1] };
+let thinkingLevel = args[args.indexOf('--thinking') + 1];
 
 rl.on('line', async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   const cmd = JSON.parse(trimmed);
+  if (captureLog) appendFileSync(captureLog, JSON.stringify(cmd) + '\\n');
 
-  if (cmd.type === 'set_model' || cmd.type === 'set_thinking_level') {
+  if (cmd.type === 'get_state') {
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: { model, thinkingLevel } });
+    return;
+  }
+  if (cmd.type === 'set_model') {
+    model = { provider: cmd.provider, id: cmd.modelId };
+    thinkingLevel = 'medium';
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: model });
+    return;
+  }
+  if (cmd.type === 'set_thinking_level') {
+    if (scenario === 'thinking' && cmd.level === 'low') {
+      emit({ id: cmd.id, type: 'response', command: cmd.type, success: false, error: 'low rejected' });
+      return;
+    }
+    thinkingLevel = scenario === 'thinking' && cmd.level === 'xhigh' ? 'high' : cmd.level;
     emit({ id: cmd.id, type: 'response', command: cmd.type, success: true });
     return;
   }
@@ -161,6 +180,13 @@ rl.on('line', async (line) => {
 
   if (rpcSessionFile) {
     writeFileSync(rpcSessionFile, JSON.stringify({ role: 'user', message: cmd.message }) + '\\n', 'utf8');
+  }
+
+  if (scenario === 'thinking') {
+    const providerThinkingLevel = thinkingLevel === 'xhigh' ? 'high' : thinkingLevel;
+    emit({ type: 'message_end', message: { role: 'assistant', thinkingLevel, providerThinkingLevel } });
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    return;
   }
 
   // 执行 before_agent_start 获取实时 systemPrompt（含 Plan 模式切换变化）
@@ -264,6 +290,93 @@ rl.on('line', async (line) => {
 }
 
 describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
+  it('启动和复用时核对实际档位，换模型重设同档，回报不符或拒绝后不发送 prompt', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'fynvra-ultra-thinking-'));
+    tempDirs.push(cwd);
+    const agentDir = join(cwd, 'agent');
+    const captureLogPath = join(cwd, 'rpc.jsonl');
+    const binaryPath = writeFakePiScript(cwd, {
+      version: '1.9.0',
+      authStatus: 'ready',
+      scenario: 'thinking',
+      captureLogPath,
+    });
+    setPiUltraWorkerConfig({ binaryPath });
+    const model = {
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+    };
+    const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+    const resolved = await registry.resolve(model);
+    expect(getSupportedThinkingLevels(resolved.model)).toEqual(['low', 'medium', 'high']);
+    const factory = createPiSessionFactory({ agentDir, resolveModel: registry.resolve });
+    const session = await factory({
+      identity: { sessionId: 'ultra-thinking', generation: 1 },
+      spec: {
+        role: {
+          id: 'worker',
+          name: 'Worker',
+          tools: 'all',
+          approvalMode: 'auto-edits',
+          skillIds: [],
+          mcpServerIds: [],
+          builtin: false,
+        },
+        cwd,
+        sessionFile: join(cwd, 'session.jsonl'),
+        model: { ...model, thinking: 'high' },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'off',
+      },
+      host: null,
+      workerHost: null,
+    });
+    const errors: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === 'error') errors.push(event.message);
+    });
+    try {
+      await session.prompt('启动');
+      for (const thinking of ['high', 'xhigh', 'medium', 'low', 'xhigh'] as const) {
+        await session.setModel({ ...model, modelId: 'gemini-4-neon', thinking });
+        await session.prompt(thinking);
+      }
+      expect(errors).toEqual([
+        expect.stringMatching(/xhigh.*high/),
+        expect.stringContaining('low rejected'),
+        expect.stringMatching(/xhigh.*high/),
+      ]);
+      const calls = readFileSync(captureLogPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(calls).toMatchObject([
+        { args: expect.arrayContaining(['--thinking', 'high']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'set_model', provider: 'google-ai-ultra', modelId: 'gemini-4-neon' },
+        { type: 'set_thinking_level', level: 'high' },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'set_thinking_level', level: 'xhigh' },
+        { type: 'get_state' },
+        { args: expect.arrayContaining(['--thinking', 'medium']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+        { type: 'set_thinking_level', level: 'low' },
+        { args: expect.arrayContaining(['--thinking', 'xhigh']) },
+        { type: 'get_state' },
+        { type: 'prompt' },
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('probePiUltraAuth 隔离 PI_CODING_AGENT_DIR 并识别版本号与各类认证状态', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-probe-e2e-'));
     tempDirs.push(dir);

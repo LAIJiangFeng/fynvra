@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyAuthProbe,
   extractModelsFromSessionNew,
-  nearestThinkingLevel,
   parseAgyModelEntries,
   parseSemver,
   versionAtLeast,
@@ -79,7 +78,7 @@ describe('extractModelsFromSessionNew', () => {
       {
         id: 'claude-opus-5-5',
         name: 'Claude Opus 5.5',
-        thinkingLevels: ['low', 'medium', 'high'],
+        thinkingLevels: ['low', 'medium', 'high', 'max'],
         defaultThinking: 'medium',
       },
     ]);
@@ -111,16 +110,12 @@ describe('classifyAuthProbe', () => {
     ).toEqual({ status: 'signed-in', version: '1.5.26', models: [] });
   });
 
-  it('picks nearest supported thinking level and validates persisted entries', () => {
-    expect(nearestThinkingLevel('medium', ['low', 'high'])).toBe('low');
-    expect(nearestThinkingLevel('xhigh', ['low', 'high'])).toBe('high');
-    expect(nearestThinkingLevel('high', [])).toBeUndefined();
-
+  it('保留缓存中的 max 并过滤无效档位', () => {
     const parsed = parseAgyModelEntries([
       {
         id: 'gemini-4-neon',
         name: 'Neon',
-        thinkingLevels: ['low', 'high'],
+        thinkingLevels: ['low', 'high', 'max', 'bad'],
         defaultThinking: 'bad',
       },
       { id: 'gemini-4-neon', name: 'Duplicate' },
@@ -130,7 +125,7 @@ describe('classifyAuthProbe', () => {
       {
         id: 'gemini-4-neon',
         name: 'Neon',
-        thinkingLevels: ['low', 'high'],
+        thinkingLevels: ['low', 'high', 'max'],
         defaultThinking: 'high',
       },
     ]);

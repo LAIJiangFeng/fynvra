@@ -197,6 +197,18 @@ export async function openPiUltraRpcSession(
 
     if (turnInFlight) {
       turnInFlight.onEvent(record);
+      if (record.type === 'message_end') {
+        const msg = asRecord(record.message);
+        const level = msg?.providerThinkingLevel ?? msg?.thinkingLevel;
+        if (msg?.role === 'assistant' && typeof level === 'string' && level !== activeThinking) {
+          turnInFlight.finish({
+            aborted: turnInFlight.settledByAbort,
+            errorMessage: `pi CLI 请求思考档位 ${activeThinking}，实际回报 ${level}`,
+          });
+          void close();
+          return;
+        }
+      }
       if (record.type === 'agent_end' || record.type === 'agent_settled') {
         const turn = turnInFlight;
         turnInFlight = undefined;
@@ -253,7 +265,7 @@ export async function openPiUltraRpcSession(
       if (!alive || closed) {
         return { aborted: false, errorMessage: 'pi --mode rpc 子进程不可用' };
       }
-      if (turnInFlight) {
+      if (turnInFlight || pendingCommands.size > 0) {
         return { aborted: false, errorMessage: 'pi --mode rpc 当前已有进行中的回合' };
       }
       if (input.signal?.aborted) {
@@ -262,24 +274,38 @@ export async function openPiUltraRpcSession(
 
       lastExtensionError = undefined;
       try {
-        if (input.modelId !== activeModelId) {
+        const switchingModel = input.modelId !== activeModelId;
+        if (switchingModel) {
           await sendCommand({
             type: 'set_model',
             provider: PI_ULTRA_CLI_PROVIDER_ID,
             modelId: input.modelId,
           });
-          activeModelId = input.modelId;
         }
-        if (input.thinking !== activeThinking) {
+        // pi 换模型会重算思考档位，即使与上一轮同档也要重新设置。
+        if (switchingModel || input.thinking !== activeThinking) {
           await sendCommand({
             type: 'set_thinking_level',
             level: input.thinking,
           });
-          activeThinking = input.thinking;
         }
+        // set_thinking_level 成功不返回生效值，启动参数和复用会话也都要在提交前核实。
+        const state = asRecord(await sendCommand({ type: 'get_state' }));
+        const model = asRecord(state?.model);
+        if (model?.provider !== PI_ULTRA_CLI_PROVIDER_ID || model.id !== input.modelId) {
+          throw new Error(`pi CLI 未切换到 Google AI Ultra 模型 ${input.modelId}`);
+        }
+        if (state?.thinkingLevel !== input.thinking) {
+          const actual = typeof state?.thinkingLevel === 'string' ? state.thinkingLevel : '未知';
+          throw new Error(`pi CLI 请求思考档位 ${input.thinking}，实际回报 ${actual}`);
+        }
+        activeModelId = input.modelId;
+        activeThinking = input.thinking;
       } catch (err) {
+        await close();
         return { aborted: false, errorMessage: errorMessage(err) };
       }
+      if (input.signal?.aborted) return { aborted: true };
 
       return new Promise<PiUltraRpcTurnResult>((resolve) => {
         let settled = false;

@@ -24,7 +24,6 @@ import type { AgyPromptMessage } from '@shared/agy/types';
 import { asRecord, errorMessage } from '@shared/guards';
 import { findPiUltraModel, resolvePiUltraThinkingLevel } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
-import type { PiUltraThinkingLevel } from '@shared/piUltra/types';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import {
   type PiUltraBridgedToolDef,
@@ -523,17 +522,6 @@ export function attachPiUltraBridgeToSession(
       session.agent?.state?.systemPrompt ?? ''
     );
 
-    const catalogEntry = findPiUltraModel(model.id) ?? {
-      id: model.id,
-      name: model.name,
-      thinkingLevels: ['low', 'medium', 'high'] as const,
-      defaultThinking: 'medium' as const,
-    };
-    const effectiveThinking = resolvePiUltraThinkingLevel(
-      catalogEntry,
-      streamOptions?.reasoning as PiUltraThinkingLevel | undefined
-    );
-
     const assistantMsg: AssistantMessage = {
       role: 'assistant',
       content: [],
@@ -543,7 +531,6 @@ export function attachPiUltraBridgeToSession(
       usage: zeroUsage(),
       stopReason: 'pending',
       timestamp: Date.now(),
-      thinkingLevel: effectiveThinking,
     };
     activeAssistantRef.current = assistantMsg;
     const tracker: ActiveTurnToolTracker = {
@@ -756,6 +743,13 @@ export function attachPiUltraBridgeToSession(
     };
 
     try {
+      const catalogEntry = findPiUltraModel(model.id);
+      if (!catalogEntry) throw new Error(`Google AI Ultra 试点目录中没有模型 ${model.id}`);
+      const effectiveThinking = resolvePiUltraThinkingLevel(
+        catalogEntry,
+        streamOptions?.reasoning ?? session.thinkingLevel
+      );
+      assistantMsg.thinkingLevel = effectiveThinking;
       const { binaryPath: customBinaryPath } = getPiUltraWorkerConfig();
       const resolvedBinary = resolvePiBinary(customBinaryPath);
       if (resolvedBinary.source === 'none' || !resolvedBinary.path) {
