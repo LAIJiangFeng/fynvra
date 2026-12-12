@@ -25,6 +25,7 @@ const ALLOWED = [
   /^@shared\//,
   /^@fynvra\/(agent-runtime|core)$/,
   /^@earendil-works\/pi-(ai|coding-agent)$/,
+  /^@earendil-works\/pi-ai\/providers\/all$/,
 ];
 
 function sources(dir: string): string[] {
