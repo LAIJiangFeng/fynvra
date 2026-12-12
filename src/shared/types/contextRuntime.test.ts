@@ -75,14 +75,14 @@ describe('context runtime protocol', () => {
       parseContextRuntime({ ...snapshot, context: { ...snapshot.context, tokens: 256000 } })
     ).toBeNull();
     expect(parseContextRuntime({ ...snapshot, compactionTimeoutMs: 1 })).toBeNull();
-    for (const windowSource of ['settings', 'catalog', 'estimated', 'sdk']) {
+    for (const windowSource of ['settings', 'catalog', 'estimated', 'sdk', 'cli']) {
       const withSource = { ...snapshot, context: { ...snapshot.context, windowSource } };
       expect(parseContextRuntime(withSource)).toEqual(withSource);
     }
     expect(
       parseContextRuntime({ ...snapshot, context: { ...snapshot.context, windowSource: 'guess' } })
     ).toBeNull();
-    for (const source of ['sdk', 'live', 'compaction']) {
+    for (const source of ['sdk', 'cli', 'live', 'compaction']) {
       const withTokens = (tokens: unknown) => ({
         ...snapshot,
         context: { ...snapshot.context, source, tokens },

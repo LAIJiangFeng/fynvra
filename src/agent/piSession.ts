@@ -266,6 +266,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
           sessionId: identity.sessionId,
           agentDir: options.agentDir,
           spec,
+          onContextUpdated: () => recoveryGate?.publish(),
         })
       : undefined;
     const recovery = createContextRecovery({
@@ -278,11 +279,13 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       // 外部 CLI 未提供自己的用量前，宿主账单或投影都不能代表它的实际占用。
       externalContext: () => {
         if (activeModel.model?.api !== PI_ULTRA_API_ID) return undefined;
+        const usage = piUltraBridge?.getContextUsage();
+        const tokens = usage?.tokens ?? null;
         return {
-          tokens: null,
-          source: 'unknown',
-          contextWindow: activeModel.model.contextWindow,
-          ...(activeModel.windowSource ? { windowSource: activeModel.windowSource } : {}),
+          tokens,
+          source: tokens === null ? 'unknown' : usage?.estimated ? 'compaction' : 'cli',
+          contextWindow: usage?.contextWindow ?? activeModel.model.contextWindow,
+          windowSource: usage ? 'cli' : 'estimated',
         };
       },
       contextWindow: () => {
@@ -397,7 +400,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         }
         activeModel = resolved;
         agyBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
-        piUltraBridge?.onModelChanged(resolved.model?.api);
+        piUltraBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
         if (resolved.model?.api !== AGY_API_ID) {
           void closeAgySession(identity.sessionId);
         }

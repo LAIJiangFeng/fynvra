@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getSupportedThinkingLevels, normalizeContext } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import type { Role } from '@fynvra/core';
+import type { FynvraSessionEvent, Role } from '@fynvra/core';
+import { AGY_API_ID, AGY_CONTEXT_WINDOW, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
@@ -360,27 +361,47 @@ rl.on('line', async (line) => {
   return scriptPath;
 }
 
-async function usageBridge() {
+async function usageRuntime() {
   const cwd = mkdtempSync(join(tmpdir(), 'fynvra-ultra-usage-'));
   tempDirs.push(cwd);
   const captureLogPath = join(cwd, 'rpc.jsonl');
   const binaryPath = writeFakePiScript(cwd, {
-    version: '1.9.0',
+    version: '1.10.0',
     authStatus: 'ready',
     scenario: 'usage',
     captureLogPath,
   });
   setPiUltraWorkerConfig({ binaryPath });
   const agentDir = join(cwd, 'agent');
-  const spec = {
+  const spec: SpawnSessionSpec = {
+    role: {
+      id: 'worker',
+      name: 'Worker',
+      tools: 'readonly',
+      approvalMode: 'auto-edits',
+      skillIds: [],
+      mcpServerIds: [],
+    },
     cwd,
+    sessionFile: join(cwd, 'session.jsonl'),
     model: {
       providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
       api: PI_ULTRA_API_ID,
       modelId: 'gemini-4-carbon',
+      thinking: 'high',
     },
-  } as SpawnSessionSpec;
+    skills: [],
+    mcpServers: [],
+    worker: false,
+    roles: [],
+    compactionStrategy: 'native',
+  };
   const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+  return { registry, agentDir, spec, captureLogPath };
+}
+
+async function usageBridge() {
+  const { registry, agentDir, spec, captureLogPath } = await usageRuntime();
   const { model } = await registry.resolve(spec.model);
   const agent = {
     state: { tools: [] },
@@ -408,6 +429,71 @@ async function usageBridge() {
 }
 
 describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
+  it('会话快照只发布 CLI 的窗口和占用，换档保留、换模型清空，压缩后重新校准', async () => {
+    const { registry, agentDir, spec } = await usageRuntime();
+    const open = createPiSessionFactory({ agentDir, resolveModel: registry.resolve });
+    const session = await open({
+      identity: { sessionId: 'ultra-context', generation: 1 },
+      spec,
+      host: null,
+      workerHost: null,
+    });
+    const events: FynvraSessionEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const latest = () => events.findLast((e) => e.type === 'context_runtime')?.snapshot;
+    const fallback = {
+      tokens: null,
+      source: 'unknown',
+      contextWindow: 1_048_576,
+      windowSource: 'estimated',
+    };
+    const report = { tokens: 3200, source: 'cli', contextWindow: 64_000, windowSource: 'cli' };
+    try {
+      expect(latest()).toMatchObject({ configuredStrategy: 'native', effectiveStrategy: 'off' });
+      expect(latest()?.context).toEqual(fallback);
+      await session.prompt('report');
+      await vi.waitFor(() => expect(latest()?.context).toEqual(report));
+      expect(events.find((e) => e.type === 'usage')?.totalTokens).toBe(123);
+      await session.setModel({ ...spec.model, thinking: 'medium' });
+      expect(latest()?.context).toEqual(report);
+
+      await session.prompt('auto');
+      const unknown = { ...fallback, contextWindow: 120_000, windowSource: 'cli' };
+      await vi.waitFor(() => expect(latest()?.context).toEqual(unknown));
+      await session.prompt('compact');
+      await vi.waitFor(() =>
+        expect(latest()?.context).toEqual({ ...unknown, tokens: 400, source: 'compaction' })
+      );
+      await session.prompt('report');
+      await vi.waitFor(() => expect(latest()?.context).toEqual(report));
+
+      await session.prompt('hold');
+      const neon = { ...spec.model, modelId: 'gemini-4-neon' };
+      await session.setModel(neon);
+      expect(latest()?.context).toEqual(fallback);
+      await session.prompt('fallback');
+      await vi.waitFor(() =>
+        expect(latest()?.context).toEqual({ ...report, tokens: 0, contextWindow: 96_000 })
+      );
+      const counts = events.flatMap((e) =>
+        e.type === 'context_runtime' ? [e.snapshot.context.tokens] : []
+      );
+      expect(new Set(counts)).toEqual(new Set([null, 3200, 400, 0]));
+
+      await session.setModel({
+        api: AGY_API_ID,
+        providerId: AGY_RUNTIME_PROVIDER_ID,
+        modelId: neon.modelId,
+      });
+      expect(latest()?.context).toMatchObject({ tokens: null, contextWindow: AGY_CONTEXT_WINDOW });
+      await session.setModel(neon);
+      expect(latest()?.context).toEqual(fallback);
+      expect(events.filter((e) => e.type === 'error')).toEqual([]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('只读当前窗口，不改助手用量；自动压缩清除旧值，手动压缩可保留估算', async () => {
     const { bridge, updated, calls, prompt } = await usageBridge();
     try {

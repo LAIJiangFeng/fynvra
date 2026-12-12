@@ -405,6 +405,7 @@ export const en: MessagesShape<typeof zhCN> = {
     contextTitle: 'Context',
     contextCapacity: '{percent}% used · {remaining} remaining',
     contextSdkEstimate: 'Pi SDK estimate',
+    contextCliEstimate: 'Pi CLI estimate',
     contextLiveEstimate: 'Live input estimate',
     contextCompactionEstimate: 'Post-compaction estimate',
     contextNotEstimatedYet: 'Not yet estimated',

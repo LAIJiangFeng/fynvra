@@ -386,6 +386,7 @@ export const zhCN = {
     contextTitle: '上下文',
     contextCapacity: '已用 {percent}% · 剩余 {remaining}',
     contextSdkEstimate: 'Pi SDK 估算',
+    contextCliEstimate: 'Pi CLI 估算',
     contextLiveEstimate: '本次输入实时估算',
     contextCompactionEstimate: '压缩后临时估算',
     contextNotEstimatedYet: '尚未估算',

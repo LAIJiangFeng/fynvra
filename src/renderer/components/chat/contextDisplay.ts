@@ -140,6 +140,7 @@ export function contextMeter(snapshot: ContextRuntimeSnapshot | undefined, t: T)
   const valueText = estimated ? tokensText : `${tokensText}/${window}`;
   const source = {
     sdk: t('chat.contextSdkEstimate'),
+    cli: t('chat.contextCliEstimate'),
     live: t('chat.contextLiveEstimate'),
     compaction: t('chat.contextCompactionEstimate'),
   }[context.source];

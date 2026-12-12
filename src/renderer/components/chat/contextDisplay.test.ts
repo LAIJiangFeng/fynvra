@@ -168,6 +168,20 @@ describe('contextMeter', () => {
     expect(meter.ariaLabel).toContain(meter.capacity);
   });
 
+  it('按 Pi CLI 上报的窗口显示占用和来源', () => {
+    const t = translatorOf('zh-CN');
+    expect(
+      contextMeter(
+        {
+          ...runtime,
+          effectiveStrategy: 'off',
+          context: { tokens: 3200, contextWindow: 64_000, source: 'cli', windowSource: 'cli' },
+        },
+        t
+      )
+    ).toMatchObject({ valueText: '3.2k/64k', ratio: 0.05, caption: 'Pi CLI 估算' });
+  });
+
   it('区分两类临时估算，超窗只截断图形进度，不截断真实百分比', () => {
     const t = translatorOf('en');
     const live = contextMeter(
