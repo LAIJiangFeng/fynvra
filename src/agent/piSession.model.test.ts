@@ -51,6 +51,7 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
       resolveModel: async (spec) => ({
         runtime,
         model: faux.getModel(spec.modelId) as Model<string>,
+        windowSource: spec.modelId === 'faux-a' ? 'estimated' : 'catalog',
         ...(spec.thinking ? { thinking: spec.thinking } : {}),
       }),
     });
@@ -98,13 +99,27 @@ describe('createPiSessionFactory switching the model of a live pi session', () =
     faux.setResponses([answer('from A'), answer('from B')]);
     try {
       await session.prompt('first question');
+      const latest = () => events.findLast((e) => e.type === 'context_runtime')?.snapshot.context;
+      expect(latest()).toMatchObject({ source: 'sdk', windowSource: 'estimated' });
       await session.setModel({
         providerId: 'fynvra-faux',
         api: faux.api,
         modelId: 'faux-b',
         thinking: 'high',
       });
+      expect(latest()).toMatchObject({
+        tokens: null,
+        contextWindow: 256_000,
+        source: 'unknown',
+        windowSource: 'catalog',
+      });
+      const next = events.length;
       await session.prompt('second question');
+      const updates = events.slice(next).filter((event) => event.type === 'context_runtime');
+      const live = updates.findIndex((e) => e.snapshot.context.source === 'live');
+      expect(live).toBeGreaterThan(0);
+      expect(updates.slice(0, live).every((e) => e.snapshot.context.tokens === null)).toBe(true);
+      expect(latest()?.source).toBe('sdk');
     } finally {
       await session.dispose();
     }

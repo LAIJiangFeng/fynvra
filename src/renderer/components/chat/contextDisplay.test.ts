@@ -95,7 +95,7 @@ describe('runtime strategy and current-context copy', () => {
     );
     expect(estimated.label).toBe('当前上下文约 363k · 窗口未知');
     expect(estimated.label).not.toContain('128k');
-    expect(estimated.hint).toBe('暂未获取到该模型的上下文窗口，自动压缩暂按 128k 估算');
+    expect(estimated.hint).toBe('窗口未知，暂按 128k 估算');
     expect(
       contextLabel(
         {
@@ -163,7 +163,41 @@ describe('contextMeter', () => {
     expect(meter.valueText).toBe('461.6k/1M');
     expect(meter.ratio).toBeCloseTo(0.4616, 4);
     expect(meter.nearThreshold).toBe(false);
-    expect(meter.caption).toBe(t('chat.contextEstimatedFromLastResponse'));
+    expect(meter.caption).toBe(t('chat.contextSdkEstimate'));
+    expect(meter.capacity).toBe('已用 46.2% · 剩余 538.4k');
+    expect(meter.ariaLabel).toContain(meter.capacity);
+  });
+
+  it('区分两类临时估算，超窗只截断图形进度，不截断真实百分比', () => {
+    const t = translatorOf('en');
+    const live = contextMeter(
+      {
+        ...runtime,
+        effectiveStrategy: 'native',
+        context: {
+          tokens: 40_000,
+          contextWindow: 32_000,
+          compactionThresholdTokens: 30_000,
+          source: 'live',
+          windowSource: 'sdk',
+        },
+      },
+      t
+    );
+    expect(live).toMatchObject({
+      valueText: '40k/32k',
+      ratio: 1,
+      nearThreshold: false,
+      capacity: '125% used · 0 remaining',
+      caption: t('chat.contextLiveEstimate'),
+    });
+    expect(live.ariaLabel).toContain('125%');
+    const compacted = contextMeter(
+      { ...runtime, context: { ...runtime.context, source: 'compaction', tokens: 0 } },
+      t
+    );
+    expect(compacted.capacity).toBe('0% used · 128k remaining');
+    expect(compacted.caption).toBe(t('chat.contextCompactionEstimate'));
   });
 
   it('到达压缩阈值时标记 nearThreshold；兜底估算窗口不显示假分母', () => {
@@ -198,7 +232,10 @@ describe('contextMeter', () => {
     );
     expect(estimated.valueText).toBe('41k');
     expect(estimated.valueText).not.toContain('128k');
-    expect(estimated.caption).toBe(t('chat.contextWindowEstimatedHint', { window: '128k' }));
+    expect(estimated.caption).toContain(t('chat.contextWindowEstimatedHint', { window: '128k' }));
+    expect(estimated.caption).toContain(t('chat.contextSdkEstimate'));
+    expect(estimated.capacity).toBeUndefined();
+    expect(estimated.ariaLabel).not.toContain('%');
   });
 
   it('支持空快照与压缩后等待重估状态', () => {
@@ -209,12 +246,13 @@ describe('contextMeter', () => {
       caption: t('chat.contextNotEstimatedYet'),
       nearThreshold: false,
     });
-    expect(
-      contextMeter(
-        { ...runtime, context: { ...runtime.context, tokens: null, source: 'unknown' } },
-        t
-      )
-    ).toMatchObject({
+    const unknown = contextMeter(
+      { ...runtime, context: { ...runtime.context, tokens: null, source: 'unknown' } },
+      t
+    );
+    expect(unknown.capacity).toBeUndefined();
+    expect(unknown.ariaLabel).not.toContain('0%');
+    expect(unknown).toMatchObject({
       ratio: 0,
       valueText: '—/128k',
       caption: t('chat.contextAwaitingEstimate'),

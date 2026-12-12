@@ -75,12 +75,28 @@ describe('context runtime protocol', () => {
       parseContextRuntime({ ...snapshot, context: { ...snapshot.context, tokens: 256000 } })
     ).toBeNull();
     expect(parseContextRuntime({ ...snapshot, compactionTimeoutMs: 1 })).toBeNull();
-    for (const windowSource of ['settings', 'catalog', 'estimated']) {
+    for (const windowSource of ['settings', 'catalog', 'estimated', 'sdk']) {
       const withSource = { ...snapshot, context: { ...snapshot.context, windowSource } };
       expect(parseContextRuntime(withSource)).toEqual(withSource);
     }
     expect(
       parseContextRuntime({ ...snapshot, context: { ...snapshot.context, windowSource: 'guess' } })
+    ).toBeNull();
+    for (const source of ['sdk', 'live', 'compaction']) {
+      const withTokens = (tokens: unknown) => ({
+        ...snapshot,
+        context: { ...snapshot.context, source, tokens },
+      });
+      expect(parseContextRuntime(withTokens(42))).toEqual(withTokens(42));
+      for (const invalid of [null, -1, 0.5, NaN, Infinity, '42']) {
+        expect(parseContextRuntime(withTokens(invalid))).toBeNull();
+      }
+    }
+    expect(
+      parseContextRuntime({
+        ...snapshot,
+        context: { ...snapshot.context, source: 'billing', tokens: 1 },
+      })
     ).toBeNull();
     expect(parseCompactionState({ ...state, durationMs: -1 })).toBeNull();
     expect(parseCompactionState({ ...state, attempt: 5 })).toBeNull();

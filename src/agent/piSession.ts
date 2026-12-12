@@ -275,10 +275,20 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
       compactionDisabled: () =>
         activeModel.model?.api === AGY_API_ID || activeModel.model?.api === PI_ULTRA_API_ID,
       timeoutMs,
+      // 外部 CLI 未提供自己的用量前，宿主账单或投影都不能代表它的实际占用。
+      externalContext: () => {
+        if (activeModel.model?.api !== PI_ULTRA_API_ID) return undefined;
+        return {
+          tokens: null,
+          source: 'unknown',
+          contextWindow: activeModel.model.contextWindow,
+          ...(activeModel.windowSource ? { windowSource: activeModel.windowSource } : {}),
+        };
+      },
       contextWindow: () => {
         if (activeModel.model?.api === AGY_API_ID) {
           const reported = agyBridge?.getContextWindow();
-          if (reported && reported > 0) return reported;
+          if (reported && Number.isSafeInteger(reported) && reported > 0) return reported;
         }
         return activeModel.model?.contextWindow ?? 0;
       },
@@ -378,6 +388,13 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         if (selection.thinking) session.setThinkingLevel(selection.thinking);
         // Fast 与模型 / 档位独立：下一次请求起按新切换的值；不支持的协议在请求时也不会带字段
         setFastMode(next.fastMode === true);
+        if (
+          activeModel.model?.provider !== resolved.model?.provider ||
+          activeModel.model?.id !== resolved.model?.id ||
+          activeModel.model?.api !== resolved.model?.api
+        ) {
+          recovery.modelChanged();
+        }
         activeModel = resolved;
         agyBridge?.onModelChanged(resolved.model?.api, resolved.model?.id);
         piUltraBridge?.onModelChanged(resolved.model?.api);

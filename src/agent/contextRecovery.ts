@@ -5,6 +5,7 @@ import type { NormalizedSubscription } from '@fynvra/agent-runtime';
 import type { CompactionState, ContextRuntimeSnapshot, FynvraSessionEvent } from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
 import { asRecord } from '@shared/guards';
+import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
 import type { ChatImage } from '@shared/types/chat';
 import { parseChatImages, stripImageHints } from '@shared/types/chat';
 import type { CompactionStrategy } from '@shared/types/settings';
@@ -13,14 +14,27 @@ import { type SlashCommandRun, startExtensionCommand } from './slashCommands';
 import { parseWrapupResult } from './wrapupResult';
 
 const CHECKPOINT = 'fynvra-context-recovery';
+const LIVE_INTERVAL_MS = 150;
 const BLOCKED = 'Context recovery required. Retry context recovery before continuing.';
 const COMPACTION_FAILED =
   'Context compaction failed; the conversation is kept. Send a message to try again.';
+
+type Context = ContextRuntimeSnapshot['context'];
+const count = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 function isAssistantMessage(
   msg: AgentSession['messages'][number] | undefined
 ): msg is AssistantMessage {
   return Boolean(msg && msg.role === 'assistant');
+}
+
+function hasUsage(msg: AgentSession['messages'][number]): msg is AssistantMessage {
+  if (!isAssistantMessage(msg) || msg.stopReason === 'aborted' || msg.stopReason === 'error')
+    return false;
+  const u = msg.usage;
+  const total = u && (u.totalTokens || u.input + u.output + u.cacheRead + u.cacheWrite);
+  return count(total) && total > 0;
 }
 
 function messageContentChars(msg: AgentSession['messages'][number]): number {
@@ -39,24 +53,12 @@ function messageContentChars(msg: AgentSession['messages'][number]): number {
   return chars;
 }
 
-/**
- * Older `.jsonl` transcripts for `agy-acp` stored the multi-step cumulative billing sum
- * directly in the final assistant `usage.totalTokens` after `toolUse` turns with `totalTokens === 0`.
- * Re-estimate single-point occupancy on read without mutating billing fields (`input`/`output`/cache).
- */
-function effectiveContextTokens(session: AgentSession): number | null {
-  const raw = session.getContextUsage()?.tokens ?? null;
-  if (raw === null) return null;
+/** 旧 AGY 记录曾把多步累计账单当作占用；仅在读取时修正，不改账单和历史。 */
+function effectiveContextTokens(session: AgentSession, raw: number | null): number | null {
+  if (!count(raw)) return null;
 
   const messages = session.messages;
-  let lastIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (isAssistantMessage(msg) && msg.stopReason !== 'aborted' && msg.stopReason !== 'error') {
-      lastIndex = i;
-      break;
-    }
-  }
+  const lastIndex = messages.findLastIndex(hasUsage);
   if (lastIndex < 0) return raw;
 
   const lastAssistant = messages[lastIndex] as AssistantMessage;
@@ -104,8 +106,9 @@ interface Options {
   strategy: CompactionStrategy;
   timeoutMs: number;
   contextWindow(): number;
-  /** Where contextWindow came from; `estimated` tells the UI not to show it as the real window. */
-  windowSource?(): ContextRuntimeSnapshot['context']['windowSource'];
+  windowSource?(): Context['windowSource'];
+  /** 完全由外部运行时管理时，整份替代宿主读数，不混用两边的窗口和占用。 */
+  externalContext?(): Context | undefined;
   log(message: string): void;
   /** Readiness plus the Magic cancellation generation; never authorizes native compaction. */
   magicReady?(): AbortSignal;
@@ -124,6 +127,7 @@ export function createContextRecovery({
   timeoutMs,
   contextWindow,
   windowSource,
+  externalContext,
   log,
   magicReady,
   mcpServers,
@@ -147,6 +151,13 @@ export function createContextRecovery({
     session.settingsManager?.setCompactionEnabled?.(enabled);
   };
   let compaction: CompactionState | undefined;
+  const compacting = () => compaction?.phase === 'running' || compaction?.phase === 'backoff';
+  let compactedTokens: number | undefined;
+  let waitingForModel = false;
+  let requestModel: AgentSession['model'];
+  let liveTokens: number | undefined;
+  let liveTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastContext: Context | undefined;
   let retry: ContextRuntimeSnapshot['retry'];
   let blocked = false;
   let stopped = false;
@@ -183,8 +194,14 @@ export function createContextRecovery({
   // 若初始模型禁用压缩（如 agy-acp），立即同步关闭 SDK 自动压缩。
   if (isDisabled()) syncAutoCompaction();
 
-  // Recovery survives unloading/restarting without putting message bodies in settings.json.
+  // 恢复时按当时选择的模型比较，虚拟模型的回复本身只记录物理路由。
+  let selection: { provider: string; modelId: string } | undefined;
   for (const entry of session.sessionManager.getBranch()) {
+    if (entry.type === 'model_change') selection = entry;
+    if (selection && entry.type === 'message' && hasUsage(entry.message)) {
+      waitingForModel =
+        selection.provider !== session.model?.provider || selection.modelId !== session.model?.id;
+    }
     if (entry.type === 'compaction') {
       lastCompactionId = entry.id;
       // The SDK committed before we could write our next checkpoint (including process exit).
@@ -237,23 +254,56 @@ export function createContextRecovery({
       pending: pending.map(({ text, images }) => ({ text, ...(images ? { images } : {}) })),
     });
   }
+  function resolveWindow(actual: number | undefined) {
+    const fallback = contextWindow();
+    const fromSdk = count(actual) && actual > 0;
+    const window = fromSdk ? actual : count(fallback) ? fallback : 0;
+    const origin = fromSdk && actual !== fallback ? 'sdk' : windowSource?.();
+    return { contextWindow: window, ...(origin ? { windowSource: origin } : {}) };
+  }
+  function sdkContext(): Context {
+    const usage = session.getContextUsage();
+    const tokens = effectiveContextTokens(session, usage?.tokens ?? null);
+    return {
+      // AGY 的窗口优先取桥上报的 size；普通 Pi 使用 SDK 本次实际路由的窗口。
+      ...resolveWindow(isDisabled() ? undefined : usage?.contextWindow),
+      tokens,
+      source: tokens === null ? 'unknown' : 'sdk',
+    };
+  }
+  function displayContext(): Context {
+    const external = externalContext?.();
+    if (external) return external;
+    if (liveTokens !== undefined && lastContext) {
+      // 路由在 prepareRequest 时确定，getContextUsage 在回复结束前仍指向上一次路由。
+      const model = requestModel;
+      const routed =
+        model && (model.provider !== session.model?.provider || model.id !== session.model?.id);
+      const window = routed ? resolveWindow(model.contextWindow) : lastContext;
+      return { ...window, tokens: liveTokens, source: 'live' };
+    }
+    const context = sdkContext();
+    if (compacting() || (waitingForModel && context.tokens !== null)) {
+      return { ...context, tokens: null, source: 'unknown' };
+    }
+    if (context.tokens !== null) compactedTokens = undefined;
+    return compactedTokens === undefined
+      ? context
+      : { ...context, tokens: compactedTokens, source: 'compaction' };
+  }
   function snapshot(): ContextRuntimeSnapshot {
-    const tokens = effectiveContextTokens(session);
-    const window = contextWindow();
-    const settings = session.settingsManager.getCompactionSettings(session.model);
-    const source = windowSource?.();
+    const context = displayContext();
+    lastContext = context;
     const currentStrategy = effectiveStrategy();
+    const { reserveTokens } = session.settingsManager.getCompactionSettings(session.model);
     return {
       configuredStrategy: strategy,
       effectiveStrategy: currentStrategy,
       compactionTimeoutMs: timeoutMs,
       context: {
-        tokens,
-        contextWindow: window,
-        source: tokens === null ? 'unknown' : 'sdk',
-        ...(source ? { windowSource: source } : {}),
-        ...(currentStrategy === 'native'
-          ? { compactionThresholdTokens: Math.max(0, window - settings.reserveTokens) }
+        ...context,
+        ...(currentStrategy === 'native' && context.contextWindow > 0
+          ? { compactionThresholdTokens: Math.max(0, context.contextWindow - reserveTokens) }
           : {}),
       },
       ...(compaction ? { compaction } : {}),
@@ -265,6 +315,53 @@ export function createContextRecovery({
   function publish() {
     if (!disposed && events) events.emit({ type: 'context_runtime', snapshot: snapshot() });
   }
+  function clearLive() {
+    clearTimeout(liveTimer);
+    liveTimer = undefined;
+    liveTokens = undefined;
+    requestModel = undefined;
+  }
+  function matchesRequest(message: AssistantMessage) {
+    const model = requestModel ?? session.model;
+    return message.provider === model?.provider && message.model === model?.id;
+  }
+  // 在归一化订阅之前获取原生事件中独有的字段；压缩结果由归一化生命周期统一发布。
+  const unsubscribeUsage = session.subscribe((event) => {
+    if (disposed) return;
+    if (event.type === 'message_end' && waitingForModel && hasUsage(event.message)) {
+      if (matchesRequest(event.message)) waitingForModel = false;
+    }
+    if (isDisabled()) return;
+    if (event.type === 'compaction_end') {
+      const after = event.result?.estimatedTokensAfter;
+      if (!event.aborted && count(after) && compacting()) compactedTokens = after;
+      return;
+    }
+    if (event.type === 'turn_end' && (event.toolResults?.length || liveTokens !== undefined)) {
+      clearLive();
+      queueMicrotask(publish);
+      return;
+    }
+    if (event.type !== 'message_update' || stopped || !isAssistantMessage(event.message)) return;
+    if (compacting() || (waitingForModel && !matchesRequest(event.message))) return;
+    const { api, usage } = event.message;
+    if (api === AGY_API_ID || api === PI_ULTRA_API_ID || !usage) return;
+    const { input, cacheRead, cacheWrite } = usage;
+    if (!count(input) || !count(cacheRead) || !count(cacheWrite)) return;
+    const tokens = input + cacheRead + cacheWrite;
+    if (!count(tokens) || tokens === 0 || tokens === liveTokens) return;
+    // 首次即时显示，后续仅合并最新输入。输出、累计账单和逐字增量均不参与计算。
+    const first = liveTokens === undefined;
+    liveTokens = tokens;
+    if (first) {
+      publish();
+    } else if (!liveTimer) {
+      liveTimer = setTimeout(() => {
+        liveTimer = undefined;
+        if (lastContext?.tokens !== liveTokens) publish();
+      }, LIVE_INTERVAL_MS);
+    }
+  });
   function writeLog(message: string) {
     try {
       log(message);
@@ -303,6 +400,7 @@ export function createContextRecovery({
   }
   function cancel(source: NonNullable<CompactionState['cancelSource']>) {
     stopped = true;
+    clearLive();
     stopSource = source;
     clearTimer();
     recoveryAbort?.abort();
@@ -340,9 +438,9 @@ export function createContextRecovery({
     cancelWrapup('timeout');
   }
   function overThreshold() {
-    const tokens = effectiveContextTokens(session);
+    const { tokens, contextWindow } = sdkContext();
     const { reserveTokens } = session.settingsManager.getCompactionSettings(session.model);
-    return tokens == null || tokens > contextWindow() - reserveTokens;
+    return tokens == null || tokens > contextWindow - reserveTokens;
   }
   if (usesMagic) {
     const transform = session.agent.transformContext;
@@ -376,6 +474,7 @@ export function createContextRecovery({
     const result = await prepare?.(request, signal);
     // prepareRequest/prepareNextTurn may have attempted compaction and returned the old projection.
     if (requestBlocked() || signal?.aborted) throw gateError();
+    requestModel = result?.model ?? request.model;
     return result || undefined;
   };
 
@@ -397,6 +496,8 @@ export function createContextRecovery({
     if (event.type === 'compaction') {
       compaction = event.state;
       if (compaction.phase === 'running' || compaction.phase === 'backoff') {
+        clearLive();
+        compactedTokens = undefined;
         if (!timer) {
           writeLog(
             `operation=${compaction.operationId} start reason=${compaction.reason} deadline=${compaction.deadlineAt}`
@@ -435,6 +536,9 @@ export function createContextRecovery({
     } else if (event.type === 'retry') {
       retry = event.state;
       publish();
+    } else if (event.type === 'agent_settled') {
+      clearLive();
+      publish();
     } else if (event.type === 'message_end') {
       if (event.role === 'user') {
         const exact = pending.findIndex(
@@ -453,6 +557,7 @@ export function createContextRecovery({
           }
         });
       } else {
+        clearLive();
         if (magicActive() && recovering) {
           // Observe cancellation here, but let the SDK finish retries before deciding the outcome.
           lastAssistantAborted = event.stopReason === 'aborted';
@@ -538,7 +643,7 @@ export function createContextRecovery({
       }
       if (allowed() && !stopped && !recoveryFailed) resume = false;
     } catch (error) {
-      if (compaction?.phase === 'running' || compaction?.phase === 'backoff') cancel('exception');
+      if (compacting()) cancel('exception');
       throw error;
     } finally {
       current = undefined;
@@ -561,6 +666,11 @@ export function createContextRecovery({
     },
     onEvent,
     publish,
+    modelChanged() {
+      clearLive();
+      compactedTokens = undefined;
+      waitingForModel = true;
+    },
     /**
      * Magic stopped for this session (any reason): do not lock. Pass context through and let pi
      * compact with the fallback chain (threshold before the next request, overflow with retry).
@@ -709,7 +819,7 @@ export function createContextRecovery({
           !resume;
       } catch {
         blocked = true;
-        if (compaction?.phase === 'running' || compaction?.phase === 'backoff') cancel('exception');
+        if (compacting()) cancel('exception');
         throw new Error(BLOCKED);
       } finally {
         blocked = !completed;
@@ -808,6 +918,7 @@ export function createContextRecovery({
     },
     dispose() {
       if (disposed) return;
+      unsubscribeUsage();
       stopCommands();
       cancel('shutdown');
       checkpoint();

@@ -304,10 +304,11 @@ export interface ContextRuntimeSnapshot {
   context: {
     tokens: number | null;
     contextWindow: number;
-    source: 'sdk' | 'unknown';
+    /** SDK 按会话投影估算；实时输入与压缩后的临时估算只用于展示。 */
+    source: 'sdk' | 'live' | 'compaction' | 'unknown';
     compactionThresholdTokens?: number;
-    /** Where contextWindow came from; `estimated` = inferred / fallback, not shown as the real window. */
-    windowSource?: 'settings' | 'catalog' | 'estimated';
+    /** SDK 窗口与模型配置不同时单独标记；推断窗口不能显示为真实上限。 */
+    windowSource?: 'settings' | 'catalog' | 'estimated' | 'sdk';
   };
   compaction?: CompactionState;
   retry?: RetryState;
