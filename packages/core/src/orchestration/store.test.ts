@@ -349,11 +349,13 @@ describe('parseOrchestrationSnapshot', () => {
   });
 
   it('keeps the model / thinking chosen at dispatch and rejects an unknown thinking level', () => {
-    const chosen = { ...task, model: 'openai/gpt-6-astra', thinking: 'max' };
-    expect(parseOrchestrationSnapshot({ version: 1, tasks: [chosen] })).toMatchObject({
-      ok: true,
-      snapshot: { tasks: [chosen] },
-    });
+    for (const thinking of ['max', 'effort:max++']) {
+      const chosen = { ...task, model: 'relay/gpt-6.3-astra', thinking };
+      expect(parseOrchestrationSnapshot({ version: 1, tasks: [chosen] })).toMatchObject({
+        ok: true,
+        snapshot: { tasks: [chosen] },
+      });
+    }
     expect(
       parseOrchestrationSnapshot({ version: 1, tasks: [{ ...task, thinking: 'ultra' }] })
     ).toMatchObject({ ok: false, error: expect.stringContaining('thinking') });

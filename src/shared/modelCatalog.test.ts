@@ -2,11 +2,30 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BASE_URLS,
   findCatalogProvider,
+  isOpenAiRelay,
   isProviderApi,
   MODEL_CATALOG,
   PROVIDER_APIS,
   resolveBaseUrl,
 } from './modelCatalog';
+
+it('只把明确指向非官方 HTTP 端点的 OpenAI 协议当作中转', () => {
+  for (const api of ['openai-responses', 'openai-completions']) {
+    expect(isOpenAiRelay(api, 'http://localhost:8080/v1')).toBe(true);
+    expect(isOpenAiRelay(api, 'https://relay.example/v1')).toBe(true);
+    for (const url of [
+      undefined,
+      '',
+      'bad',
+      'file:///tmp',
+      'https://API.OpenAI.com.:443/v1/',
+      'https://us.api.openai.com/other',
+    ]) {
+      expect(isOpenAiRelay(api, url)).toBe(false);
+    }
+  }
+  expect(isOpenAiRelay('anthropic-messages', 'https://relay.example')).toBe(false);
+});
 
 describe('MODEL_CATALOG', () => {
   it('Anthropic 内置 Claude 5 家族四个模型，走 anthropic-messages', () => {

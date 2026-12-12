@@ -7,9 +7,17 @@ import {
   type ThinkingLevelMap,
 } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { ResolvedModel } from '@fynvra/agent-runtime';
-import type { ContextRuntimeSnapshot, ThinkingLevel } from '@fynvra/core';
+import { checkThinkingLevel, type ResolvedModel } from '@fynvra/agent-runtime';
+import {
+  type ContextRuntimeSnapshot,
+  isReasoningEffort,
+  isStandardThinkingLevel,
+  normalizeThinkingLevel,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+} from '@fynvra/core';
 import { AGY_API_ID } from '@shared/agy/constants';
+import { isOpenAiRelay } from '@shared/modelCatalog';
 import { findPiUltraModel, PI_ULTRA_MODELS } from '@shared/piUltra/catalog';
 import { PI_ULTRA_API_ID } from '@shared/piUltra/constants';
 import type { ModelQuery, PluginProviderSpec, ResolvedModelSpec } from '@shared/types/agent';
@@ -139,9 +147,9 @@ export async function createWorkerModelRuntime(agentDir: string): Promise<ModelR
 export interface ModelRegistry {
   /**
    * Main 交来的可序列化模型描述 → agent-runtime 的 ResolvedModel；失败抛错（由 spawn 转成 session-error）。
-   * 思考档位按 {@link pickThinkingLevel} 落到模型的可选集合里。
+   * 显式选档必须可用；只有缺省时才参考角色偏好和模型默认值。
    */
-  resolve(spec: ResolvedModelSpec): Promise<WorkerResolvedModel>;
+  resolve(spec: ResolvedModelSpec, preferred?: ThinkingLevel): Promise<WorkerResolvedModel>;
   /** 模型的思考档位与来源：与 resolve 注册的是同一份定义，界面列出的档位就是 pi 接受的档位 */
   describe(query: ModelQuery): ModelThinkingCapability;
   /**
@@ -204,7 +212,12 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
             forEndpoint(
               defineModel(
                 runtime,
-                { api: provider.api, modelId: model.id, reasoning: model.reasoning },
+                {
+                  ...model,
+                  api: provider.api,
+                  modelId: model.id,
+                  isRelay: isOpenAiRelay(provider.api, provider.baseUrl),
+                },
                 excluded
               ).definition,
               provider.baseUrl
@@ -227,7 +240,7 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
       exposing = run.catch(() => undefined);
       return run;
     },
-    async resolve(spec) {
+    async resolve(spec, preferred) {
       const { providerId } = spec;
       // 不带前缀的名字可能就是 pi 内置的 provider（如 anthropic），注册会替换掉它的整个模型目录
       if (!providerId.startsWith(MODEL_PROVIDER_PREFIX)) {
@@ -235,46 +248,23 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
           `model provider "${providerId}" is not a runtime provider key ("${MODEL_PROVIDER_PREFIX}…")`
         );
       }
-      if (spec.api === AGY_API_ID) {
-        registerAgyProvider(runtime, getAgyWorkerConfig().models, spec.modelId);
+      const select = (capability: ModelThinkingCapability) => {
+        if (spec.thinking !== undefined)
+          checkThinkingLevel(capability.thinkingLevels, spec.thinking);
+        return pickThinkingLevel(capability, spec.thinking ?? preferred);
+      };
+      const cli = cliCapability(spec);
+      if (cli) {
+        const thinking = select(cli);
+        if (spec.api === AGY_API_ID)
+          registerAgyProvider(runtime, getAgyWorkerConfig().models, spec.modelId);
+        else registerPiUltraProvider(runtime, PI_ULTRA_MODELS, spec.modelId);
         const model = runtime.getModel(providerId, spec.modelId);
         if (!model) throw new Error(`model ${spec.modelId} is missing after registration`);
-        const entry = getAgyWorkerConfig().models.find((item) => item.id === spec.modelId);
-        const thinking = entry
-          ? pickThinkingLevel(
-              {
-                thinkingLevels: entry.thinkingLevels,
-                ...(entry.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
-                source: 'catalog',
-              },
-              spec.thinking
-            )
-          : undefined;
         return {
           runtime,
           model,
-          windowSource: 'catalog',
-          ...(thinking ? { thinking } : {}),
-        };
-      }
-      if (spec.api === PI_ULTRA_API_ID) {
-        registerPiUltraProvider(runtime, PI_ULTRA_MODELS, spec.modelId);
-        const model = runtime.getModel(providerId, spec.modelId);
-        if (!model) throw new Error(`model ${spec.modelId} is missing after registration`);
-        const entry = findPiUltraModel(spec.modelId);
-        const thinking = entry
-          ? pickThinkingLevel(
-              {
-                thinkingLevels: [...entry.thinkingLevels],
-                defaultThinking: entry.defaultThinking,
-                source: 'catalog',
-              },
-              spec.thinking
-            )
-          : undefined;
-        return {
-          runtime,
-          model,
+          thinkingLevels: cli.thinkingLevels,
           windowSource: 'catalog',
           ...(thinking ? { thinking } : {}),
         };
@@ -286,7 +276,13 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
         );
       }
 
-      const defined = withSpecLimits(defineModel(runtime, spec, excluded), spec);
+      const info = defineModel(
+        runtime,
+        { ...spec, isRelay: isOpenAiRelay(spec.api, baseUrl) },
+        excluded
+      );
+      const thinking = select(info.capability);
+      const defined = withSpecLimits(info, spec);
       const definition = forEndpoint(defined.definition, baseUrl);
       const models = definitions.get(providerId) ?? new Map<string, ModelDefinition>();
       models.set(spec.modelId, definition);
@@ -297,39 +293,115 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
         baseUrl,
         models: [...models.values()],
       });
-      if (spec.apiKey) await runtime.setRuntimeApiKey(providerId, spec.apiKey);
-
       const model = runtime.getModel(providerId, spec.modelId);
       if (!model) throw new Error(`model ${spec.modelId} is missing after registration`);
-      const thinking = pickThinkingLevel(capabilityOf(definition), spec.thinking);
+      if (spec.apiKey) await runtime.setRuntimeApiKey(providerId, spec.apiKey);
       return {
         runtime,
         model,
+        thinkingLevels: info.capability.thinkingLevels,
         windowSource: defined.windowSource,
         ...(thinking ? { thinking } : {}),
       };
     },
     describe(query) {
-      if (query.api === AGY_API_ID) {
-        const entry = getAgyWorkerConfig().models.find((item) => item.id === query.modelId);
-        return {
-          thinkingLevels: entry ? [...entry.thinkingLevels] : [],
-          ...(entry?.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
-          source: 'catalog',
-        };
-      }
-      if (query.api === PI_ULTRA_API_ID) {
-        const entry = findPiUltraModel(query.modelId);
-        return {
-          thinkingLevels: entry ? [...entry.thinkingLevels] : [],
-          ...(entry?.defaultThinking ? { defaultThinking: entry.defaultThinking } : {}),
-          source: 'catalog',
-        };
-      }
-      const { definition, source } = defineModel(runtime, query, excluded);
-      return { ...capabilityOf(definition), source };
+      return cliCapability(query) ?? defineModel(runtime, query, excluded).capability;
     },
   };
+}
+
+function cliCapability({ api, modelId }: ModelQuery): ModelThinkingCapability | undefined {
+  if (api !== AGY_API_ID && api !== PI_ULTRA_API_ID) return undefined;
+  const entry =
+    api === AGY_API_ID
+      ? getAgyWorkerConfig().models.find((item) => item.id === modelId)
+      : findPiUltraModel(modelId);
+  const thinkingLevels: ThinkingLevel[] =
+    entry?.thinkingLevels.filter(isStandardThinkingLevel) ?? [];
+  const defaultThinking = entry?.defaultThinking;
+  return {
+    thinkingLevels,
+    ...(defaultThinking && thinkingLevels.includes(defaultThinking) ? { defaultThinking } : {}),
+    source: 'catalog',
+  };
+}
+
+/** 服务声明覆盖档位，不覆盖目录的窗口、价格或缓存能力。插件和会话共用这份标准映射。 */
+function defineModel(
+  runtime: ModelRuntime,
+  spec: ModelQuery,
+  excluded: (provider: string) => boolean
+) {
+  const { definition, source, windowSource } = catalogModel(runtime, spec, excluded);
+  const { api, reasoningEfforts, defaultReasoningEffort } = spec;
+  const anthropic = api === 'anthropic-messages';
+  const chat = api === 'openai-completions';
+  const openai = chat || api === 'openai-responses';
+  const compat = definition.compat;
+  const adaptive = compat && 'forceAdaptiveThinking' in compat && compat.forceAdaptiveThinking;
+  if (reasoningEfforts === undefined) {
+    // pi 的自适应 Claude 未映射 minimal 时也发 low；目录还可能显式把两档映射成同一个值。
+    if (openai || (anthropic && adaptive)) {
+      for (const level of THINKING_LEVELS) {
+        if (level === 'off') continue;
+        const mapped = definition.thinkingLevelMap?.[level];
+        if (
+          (mapped && mapped !== level) ||
+          (adaptive && level === 'minimal' && mapped === undefined)
+        ) {
+          definition.thinkingLevelMap = { ...definition.thinkingLevelMap, [level]: null };
+        }
+      }
+    }
+    return { definition, windowSource, capability: { ...capabilityOf(definition), source } };
+  }
+
+  // 预算、布尔开关和自定义模板不等价于可原样发送的 HTTP effort。
+  const format = compat && 'thinkingFormat' in compat ? compat.thinkingFormat : undefined;
+  const noEffort =
+    compat && 'supportsReasoningEffort' in compat && compat.supportsReasoningEffort === false;
+  const sendsEffort =
+    api === 'openai-responses' ||
+    (chat && !noEffort && (!format || format === 'openai' || format === 'openrouter')) ||
+    (anthropic && (adaptive || source === 'fallback'));
+  const extra: ThinkingLevel[] = [];
+  const map: ThinkingLevelMap = {};
+  for (const level of THINKING_LEVELS) map[level] = null;
+  let preferred: ThinkingLevel | undefined;
+  if (sendsEffort) {
+    for (const effort of reasoningEfforts) {
+      if (!isReasoningEffort(effort)) continue;
+      const level = normalizeThinkingLevel(effort);
+      if (level && isStandardThinkingLevel(level)) {
+        map[level] = effort;
+      } else if (openai && spec.isRelay === true) {
+        extra.push(`effort:${effort}`);
+      } else continue;
+      if (effort === defaultReasoningEffort) preferred = level ?? `effort:${effort}`;
+    }
+  }
+  const thinkingLevels = [...THINKING_LEVELS.filter((level) => map[level] !== null), ...extra];
+  const defaultThinking =
+    preferred ?? (thinkingLevels.includes('medium') ? 'medium' : thinkingLevels[0]);
+  definition.reasoning = thinkingLevels.length > 0;
+  definition.thinkingLevelMap = map;
+  if (!definition.reasoning && compat && 'supportsMidConvoEffort' in compat) {
+    definition.compat = { ...compat, supportsMidConvoEffort: false };
+  } else if (anthropic && definition.reasoning) {
+    definition.compat = { ...compat, forceAdaptiveThinking: true };
+  } else if (chat && definition.reasoning) {
+    definition.compat = {
+      ...compat,
+      supportsReasoningEffort: true,
+      thinkingFormat: format ?? 'openai',
+    };
+  }
+  const capability: ModelThinkingCapability = {
+    source: 'remote',
+    thinkingLevels,
+    ...(defaultThinking ? { defaultThinking } : {}),
+  };
+  return { definition, windowSource, capability };
 }
 
 /**
@@ -342,7 +414,7 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
  * 3. 都没有 → `fallback`：保守上限；设置里标了推理才是推理模型，档位按协议兜底（{@link fallbackLevelMap}）。
  * 2、3 的窗口是估计值（`estimated`）。
  */
-function defineModel(
+function catalogModel(
   runtime: ModelRuntime,
   spec: ModelQuery & Pick<ResolvedModelSpec, 'reasoning'>,
   excluded: (provider: string) => boolean
@@ -514,7 +586,7 @@ function versionOf(segment: string | undefined): number | undefined {
 
 /**
  * 模型可选的档位：pi 的 getSupportedThinkingLevels（reasoning 与 thinkingLevelMap：映射为 null 的不可选，
- * xhigh / max 要显式映射），pi 的档位与 fynvra 的 ThinkingLevel 是同一组；默认档位是 pi 的默认 medium 按模型能力 clamp。
+ * xhigh / max 要显式映射），只含标准档位；默认档位是 pi 的默认 medium 按模型能力 clamp。
  */
 function capabilityOf(definition: ModelDefinition): ModelThinkingCapability {
   if (!definition.reasoning) return { thinkingLevels: [] };

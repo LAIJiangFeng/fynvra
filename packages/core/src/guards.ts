@@ -2,6 +2,7 @@ import type {
   ApprovalMode,
   Dispatch,
   MessageType,
+  StandardThinkingLevel,
   TaskStatus,
   ThinkingLevel,
   ToolPolicy,
@@ -17,7 +18,7 @@ const APPROVAL_MODE_SET: Record<ApprovalMode, true> = {
   full: true,
 };
 const TOOL_POLICY_SET: Record<ToolPolicy, true> = { all: true, readonly: true, orchestrator: true };
-const THINKING_LEVEL_SET: Record<ThinkingLevel, true> = {
+const THINKING_LEVEL_SET: Record<StandardThinkingLevel, true> = {
   off: true,
   minimal: true,
   low: true,
@@ -58,7 +59,7 @@ function memberGuard<T extends string>(set: Record<T, true>): (value: unknown) =
 export const APPROVAL_MODES = membersOf(APPROVAL_MODE_SET);
 /** 全部 {@link ToolPolicy}，按 §4 声明顺序。 */
 export const TOOL_POLICIES = membersOf(TOOL_POLICY_SET);
-/** 全部 {@link ThinkingLevel}，按 §4 声明顺序。 */
+/** 全部 {@link StandardThinkingLevel}，按 §4 声明顺序。 */
 export const THINKING_LEVELS = membersOf(THINKING_LEVEL_SET);
 /** 全部 {@link TaskStatus}，按 §4 声明顺序。 */
 export const TASK_STATUSES = membersOf(TASK_STATUS_SET);
@@ -71,8 +72,34 @@ export const DISPATCH_OUTCOMES = membersOf(DISPATCH_OUTCOME_SET);
 export const isApprovalMode = memberGuard(APPROVAL_MODE_SET);
 /** `value` 是否为合法 {@link ToolPolicy}。 */
 export const isToolPolicy = memberGuard(TOOL_POLICY_SET);
-/** `value` 是否为合法 {@link ThinkingLevel}。别名（`none`）不算，要接受别名用 {@link normalizeThinkingLevel}。 */
-export const isThinkingLevel = memberGuard(THINKING_LEVEL_SET);
+export const isStandardThinkingLevel = memberGuard(THINKING_LEVEL_SET);
+
+/** 服务声明的是原始值；额外档位只有经模型能力校验后才能发给该服务。 */
+export function isReasoningEffort(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[a-z][a-z0-9+._-]{0,31}$/.test(value) &&
+    value !== 'constructor' &&
+    value !== 'prototype'
+  );
+}
+
+const EFFORT_PREFIX = 'effort:';
+export function thinkingLevelName(level: ThinkingLevel): string {
+  return level.startsWith(EFFORT_PREFIX) ? level.slice(EFFORT_PREFIX.length) : level;
+}
+
+/** 标准档位及别名不能再套一层前缀，避免同一档位出现多种存储形式。 */
+export function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  if (isStandardThinkingLevel(value)) return true;
+  if (typeof value !== 'string' || !value.startsWith(EFFORT_PREFIX)) return false;
+  const effort = value.slice(EFFORT_PREFIX.length);
+  return (
+    isReasoningEffort(effort) &&
+    !isStandardThinkingLevel(effort) &&
+    !Object.hasOwn(THINKING_LEVEL_ALIASES, effort)
+  );
+}
 /** 外部输入的档位 → {@link ThinkingLevel}：合法档位原样返回，别名 `none` 归一为 `off`，其他（含大小写不同）为 undefined。 */
 export function normalizeThinkingLevel(value: unknown): ThinkingLevel | undefined {
   if (isThinkingLevel(value)) return value;

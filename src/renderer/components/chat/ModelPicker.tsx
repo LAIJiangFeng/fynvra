@@ -327,7 +327,10 @@ export function ThinkingLevelPicker({
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-3">
-      <span title={shown?.hint} className="min-w-12 shrink-0 select-none font-medium text-xs">
+      <span
+        title={shown?.hint}
+        className="min-w-12 max-w-1/2 shrink-0 truncate select-none font-medium text-xs"
+      >
         {shown?.label}
       </span>
       {last > 0 && (
@@ -379,6 +382,7 @@ export function ThinkingLevelPicker({
               ))}
               <Slider.Thumb
                 aria-label={t('thinking.title')}
+                aria-valuetext={shown?.label}
                 className={cn(
                   'size-6 min-h-6 min-w-6 shrink-0 rounded-full border-2 border-foreground/70 bg-background shadow-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
                   dragPos === null && 'transition-[inset-inline-start,left] duration-200 ease-out'

@@ -196,6 +196,9 @@ describe('roleModel', () => {
 
   it('档位选项：官方等级名（与会话里一致），模型的默认档位带「默认」，悬停是中文说明', () => {
     const zh = translatorOf('zh-CN');
+    expect(thinkingOptions(['effort:max++'], 'effort:max++', zh)).toEqual([
+      { value: 'effort:max++', label: 'max++（默认）', hint: 'max++' },
+    ]);
     expect(thinkingOptions(['low', 'medium', 'high', 'xhigh', 'max'], 'medium', zh)).toEqual([
       { value: 'low', label: 'low', hint: '少量思考' },
       { value: 'medium', label: 'medium（默认）', hint: '适中' },

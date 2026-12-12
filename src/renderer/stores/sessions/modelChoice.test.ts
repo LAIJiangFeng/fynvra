@@ -155,6 +155,16 @@ describe('chooseModel', () => {
 });
 
 describe('thinkingChoices', () => {
+  it('扩展值不作为翻译键，选择器、胶囊和状态栏均显示原名', () => {
+    const [choice] = thinkingChoices(['effort:max++.v2'], () => {
+      throw new Error('不应查字典');
+    });
+    expect(choice).toEqual({ value: 'effort:max++.v2', label: 'max++.v2', hint: 'max++.v2' });
+    expect(modelLabel([], { providerId: 'relay', modelId: 'm' }, choice?.value)?.thinking).toBe(
+      'max++.v2'
+    );
+  });
+
   const zh = translatorOf('zh-CN');
 
   it('renders exactly the levels it is given, in order, with official names and Chinese hints', () => {
@@ -239,6 +249,19 @@ describe('modelLabel / modelKey', () => {
 });
 
 describe('describedThinking', () => {
+  it('同协议同名模型也不借用其他服务的远程声明', () => {
+    const model = {
+      id: 'm',
+      name: 'M',
+      thinkingLevels: ['max', 'effort:max+'],
+      source: 'remote',
+    } satisfies ModelProviderOption['models'][number];
+    const remote = { ...codex, models: [model] };
+    const query = { api: remote.api, modelId: model.id };
+    expect(describedThinking([remote], { ...query, providerId: remote.providerId })).toEqual(model);
+    expect(describedThinking([remote], query)).toBeUndefined();
+  });
+
   const options = [anthropic, codex, local];
   const described = (api: ModelProviderOption['api'], modelId: string, providerId?: string) =>
     describedThinking(options, { api, modelId, ...(providerId ? { providerId } : {}) });

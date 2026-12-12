@@ -190,6 +190,9 @@ describe('createPiSessionFactory model switch', () => {
       async (spec: SpawnSessionSpec['model']) =>
         ({
           model: { id: spec.modelId, provider: spec.providerId },
+          ...(spec.thinking && spec.thinking !== 'minimal'
+            ? { thinkingLevels: [spec.thinking] }
+            : {}),
           ...(spec.thinking && spec.thinking !== 'minimal' ? { thinking: spec.thinking } : {}),
         }) as unknown as ResolvedModel
     );
@@ -221,7 +224,10 @@ describe('createPiSessionFactory model switch', () => {
     const { session, piSession, resolveModel } = await openWith();
     await session.setModel({ ...modelB, apiKey: 'k-b', thinking: 'xhigh' });
 
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelB, apiKey: 'k-b', thinking: 'xhigh' });
+    expect(resolveModel).toHaveBeenLastCalledWith(
+      { ...modelB, apiKey: 'k-b', thinking: 'xhigh' },
+      undefined
+    );
     expect(piSession.setModel).toHaveBeenCalledWith({ id: 'gpt-5.5', provider: 'fynvra-b' });
     expect(piSession.setThinkingLevel).toHaveBeenCalledWith('xhigh');
     // 先换模型再设档位：pi 的 setModel 会按新模型重新 clamp 一次档位
@@ -241,15 +247,22 @@ describe('createPiSessionFactory model switch', () => {
     await session.setModel({ ...modelB, thinking: 'xhigh' });
     expect(onModelSelected.mock.calls).toEqual([
       ['session-1', { model: { id: 'claude-opus-5-5', provider: 'fynvra-a' } }],
-      ['session-1', { model: { id: 'gpt-5.5', provider: 'fynvra-b' }, thinking: 'xhigh' }],
+      [
+        'session-1',
+        {
+          model: { id: 'gpt-5.5', provider: 'fynvra-b' },
+          thinking: 'xhigh',
+          thinkingLevels: ['xhigh'],
+        },
+      ],
     ]);
   });
 
   it("falls back to the role's thinking level when the session has none, like a spawn does", async () => {
     const { session, resolveModel } = await openWith('low');
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelA, thinking: 'low' });
+    expect(resolveModel).toHaveBeenLastCalledWith(modelA, 'low');
     await session.setModel(modelB);
-    expect(resolveModel).toHaveBeenLastCalledWith({ ...modelB, thinking: 'low' });
+    expect(resolveModel).toHaveBeenLastCalledWith(modelB, 'low');
   });
 
   it('leaves the level to pi when the model settles on none (no reasoning)', async () => {

@@ -1,3 +1,4 @@
+import { thinkingLevelName } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { type AgentWorkerEvent, parseAgentCommand } from '@shared/types/agent';
 import { closeHostMcp } from './agy/hostMcp';
@@ -55,7 +56,7 @@ const supervisor = new SessionSupervisor({
   post,
   openSession: createPiSessionFactory({
     agentDir,
-    resolveModel: async (spec) => (await modelRegistry()).resolve(spec),
+    resolveModel: async (spec, preferred) => (await modelRegistry()).resolve(spec, preferred),
     registerPlugins: (refs) => pluginLookups.register(refs),
     // 失败只记 warning，不让会话启动失败；只记服务 id，不记地址与 key
     exposePluginProviders: async (providers) => {
@@ -78,7 +79,7 @@ const supervisor = new SessionSupervisor({
     onModelSelected: (sessionId, { model, thinking }) =>
       log(
         'info',
-        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinking}` : ''} → ${endpointOf(model.baseUrl)}`
+        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinkingLevelName(thinking)}` : ''} → ${endpointOf(model.baseUrl)}`
       ),
   }),
   describeModels: async (queries) => {

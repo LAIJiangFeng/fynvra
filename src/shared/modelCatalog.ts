@@ -19,6 +19,18 @@ export function providerApiLabel(api: ProviderApi): string {
   return PROVIDER_API_LABELS[api];
 }
 
+/** 只有明确指向 OpenAI 兼容中转的端点，才允许模型声明额外的 HTTP effort。 */
+export function isOpenAiRelay(api: string, baseUrl?: string): boolean {
+  if (api !== 'openai-responses' && api !== 'openai-completions') return false;
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl.trim())) return false;
+  try {
+    const { hostname, username, password } = new URL(baseUrl);
+    return !username && !password && !/(^|\.)openai\.com\.*$/i.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 各协议未填写 Base URL 时的官方地址。Google 带版本段：pi 的 Google SDK 在指定 baseUrl 时不再自动补版本，
  * 少了 `/v1beta` 会 404。

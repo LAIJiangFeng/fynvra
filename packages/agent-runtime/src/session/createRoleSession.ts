@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Api, Model } from '@earendil-works/pi-ai';
+import {
+  type Api,
+  getSupportedThinkingLevels,
+  type Model,
+  type ModelThinkingLevel,
+} from '@earendil-works/pi-ai';
 import {
   type AgentSession,
   type BashSpawnHook,
@@ -20,10 +25,12 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import {
+  isStandardThinkingLevel,
   pickRestrictedEnv,
   type Role,
   type SessionProfile,
   type ThinkingLevel,
+  thinkingLevelName,
 } from '@fynvra/core';
 import { type ApprovalPolicyHooks, createApprovalGate } from '../approval/gate';
 import { filterSensitiveResults } from '../approval/profilePolicy';
@@ -66,11 +73,40 @@ export interface ResolvedModel {
   /** pi 的模型 / 凭据运行时；同一 worker 进程内的会话可共享 */
   runtime: ModelRuntime;
   model: Model<Api>;
-  /**
-   * 思考档位（含 pi 的 max）；缺省用 role.model?.thinking，再缺省由 pi 决定（medium，按模型能力 clamp）。
-   * 原样交给 pi，不在这里过滤：模型没有的档位由 pi 就近 clamp，按模型落定档位是调用方的事。
-   */
+  /** 实际选择的档位，绝不把 pi 内部承载档当成用户选择。 */
   thinking?: ThinkingLevel;
+  /** 经端点与协议筛选的服务声明。未声明时以 SDK 的标准档位为准。 */
+  thinkingLevels?: readonly ThinkingLevel[];
+}
+
+export function checkThinkingLevel(
+  levels: readonly ThinkingLevel[],
+  thinking: ThinkingLevel
+): void {
+  if (levels.includes(thinking) || (!levels.length && thinking === 'off')) return;
+  throw new Error(
+    `model does not support thinking ${thinkingLevelName(thinking)}; supported: ${levels.map(thinkingLevelName).join(', ') || 'off'}`
+  );
+}
+
+/** pi 1.9 会把未知档位改成第一档。仅在本次会话或请求的模型副本上借用 max，映射回服务原文。 */
+export function piModelSelection(
+  { model, thinkingLevels }: ResolvedModel,
+  thinking: ThinkingLevel | undefined
+): { model: Model<Api>; thinking: ModelThinkingLevel | undefined } {
+  if (!thinking) return { model, thinking };
+  checkThinkingLevel(thinkingLevels ?? getSupportedThinkingLevels(model), thinking);
+  if (isStandardThinkingLevel(thinking)) return { model, thinking };
+  if (model.api !== 'openai-responses' && model.api !== 'openai-completions') {
+    throw new Error(`unsupported effort for ${model.api}`);
+  }
+  return {
+    model: {
+      ...model,
+      thinkingLevelMap: { ...model.thinkingLevelMap, max: thinkingLevelName(thinking) },
+    },
+    thinking: 'max',
+  };
 }
 
 /** 角色引用的资源，已由 Main 从 skillIds / mcpServerIds 解析 */
@@ -329,12 +365,17 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
   await resourceLoader.reload();
   const pluginTools = createPluginToolNames(resourceLoader, options.resourcePaths.extensions ?? []);
 
-  const thinking = options.model.thinking ?? role.model?.thinking;
+  const preferred = role.model?.thinking;
+  const levels = options.model.thinkingLevels ?? getSupportedThinkingLevels(options.model.model);
+  const { model, thinking } = piModelSelection(
+    options.model,
+    options.model.thinking ?? (preferred && levels.includes(preferred) ? preferred : undefined)
+  );
   const { session } = await createAgentSession({
     cwd,
     agentDir,
     modelRuntime: options.model.runtime,
-    model: options.model.model,
+    model,
     ...(thinking ? { thinkingLevel: thinking } : {}),
     resourceLoader,
     sessionManager: options.sessionManager,

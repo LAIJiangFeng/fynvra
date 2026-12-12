@@ -245,6 +245,11 @@ describe('dispatch_task', () => {
     const fourth = host.dispatchTask.mock.calls[3]?.[0];
     expect(fourth).toMatchObject({ thinking: 'low' });
     expect(fourth).not.toHaveProperty('model');
+
+    const extra = await runTool(tool, { title: 'x', spec: 'y', thinking: 'effort:max++' });
+    expect(host.dispatchTask.mock.calls[4]?.[0]).toMatchObject({ thinking: 'effort:max++' });
+    expect(extra.text).toContain('thinking: max++');
+    expect(extra.text).not.toContain('effort:');
   });
 
   it('omits model and thinking when not given and rejects unknown thinking levels', async () => {
@@ -255,8 +260,16 @@ describe('dispatch_task', () => {
     expect(input).not.toHaveProperty('model');
     expect(input).not.toHaveProperty('thinking');
 
-    const bad = await runTool(tool, { title: 'x', spec: 'y', thinking: 'ultra' });
-    expect(bad.isError).toBe(true);
+    for (const thinking of [
+      'ultra',
+      'effort:MAX++',
+      'effort:constructor',
+      'effort:none',
+      'effort:max',
+    ]) {
+      const bad = await runTool(tool, { title: 'x', spec: 'y', thinking });
+      expect(bad.isError).toBe(true);
+    }
     expect(host.dispatchTask).toHaveBeenCalledTimes(1);
   });
 

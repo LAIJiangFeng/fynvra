@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from '@fynvra/core';
+import { isStandardThinkingLevel, type ThinkingLevel, thinkingLevelName } from '@fynvra/core';
 import { supportsFastMode } from '@shared/modelFast';
 import {
   type ModelOption,
@@ -17,13 +17,18 @@ export interface ThinkingChoice {
   hint: string;
 }
 
+/** 仅标准档位查字典，服务自定义名称只作纯文本显示。 */
+export function thinkingChoice(value: ThinkingLevel, t: T): ThinkingChoice {
+  if (!isStandardThinkingLevel(value)) {
+    const label = thinkingLevelName(value);
+    return { value, label, hint: label };
+  }
+  return { value, label: t(`thinking.levels.${value}`), hint: t(`thinking.hints.${value}`) };
+}
+
 /** 档位控件只渲染模型自己的档位（sessions:model-options 给的数组），顺序不变；角色编辑器也用它 */
 export function thinkingChoices(levels: readonly ThinkingLevel[], t: T): ThinkingChoice[] {
-  return levels.map((level) => ({
-    value: level,
-    label: t(`thinking.levels.${level}`),
-    hint: t(`thinking.hints.${level}`),
-  }));
+  return levels.map((value) => thinkingChoice(value, t));
 }
 
 type ModelRef = Pick<SessionModelRef, 'providerId' | 'modelId'>;
@@ -126,7 +131,7 @@ export function modelLabel(
   return {
     provider: found?.provider.name ?? ref.providerId,
     model: found?.model.name ?? ref.modelId,
-    ...(thinking ? { thinking } : {}),
+    ...(thinking ? { thinking: thinkingLevelName(thinking) } : {}),
   };
 }
 
@@ -149,7 +154,7 @@ export function describedThinking(
   for (const provider of providers) {
     if (provider.api !== api) continue;
     const model = provider.models.find((candidate) => candidate.id === modelId);
-    if (model?.source && model.source !== 'fallback') return model;
+    if (model?.source === 'catalog' || model?.source?.startsWith('inferred:')) return model;
   }
   return undefined;
 }

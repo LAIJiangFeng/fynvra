@@ -65,6 +65,57 @@ const withModel = (patch: Record<string, unknown>) =>
   withSpec({ model: { ...spec.model, ...patch } });
 
 describe('parseAgentCommand', () => {
+  it('模型、查询与插件保留原始声明，空数组和缺省有别', () => {
+    const efforts = { reasoningEfforts: ['none', 'max', 'max++'], defaultReasoningEffort: 'none' };
+    const api = 'openai-responses';
+    const query = (patch: object) => ({
+      type: 'describe-models',
+      requestId: 'd',
+      models: [{ api, modelId: 'm', isRelay: true, ...patch }],
+    });
+    const plugin = (patch: object) =>
+      withSpec({
+        pluginProviders: [
+          {
+            id: 'relay',
+            name: 'Relay',
+            api,
+            baseUrl: 'https://relay.test',
+            apiKey: 'k',
+            models: [{ id: 'm', ...patch }],
+          },
+        ],
+      });
+    for (const fields of [efforts, { reasoningEfforts: [] }]) {
+      for (const input of [
+        withModel({ ...fields, thinking: 'effort:max++' }),
+        query(fields),
+        plugin(fields),
+      ]) {
+        expect(parseAgentCommand(input)).toEqual(input);
+      }
+    }
+    expect(parseAgentCommand(query({ isRelay: 'yes' }))).toBeNull();
+    for (const fields of [
+      { defaultReasoningEffort: 'max' },
+      { ...efforts, defaultReasoningEffort: 'off' },
+      ...[
+        null,
+        'max',
+        ['max', 'max'],
+        ['none', 'off'],
+        [1],
+        ['constructor'],
+        ['effort:max++'],
+        Array.from({ length: 33 }, (_, index) => `a${index}`),
+      ].map((reasoningEfforts) => ({ reasoningEfforts })),
+    ]) {
+      expect(parseAgentCommand(withModel(fields))).toBeNull();
+      expect(parseAgentCommand(query(fields))).toBeNull();
+      expect(parseAgentCommand(plugin(fields))).toEqual(withSpec({ pluginProviders: [] }));
+    }
+  });
+
   it('parses take-back-queued with a request id', () => {
     const command = { type: 'take-back-queued', identity, requestId: 'r1' };
     expect(parseAgentCommand(command)).toEqual(command);
@@ -564,6 +615,11 @@ describe('parseAgentWorkerEvent', () => {
             source: 'inferred:gpt-6.1-sol',
           },
           { thinkingLevels: [], source: 'fallback' },
+          {
+            thinkingLevels: ['max', 'effort:max++'],
+            defaultThinking: 'effort:max++',
+            source: 'remote',
+          },
         ],
       },
     },
@@ -773,6 +829,10 @@ describe('parseAgentWorkerEvent', () => {
     [
       'a capability with a level fynvra does not know',
       described({ ok: true, models: [{ thinkingLevels: ['high', 'ultra'] }] }),
+    ],
+    [
+      '扩展档位不能来自目录',
+      described({ ok: true, models: [{ thinkingLevels: ['effort:max++'], source: 'catalog' }] }),
     ],
     [
       'a capability that repeats a level',

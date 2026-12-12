@@ -37,8 +37,8 @@ describe('parseRole', () => {
     }
   );
 
-  it('思考档位可以是 pi 的 max', () => {
-    const model = { providerId: 'anthropic', modelId: 'claude-fable-5-1', thinking: 'max' };
+  it.each(['max', 'effort:max++'])('角色保留所选档位 %s', (thinking) => {
+    const model = { providerId: 'relay', modelId: 'gpt-6.3-astra', thinking };
     expect(parseRole({ ...valid, model })).toEqual({ ok: true, role: { ...valid, model } });
   });
 

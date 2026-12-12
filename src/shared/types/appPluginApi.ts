@@ -25,7 +25,15 @@ export type Unsubscribe = () => void;
 export type ChannelProfile = 'triage' | 'restricted';
 
 /** 思考档位；须与 @fynvra/core 的 ThinkingLevel 保持一致（本文件可被插件整份照抄，不 import core） */
-export type ChannelThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ChannelThinkingLevel =
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+  | `effort:${string}`;
 
 /**
  * 渠道会话用的模型引用：设置里的服务 id 与模型 id（各为 1–200 字符）。
