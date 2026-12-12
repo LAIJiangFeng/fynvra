@@ -12,10 +12,8 @@ import { SettingsView } from '@/components/settings/SettingsView';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useSessionsWorkspaceSync } from '@/hooks/useSessionsWorkspaceSync';
 import { KeybindingProvider } from '@/lib/keybindings';
-import { connectFilesAutoRefresh } from '@/stores/files';
 import { useSettingsStore } from '@/stores/settings';
 import { useUpdatesStore } from '@/stores/useUpdates';
-import { useWorkspacesStore } from '@/stores/workspaces';
 import { bindWorkspaceUiLifecycle, useWorkspaceTabsStore } from '@/stores/workspaceTabs';
 
 /** 应用壳：自绘标题栏 + 三栏（可收起的工作区 / 会话侧栏、主区域、可折叠右侧面板）。 */
@@ -27,11 +25,6 @@ export function App() {
   useSessionsWorkspaceSync();
   useEffect(() => bindWorkspaceUiLifecycle(), []);
   useEffect(() => useUpdatesStore.getState().bind(), []);
-  useEffect(() => {
-    const onEvent = window.fynvra?.sessions?.onEvent;
-    if (!onEvent) return;
-    return connectFilesAutoRefresh(onEvent, window, () => useWorkspacesStore.getState().selectedId);
-  }, []);
 
   return (
     <TooltipProvider>
