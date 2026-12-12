@@ -1,5 +1,6 @@
 import { errorMessage } from '@shared/guards';
 import { MODEL_CATALOG, resolveBaseUrl } from '@shared/modelCatalog';
+import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry, ProviderApi, RemoteModelEntry } from '@shared/types/llm';
 import type { ListRemoteModelsResult } from '../../../../preload/domains/providers';
 import { mainLocale, translate } from '../../../i18n';
@@ -249,6 +250,7 @@ function toEntries(
       ...(contextWindow ? { contextWindow } : {}),
       ...(maxOutput ? { maxOutput } : {}),
       ...(known?.reasoning !== undefined ? { reasoning: known.reasoning } : {}),
+      ...parseReasoningEfforts(parsed, { apiKey: target.apiKey }),
       alreadyAdded: saved.has(id),
     });
   }

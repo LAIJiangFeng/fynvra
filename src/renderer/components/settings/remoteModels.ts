@@ -1,7 +1,13 @@
+import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry, RemoteModelEntry } from '@shared/types/llm';
 import type { ListRemoteModelsInput } from '../../../preload/domains/providers';
 import { translate } from '../../i18n';
-import type { ProviderDraft } from './providerForm';
+import {
+  type DescribedModels,
+  type ProviderDraft,
+  sameProviderTarget,
+  withoutReasoningEfforts,
+} from './providerForm';
 
 // 服务弹窗「拉取模型列表」的纯逻辑（不碰 DOM 与 window.fynvra，在 node 下测试）。
 
@@ -44,6 +50,32 @@ export function remoteModelsRequest(draft: ProviderDraft): RemoteModelsRequest {
       draft: { api: draft.api, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}) },
     },
   };
+}
+
+/** 只允许本服务同一端点的已保存档位兜底，不按协议和模型 id 借用其他账号。 */
+export function savedModelOptions(request: RemoteModelsRequest, described: DescribedModels | null) {
+  if (!request.ok || !described) return undefined;
+  const { providerId, draft } = request.input;
+  const saved = described.providers.find((provider) => provider.id === providerId);
+  if (!saved || (draft && !sameProviderTarget(draft, saved))) return undefined;
+  return described.options.find(
+    (entry) => entry.providerId === providerId && entry.api === saved.api
+  )?.models;
+}
+
+/** 只有本次确实声明且发生变化的档位才写进草稿。 */
+export function effortUpdates(models: readonly RemoteModelEntry[], current: readonly ModelEntry[]) {
+  const byId = new Map(current.map((model) => [model.id, model]));
+  return models.filter(({ id, reasoningEfforts, defaultReasoningEffort }) => {
+    const saved = byId.get(id);
+    return (
+      saved &&
+      reasoningEfforts &&
+      (saved.defaultReasoningEffort !== defaultReasoningEffort ||
+        saved.reasoningEfforts?.length !== reasoningEfforts.length ||
+        reasoningEfforts.some((effort, index) => effort !== saved.reasoningEfforts?.[index]))
+    );
+  });
 }
 
 /** 「已添加」以表单当前的模型列表为准（Main 的 alreadyAdded 只对照已保存的列表） */
@@ -112,14 +144,14 @@ export function pickedModels(
 export interface MergeResult {
   models: ModelEntry[];
   added: number;
-  /** 已在列表里而跳过的 */
+  /** 已在列表里，不重复加入 */
   existing: number;
   /** 超出每个服务的模型上限而没加的 */
   overLimit: number;
 }
 
 /**
- * 合并进表单的模型列表：已有的条目原样保留（用户改过的名称、推理标记都不动），新条目接在后面，
+ * 合并进表单的模型列表：已有的条目只刷新服务声明的档位，新条目接在后面，
  * 带上服务端 / 内置目录给的元数据；推理只带 `true`（worker 只认 `reasoning === true`）。
  */
 export function mergeRemoteModels(
@@ -128,12 +160,17 @@ export function mergeRemoteModels(
   limit = MAX_PROVIDER_MODELS
 ): MergeResult {
   const models = [...current];
-  const ids = new Set(current.map((model) => model.id));
+  const positions = new Map(current.map((model, index) => [model.id, index]));
   let added = 0;
   let existing = 0;
   let overLimit = 0;
   for (const entry of picked) {
-    if (ids.has(entry.id)) {
+    const index = positions.get(entry.id);
+    const efforts = parseReasoningEfforts(entry);
+    if (index !== undefined) {
+      if (efforts?.reasoningEfforts) {
+        models[index] = { ...withoutReasoningEfforts(models[index]), ...efforts };
+      }
       existing += 1;
       continue;
     }
@@ -147,8 +184,9 @@ export function mergeRemoteModels(
       ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
       ...(entry.maxOutput ? { maxOutput: entry.maxOutput } : {}),
       ...(entry.reasoning === true ? { reasoning: true } : {}),
+      ...efforts,
     });
-    ids.add(entry.id);
+    positions.set(entry.id, models.length - 1);
     added += 1;
   }
   return { models, added, existing, overLimit };

@@ -1395,6 +1395,11 @@ export const en: MessagesShape<typeof zhCN> = {
       addPicked: 'Add selected ({count})',
       catalog: 'pi catalog',
       levels: 'Thinking ({from}): {levels}',
+      servedLevels: 'Reasoning efforts reported by the server: {levels}',
+      servedDefault: 'Reasoning efforts reported by the server: {levels} (default: {fallback})',
+      noEfforts: 'No adjustable effort',
+      refreshed:
+        'Updated reasoning efforts for {count} existing {count|model|models}; save to apply',
       catalogReasoning: 'Reasoning model in the built-in catalog',
       reasoning: 'Reasoning',
       baseUrlFirst: 'Enter a Base URL first',

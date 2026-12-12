@@ -54,6 +54,20 @@ const summary = (candidates: Awaited<ReturnType<typeof scan>>['candidates']) =>
   ]);
 
 describe('scanProviderImports', () => {
+  it('pi 导入候选和保存入参都保留合法的原始档位', async () => {
+    const dir = join(home, '.pi', 'agent');
+    mkdirSync(dir, { recursive: true });
+    const models = [
+      { id: 'a', name: 'A', reasoningEfforts: ['max', 'deep+'], defaultReasoningEffort: 'deep+' },
+      { id: 'b', name: 'B', reasoningEfforts: [] },
+    ];
+    const providers = { relay: { api: 'openai-responses', models } };
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers }));
+    const { candidates } = await scan(['pi']);
+    expect(candidates[0]?.view.models).toEqual(models);
+    expect(candidates[0]?.input.models).toEqual(models);
+  });
+
   it('三个来源都在：按 Claude Code、Codex、CC Switch 排列，地址和 key 相同的保留排前面的', async () => {
     await writeAll();
     const { candidates, warnings } = await scan();

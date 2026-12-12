@@ -1,5 +1,6 @@
 import { asRecord } from '@shared/guards';
 import { isProviderApi, resolveBaseUrl } from '@shared/modelCatalog';
+import { parseReasoningEfforts } from '@shared/reasoningEfforts';
 import type { ModelEntry, ModelProvider, ModelProviderView, ProviderApi } from '@shared/types/llm';
 import type { ProviderUpsertInput } from '../../../preload/domains/providers';
 import { translate } from '../../i18n';
@@ -202,7 +203,7 @@ export function parseStoredProvider(raw: unknown): StoredProvider | null {
   }
   const models: ModelEntry[] = [];
   for (const item of Array.isArray(record.models) ? record.models : []) {
-    const model = parseStoredModel(item);
+    const model = parseStoredModel(item, typeof apiKey === 'string' ? apiKey : undefined);
     if (model && !models.some((existing) => existing.id === model.id)) models.push(model);
   }
   return {
@@ -216,7 +217,7 @@ export function parseStoredProvider(raw: unknown): StoredProvider | null {
   };
 }
 
-function parseStoredModel(raw: unknown): ModelEntry | null {
+function parseStoredModel(raw: unknown, apiKey?: string): ModelEntry | null {
   const record = asRecord(raw);
   const id = typeof record?.id === 'string' ? record.id.trim() : '';
   if (!record || !id) return null;
@@ -227,6 +228,7 @@ function parseStoredModel(raw: unknown): ModelEntry | null {
     ...(isPositiveInt(contextWindow) ? { contextWindow } : {}),
     ...(isPositiveInt(maxOutput) ? { maxOutput } : {}),
     ...(typeof reasoning === 'boolean' ? { reasoning } : {}),
+    ...parseReasoningEfforts(record, { apiKey }),
   };
 }
 

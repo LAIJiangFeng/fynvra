@@ -8,6 +8,33 @@ import {
 import { parseAnthropicModels, parseGoogleModels, parseOpenAiModels } from './parsers';
 
 describe('parseAnthropicModels', () => {
+  it('按布尔能力读取 effort，不从 thinking 或模型名推断档位', () => {
+    const effort = {
+      max: { supported: true },
+      low: { supported: true },
+      medium: { supported: false },
+      high: { supported: 'true' },
+      xhigh: { supported: true },
+      ultra: { supported: true },
+    };
+    const list = parseAnthropicModels({
+      data: [
+        { id: 'a', capabilities: { effort, thinking: { supported: false } } },
+        { id: 'b', capabilities: { effort: { supported: false } } },
+        { id: 'c', capabilities: { effort: { low: { supported: false } } } },
+        { id: 'd', capabilities: { effort: { high: true }, thinking: { supported: true } } },
+        { id: 'claude-opus-5-5', capabilities: { effort: { supported: true } } },
+      ],
+    });
+    expect(list?.models).toEqual([
+      { id: 'a', reasoningEfforts: ['low', 'xhigh', 'max'] },
+      { id: 'b', reasoningEfforts: [] },
+      { id: 'c', reasoningEfforts: [] },
+      { id: 'd' },
+      { id: 'claude-opus-5-5' },
+    ]);
+  });
+
   it('官方返回：data[].id 与 display_name，has_more 为 false', () => {
     expect(parseAnthropicModels(ANTHROPIC_MODELS)).toEqual({
       models: [
@@ -63,6 +90,67 @@ describe('parseAnthropicModels', () => {
 });
 
 describe('parseOpenAiModels', () => {
+  it('原始 effort 声明优先：保留 none 和 max 之上的自定义值，按原顺序去重', () => {
+    const list = parseOpenAiModels({
+      data: [
+        {
+          id: 'relay',
+          supported_reasoning_efforts: [
+            'none',
+            'max',
+            { effort: 'ultra', description: '说明' },
+            'max',
+            'pro+2',
+          ],
+          default_reasoning_effort: 'ultra',
+          supported_reasoning_levels: ['low', 'medium'],
+        },
+        { id: 'camel', reasoningEfforts: ['xhigh'], defaultReasoningEffort: 'xhigh' },
+        { id: 'empty', reasoning_efforts: [], default_reasoning_effort: 'medium' },
+      ],
+    });
+    expect(list?.models).toEqual([
+      {
+        id: 'relay',
+        reasoningEfforts: ['none', 'max', 'ultra', 'pro+2'],
+        defaultReasoningEffort: 'ultra',
+      },
+      { id: 'camel', reasoningEfforts: ['xhigh'], defaultReasoningEffort: 'xhigh' },
+      { id: 'empty', reasoningEfforts: [] },
+    ]);
+  });
+
+  it('Codex 菜单只认 API 档位，模式、说明和集合外默认值都不透传', () => {
+    const list = parseOpenAiModels({
+      data: [
+        {
+          id: 'a',
+          supported_reasoning_levels: [{ effort: 'high' }, 'max', 'ultra', 'persistent', 'pro'],
+          default_reasoning_level: 'pro',
+        },
+        { id: 'b', supportedReasoningLevels: ['none', 'low'], defaultReasoningLevel: 'low' },
+        { id: 'c', supported_reasoning_levels: ['ultra', { description: 'high' }] },
+      ],
+    });
+    expect(list?.models).toEqual([
+      { id: 'a', reasoningEfforts: ['high', 'max'] },
+      { id: 'b', reasoningEfforts: ['none', 'low'], defaultReasoningEffort: 'low' },
+      { id: 'c' },
+    ]);
+  });
+
+  it('缺省、过长或全无效的列表不等于显式空数组', () => {
+    const list = parseOpenAiModels({
+      data: [
+        { id: 'a', default_reasoning_effort: 'low' },
+        { id: 'b', reasoning_efforts: ['Max', 'constructor', 'bad id', { name: 'high' }] },
+        { id: 'c', supportedReasoningEfforts: Array(33).fill('low') },
+        { id: 'd', reasoning_efforts: 'high' },
+      ],
+    });
+    expect(list?.models).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]);
+  });
+
   it('中转返回：只取 data[].id，owned_by / created 不进条目，重复留给调用方去重', () => {
     expect(parseOpenAiModels(OPENAI_RELAY_MODELS)).toEqual({
       models: [

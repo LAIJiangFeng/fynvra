@@ -1,10 +1,15 @@
 import { asRecord } from '@shared/guards';
+import {
+  MAX_REASONING_EFFORTS,
+  parseReasoningEfforts,
+  type ReasoningEfforts,
+} from '@shared/reasoningEfforts';
 
 // 三种协议「列模型」接口的返回 → 模型条目。纯函数：入参是 JSON.parse 的结果（解析失败时是 undefined）；
 // 结构不对返回 null，由调用方决定换一种请求再试还是报「接口返回的不是模型列表」。
 
 /** 解析出的一个模型。id 只保证是字符串，去空白、校验与去重在 listRemoteModels 里做。 */
-export interface ParsedModel {
+export interface ParsedModel extends ReasoningEfforts {
   id: string;
   name?: string;
   contextWindow?: number;
@@ -28,6 +33,7 @@ export function parseAnthropicModels(body: unknown): ParsedModelList | null {
   const list = collect(record.data, (item) => ({
     id: item.id,
     name: item.display_name,
+    efforts: anthropicEfforts(item) ?? openAiEfforts(item),
     ...servedLimits(item),
   }));
   return list && { ...list, more: record.has_more === true };
@@ -37,8 +43,54 @@ export function parseAnthropicModels(body: unknown): ParsedModelList | null {
 export function parseOpenAiModels(body: unknown): ParsedModelList | null {
   const record = asRecord(body);
   if (!record || !Array.isArray(record.data)) return null;
-  const list = collect(record.data, (item) => ({ id: item.id, ...servedLimits(item) }));
+  const list = collect(record.data, (item) => ({
+    id: item.id,
+    efforts: openAiEfforts(item),
+    ...servedLimits(item),
+  }));
   return list && { ...list, more: false };
+}
+
+// Codex 的菜单还包含多智能体、长运行等模式；只有明确的 API effort 列表能声明自定义值。
+const OPENAI_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function openAiEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
+  const efforts =
+    item.supported_reasoning_efforts ??
+    item.supportedReasoningEfforts ??
+    item.reasoning_efforts ??
+    item.reasoningEfforts;
+  const list = efforts ?? item.supported_reasoning_levels ?? item.supportedReasoningLevels;
+  if (!Array.isArray(list) || list.length > MAX_REASONING_EFFORTS) return null;
+  const fallback =
+    item.default_reasoning_effort ??
+    item.defaultReasoningEffort ??
+    item.default_reasoning_level ??
+    item.defaultReasoningLevel;
+  return parseReasoningEfforts({
+    reasoningEfforts: list.map((entry) => {
+      const value = typeof entry === 'string' ? entry : asRecord(entry)?.effort;
+      if (efforts == null && !(typeof value === 'string' && OPENAI_EFFORTS.has(value))) return null;
+      return value;
+    }),
+    defaultReasoningEffort: typeof fallback === 'string' ? fallback : asRecord(fallback)?.effort,
+  });
+}
+
+/** effort 是强度能力，与是否能关闭 thinking 无关。 */
+function anthropicEfforts(item: Record<string, unknown>): ReasoningEfforts | null {
+  const effort = asRecord(asRecord(item.capabilities)?.effort);
+  if (!effort) return null;
+  if (effort.supported === false) return { reasoningEfforts: [] };
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const declared = levels.filter(
+    (level) => typeof asRecord(effort[level])?.supported === 'boolean'
+  );
+  if (!declared.length) return null;
+  return parseReasoningEfforts({
+    reasoningEfforts: declared.filter((level) => asRecord(effort[level])?.supported === true),
+    defaultReasoningEffort: item.default_reasoning_effort ?? item.defaultReasoningEffort,
+  });
 }
 
 /** 各家服务端 / 中转在列表条目里给窗口用的字段名（vLLM、LiteLLM、OpenRouter 等），取第一个正整数 */
@@ -87,6 +139,7 @@ export function parseGoogleModels(body: unknown): ParsedModelList | null {
 interface Picked {
   id: unknown;
   name?: unknown;
+  efforts?: ReasoningEfforts | null;
   contextWindow?: unknown;
   maxOutput?: unknown;
 }
@@ -107,6 +160,7 @@ function collect(
       ...(name ? { name } : {}),
       ...(isPositiveInt(picked.contextWindow) ? { contextWindow: picked.contextWindow } : {}),
       ...(isPositiveInt(picked.maxOutput) ? { maxOutput: picked.maxOutput } : {}),
+      ...picked.efforts,
     });
   }
   if (items.length > 0 && models.length === 0) return null;

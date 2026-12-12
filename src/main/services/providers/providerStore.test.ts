@@ -35,6 +35,32 @@ const anthropic: ProviderUpsertInput = {
 const readDisk = () => JSON.parse(readFileSync(filePath, 'utf8'));
 
 describe('createProviderStore', () => {
+  it('重新读取、更新窗口和切换服务启用状态都保留原始档位，不影响自定义名称与限额', async () => {
+    const store = createProviderStore({ filePath });
+    const models = [
+      {
+        id: 'a',
+        name: '自定义',
+        maxOutput: 2048,
+        reasoningEfforts: ['max', 'deep', 'deep+'],
+        defaultReasoningEffort: 'deep+',
+      },
+      { id: 'b', name: 'B', reasoningEfforts: [] },
+      { id: 'c', name: 'C' },
+    ];
+    await store.upsert({ ...anthropic, models });
+    const saved = await createProviderStore({ filePath }).get('anthropic');
+    if (!saved) throw new Error('没有保存服务');
+    expect(toProviderView(saved).models).toEqual(models);
+    await store.upsert({ ...saved, enabled: false });
+    await store.updateModelLimits('anthropic', 'a', { contextWindow: 8192 });
+    expect(readDisk().providers[0].models).toEqual([
+      { ...models[0], contextWindow: 8192 },
+      models[1],
+      models[2],
+    ]);
+  });
+
   it('新建时按名称生成 id，key 明文写进 providers.json', async () => {
     const store = createProviderStore({ filePath });
     const result = await store.upsert(anthropic);
@@ -235,6 +261,27 @@ describe('toProviderView', () => {
 });
 
 describe('parseStoredProvider', () => {
+  it('不合法的档位、默认值和密钥不进模型视图，保留其它字段', () => {
+    const stored = parseStoredProvider({
+      ...anthropic,
+      id: 'relay',
+      apiKey: 'testtoken',
+      models: [
+        {
+          id: 'a',
+          name: '自定义',
+          reasoningEfforts: ['high', 'testtoken', 'high'],
+          defaultReasoningEffort: 'testtoken',
+        },
+        { id: 'b', reasoning: true, reasoningEfforts: [{ effort: 'low' }, 'prototype'] },
+      ],
+    });
+    expect(stored?.models).toEqual([
+      { id: 'a', name: '自定义', reasoningEfforts: ['high'] },
+      { id: 'b', name: 'b', reasoning: true },
+    ]);
+  });
+
   it('宽松收窄磁盘记录：丢掉非法模型与未知字段', () => {
     expect(
       parseStoredProvider({

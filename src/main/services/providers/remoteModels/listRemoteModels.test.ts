@@ -118,6 +118,42 @@ describe('remoteModelsRequests', () => {
 });
 
 describe('listRemoteModels', () => {
+  it('按本次响应返回已添加模型的档位，不泄漏服务回显的 key 或说明', async () => {
+    const apiKey = 'testtoken';
+    const result = await listRemoteModels(
+      { api: 'openai-responses', apiKey, savedModelIds: ['custom'] },
+      {
+        fetch: fakeFetch(
+          ok({
+            data: [
+              {
+                id: 'custom',
+                reasoning_efforts: ['max', 'deep', { effort: 'deep+', description: apiKey }],
+                default_reasoning_effort: 'deep+',
+              },
+              {
+                id: 'other',
+                reasoning_efforts: ['low', `prefix-${apiKey}`],
+                default_reasoning_effort: `prefix-${apiKey}`,
+              },
+            ],
+          })
+        ),
+      }
+    );
+    expect(result.ok && result.models).toEqual([
+      {
+        id: 'custom',
+        name: 'custom',
+        alreadyAdded: true,
+        reasoningEfforts: ['max', 'deep', 'deep+'],
+        defaultReasoningEffort: 'deep+',
+      },
+      { id: 'other', name: 'other', alreadyAdded: false, reasoningEfforts: ['low'] },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+  });
+
   it('Anthropic 官方：按 id 排序，内置目录补上下文与推理，标出已添加；GET、禁止重定向', async () => {
     const fetch = fakeFetch(ok(ANTHROPIC_MODELS));
     const result = await listRemoteModels(

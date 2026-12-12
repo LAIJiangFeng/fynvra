@@ -11,6 +11,55 @@ const valid = {
 };
 
 describe('parseProviderUpsert', () => {
+  it('档位去重且保留顺序、默认值与显式空数组', () => {
+    const result = parseProviderUpsert({
+      ...valid,
+      models: [
+        {
+          id: 'a',
+          reasoningEfforts: ['none', 'deep+1.2_x-y', 'none'],
+          defaultReasoningEffort: 'none',
+        },
+        { id: 'b', reasoningEfforts: [] },
+      ],
+    });
+    expect(result.ok && result.input.models).toEqual([
+      {
+        id: 'a',
+        name: 'a',
+        reasoningEfforts: ['none', 'deep+1.2_x-y'],
+        defaultReasoningEffort: 'none',
+      },
+      { id: 'b', name: 'b', reasoningEfforts: [] },
+    ]);
+  });
+
+  it.each([
+    { reasoningEfforts: null },
+    { reasoningEfforts: 'high' },
+    { reasoningEfforts: ['low', { effort: 'high' }] },
+    { reasoningEfforts: ['1x'] },
+    { reasoningEfforts: ['High'] },
+    { reasoningEfforts: ['effort:ultra'] },
+    { reasoningEfforts: ['system prompt'] },
+    { reasoningEfforts: ['__proto__'] },
+    { reasoningEfforts: ['prototype'] },
+    { reasoningEfforts: ['constructor'] },
+    { reasoningEfforts: ['x'.repeat(33)] },
+    { reasoningEfforts: Array(33).fill('low') },
+    { reasoningEfforts: ['sk-secret'] },
+    { reasoningEfforts: ['x-testtoken'] },
+    { defaultReasoningEffort: 'low' },
+    { reasoningEfforts: ['high'], defaultReasoningEffort: 'low' },
+  ])('拒绝非法推理声明 %j', (fields) => {
+    const result = parseProviderUpsert({
+      ...valid,
+      apiKey: 'testtoken',
+      models: [{ id: 'a', ...fields }],
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it('规整合法入参：trim、模型名缺省用 id、末尾斜杠保留给 resolveBaseUrl 处理', () => {
     expect(parseProviderUpsert(valid)).toEqual({
       ok: true,
