@@ -3,6 +3,7 @@ import {
   type Api,
   clampThinkingLevel,
   getSupportedThinkingLevels,
+  InMemoryModelsStore,
   type Model,
   type ThinkingLevelMap,
 } from '@earendil-works/pi-ai';
@@ -28,6 +29,7 @@ import {
 } from '@shared/types/chat';
 import { registerAgyProvider } from './agy/provider';
 import { getAgyWorkerConfig } from './agy/workerConfig';
+import { refreshPiCatalog } from './piCatalog';
 import { registerPiUltraProvider } from './piUltra/provider';
 
 type ModelDefinition = Extract<
@@ -44,9 +46,7 @@ const DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
 };
 
 /**
- * 各协议的官方 provider。pi 目录里同 id 同协议的模型常出现在好几个 provider 下（网关、代理），
- * 上下文、价格、思考档位映射各不相同（如 cloudflare-ai-gateway 的 gpt-5.5 写 1M 上下文、没有 off）；
- * 先取官方的，没有再取目录里第一个。
+ * 同名模型的网关条目和官方条目的上下文、价格与档位映射可能不同，优先官方。
  */
 const OFFICIAL_PROVIDERS: Readonly<Record<string, string>> = {
   'anthropic-messages': 'anthropic',
@@ -70,20 +70,6 @@ const FALLBACK_LIMITS = { contextWindow: 128_000, maxTokens: 32_000 } as const;
 /** Main 的运行时 provider 键都带这个前缀，与 pi 内置目录的 provider 名分开 */
 const MODEL_PROVIDER_PREFIX = 'fynvra-';
 
-// 目录里找不到、也推断不出的模型（设置里标了推理）按协议兜底的档位：
-// Anthropic 取 pi 对当前一代 Claude 的档位；OpenAI 两种协议固定 low / medium / high / xhigh；
-// Google 取目录里版本号最大的 Gemini 的档位；其他协议沿用 pi 对「推理、没有档位映射」的默认集合。
-const ANTHROPIC_FALLBACK_MODEL = 'claude-opus-5-5';
-const OPENAI_FALLBACK_LEVELS: ThinkingLevelMap = {
-  off: null,
-  minimal: null,
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: null,
-};
-
 /**
  * 推断时规整 id 要反复去掉的后缀：-latest、-preview 与日期（YYYYMMDD、MM-YYYY、MM-DD、四位数）。
  * YYYY-MM-DD 不用单列：先按 MM-DD 去掉，剩下的四位年份下一轮再去掉。
@@ -100,7 +86,7 @@ const GOOGLE_AI_ULTRA_PROVIDER_ID = 'google-ai-ultra';
 
 /**
  * 卸载 Fynvra 内嵌 ModelRuntime 中不应暴露的内置 google-ai-ultra provider。
- * 1.9.0 的 ModelRuntime.create() 会将其放入内部 defaultBuiltins / builtins，
+ * ModelRuntime.create() 会将其放入内部 defaultBuiltins / builtins，
  * 仅靠 unregisterProvider() 无法从内置目录移除，因此需先清理内部 builtins 后刷新投影；
  * 若以注册型 provider 存在，则一并调用 unregisterProvider() 卸载。
  */
@@ -133,14 +119,20 @@ function stripGoogleAiUltraProvider(runtime: ModelRuntime): void {
   }
 }
 
-/** 一个 worker 进程共享一个 ModelRuntime；只读 fynvra 的 agentDir，模型目录不联网刷新 */
-export async function createWorkerModelRuntime(agentDir: string): Promise<ModelRuntime> {
+/** 每个 worker 只初始化一次；只有生产入口或显式传入假网络的测试才更新公共目录。 */
+export async function createWorkerModelRuntime(
+  agentDir: string,
+  catalogFetch?: typeof fetch
+): Promise<ModelRuntime> {
+  const modelsStore = new InMemoryModelsStore();
   const runtime = await ModelRuntime.create({
     authPath: join(agentDir, 'auth.json'),
     modelsPath: null,
+    modelsStore,
     refreshOnCreate: false,
   });
   stripGoogleAiUltraProvider(runtime);
+  if (catalogFetch) await refreshPiCatalog(agentDir, runtime, modelsStore, catalogFetch);
   return runtime;
 }
 
@@ -166,19 +158,25 @@ export interface ModelRegistry {
  * 键里没有 key 或端点的明文，日志与用量事件里不会露出来。
  * key 用 setRuntimeApiKey 只放在内存：不写 auth.json，也不经 pi 的配置值解析
  * （registerProvider 的 apiKey 会把 `$VAR` 当环境变量、把 `!cmd` 当 shell 命令执行）。
- * 能力（上下文、thinking、价格）取 pi 目录里同 id 同 api 的模型（官方 provider 优先），
+ * 能力（上下文、thinking、价格）取 pi 目录里的同名模型（官方 provider 优先），
  * 目录里没有就按目录里最接近的模型推断，都不行才用 spec 的字段加保守默认值（见 {@link defineModel}）。
  */
 export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
   stripGoogleAiUltraProvider(runtime);
   /** registerProvider 整体替换模型列表：同一 provider 的模型要累积 */
   const definitions = new Map<string, Map<string, ModelDefinition>>();
-  /** pi 内置目录的 provider（创建时快照）：注册同名别名会替换它们的整个目录 */
-  const builtin = new Set(runtime.getModels().map((model) => model.provider));
+  // 初始化后固定目录：后续注册的服务、插件和别名不能反过来改变匹配结果。
+  const extensions = new Set(runtime.getRegisteredProviderIds());
+  const catalog = runtime
+    .getModels()
+    .filter(
+      (model) =>
+        !model.provider.startsWith(MODEL_PROVIDER_PREFIX) && !extensions.has(model.provider)
+    );
+  const builtin = new Set(catalog.map((model) => model.provider));
+  builtin.add(GOOGLE_AI_ULTRA_PROVIDER_ID);
   /** 本进程注册过的插件别名（Fynvra 服务 id） */
   const aliases = new Set<string>();
-  const excluded = (provider: string) =>
-    provider.startsWith(MODEL_PROVIDER_PREFIX) || aliases.has(provider);
   let exposing: Promise<unknown> = Promise.resolve();
 
   async function expose(providers: readonly PluginProviderSpec[]): Promise<{ skipped: string[] }> {
@@ -209,16 +207,12 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
           api: provider.api as Api,
           baseUrl: provider.baseUrl,
           models: provider.models.map((model) => {
-            const info = defineModel(
-              runtime,
-              {
-                ...model,
-                api: provider.api,
-                modelId: model.id,
-                isRelay: isOpenAiRelay(provider.api, provider.baseUrl),
-              },
-              excluded
-            );
+            const info = defineModel(catalog, {
+              ...model,
+              api: provider.api,
+              modelId: model.id,
+              isRelay: isOpenAiRelay(provider.api, provider.baseUrl),
+            });
             return forEndpoint(withSpecLimits(info, model).definition, provider.baseUrl);
           }),
         });
@@ -274,11 +268,7 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
         );
       }
 
-      const info = defineModel(
-        runtime,
-        { ...spec, isRelay: isOpenAiRelay(spec.api, baseUrl) },
-        excluded
-      );
+      const info = defineModel(catalog, { ...spec, isRelay: isOpenAiRelay(spec.api, baseUrl) });
       const thinking = select(info.capability);
       const defined = withSpecLimits(info, spec);
       const definition = forEndpoint(defined.definition, baseUrl);
@@ -303,7 +293,7 @@ export function createModelRegistry(runtime: ModelRuntime): ModelRegistry {
       };
     },
     describe(query) {
-      return cliCapability(query) ?? defineModel(runtime, query, excluded).capability;
+      return cliCapability(query) ?? defineModel(catalog, query).capability;
     },
   };
 }
@@ -325,12 +315,8 @@ function cliCapability({ api, modelId }: ModelQuery): ModelThinkingCapability | 
 }
 
 /** 服务声明覆盖档位，不覆盖目录的窗口、价格或缓存能力。插件和会话共用这份标准映射。 */
-function defineModel(
-  runtime: ModelRuntime,
-  spec: ModelQuery,
-  excluded: (provider: string) => boolean
-) {
-  const { definition, source, windowSource } = catalogModel(runtime, spec, excluded);
+function defineModel(catalog: readonly Model<Api>[], spec: ModelQuery) {
+  const { definition, source, windowSource } = catalogModel(catalog, spec);
   const { api, reasoningEfforts, defaultReasoningEffort } = spec;
   const anthropic = api === 'anthropic-messages';
   const chat = api === 'openai-completions';
@@ -339,6 +325,13 @@ function defineModel(
   const adaptive = compat && 'forceAdaptiveThinking' in compat && compat.forceAdaptiveThinking;
   // 旧 Claude 用 token 预算推理；不支持调节 effort 不能据此关闭预算。
   if (reasoningEfforts === undefined || (anthropic && !adaptive && !reasoningEfforts.length)) {
+    // 预算模式把两档都降为 high，Google 不接受 max。
+    if (anthropic && !adaptive && definition.thinkingLevelMap) {
+      definition.thinkingLevelMap = { ...definition.thinkingLevelMap, xhigh: null, max: null };
+    }
+    if (api === 'google-generative-ai' && definition.thinkingLevelMap?.max) {
+      definition.thinkingLevelMap = { ...definition.thinkingLevelMap, max: null };
+    }
     // pi 的自适应 Claude 未映射 minimal 时也发 low；目录还可能显式把两档映射成同一个值。
     if (openai || (anthropic && adaptive)) {
       for (const level of THINKING_LEVELS) {
@@ -408,38 +401,38 @@ function defineModel(
 
 /**
  * 模型在 pi 里的定义与档位来源：
- * 1. 目录里同协议、同 id 的模型（官方 provider 优先）→ `catalog`；
- *    没有就找任一协议、任一 provider 的同名模型（{@link findSameNamedModel}）→ 也是 `catalog`；
+ * 1. 目录里同名的模型（{@link findSameNamedModel}，官方优先）→ `catalog`；
  *    跨协议时不带它的兼容开关（compat 按协议各不相同）；
  * 2. 否则找目录里同协议最接近的模型（{@link findClosestModel}）→ `inferred:<id>`：能力照搬它（档位映射、
  *    兼容开关、上下文、价格），id 与名字仍是设置里的；是否推理也看它，不看设置里的标记；
- * 3. 都没有 → `fallback`：保守上限；设置里标了推理才是推理模型，档位按协议兜底（{@link fallbackLevelMap}）。
+ * 3. 都没有 → `fallback`：保守上限；设置里标了推理才启用 pi 默认档位。
  * 2、3 的窗口是估计值（`estimated`）。
  */
 function catalogModel(
-  runtime: ModelRuntime,
-  spec: ModelQuery & Pick<ResolvedModelSpec, 'reasoning'>,
-  excluded: (provider: string) => boolean
+  all: readonly Model<Api>[],
+  spec: ModelQuery
 ): { definition: ModelDefinition; source: ThinkingSource; windowSource: WindowSource } {
-  const catalog = catalogOf(runtime, spec.api, excluded);
-  const official = OFFICIAL_PROVIDERS[spec.api];
-  const sameId = catalog.filter((model) => model.id === spec.modelId);
-  const exact = sameId.find((model) => model.provider === official) ?? sameId[0];
-  if (exact) {
-    return { definition: definitionFor(spec, exact), source: 'catalog', windowSource: 'catalog' };
-  }
-  const all = runtime.getModels().filter((model) => !excluded(model.provider));
   const named = findSameNamedModel(all, spec.modelId, spec.api);
   if (named) {
     const full = definitionFor(spec, named);
     const { compat: _protocolSpecific, ...definition } = full;
+    // 其他协议的扩展档不代表 Google 适配器能按同名模型发送离散档位。
+    if (
+      spec.api === 'google-generative-ai' &&
+      named.api !== spec.api &&
+      definition.thinkingLevelMap
+    ) {
+      definition.thinkingLevelMap = { ...definition.thinkingLevelMap, xhigh: null, max: null };
+    }
     return {
       definition: named.api === spec.api ? full : definition,
       source: 'catalog',
       windowSource: 'catalog',
     };
   }
-  const closest = findClosestModel(catalog, spec.modelId, official);
+  const official = OFFICIAL_PROVIDERS[spec.api];
+  const catalog = all.filter((model) => model.api === spec.api);
+  const closest = findClosestModel(catalog, bareModelId(spec.modelId), official);
   if (closest) {
     return {
       definition: { ...definitionFor(spec, closest), name: spec.modelId },
@@ -448,7 +441,7 @@ function catalogModel(
     };
   }
   return {
-    definition: fallbackDefinition(spec, catalog),
+    definition: fallbackDefinition(spec),
     source: 'fallback',
     windowSource: 'estimated',
   };
@@ -471,14 +464,12 @@ export function findSameNamedModel<T extends { id: string; provider: string; api
 ): T | undefined {
   const wanted = bareModelId(modelId);
   const officials = new Set(Object.values(OFFICIAL_PROVIDERS));
-  const rank = (model: T) =>
-    model.provider === OFFICIAL_PROVIDERS[api]
-      ? 0
-      : officials.has(model.provider)
-        ? 1
-        : model.api === api
-          ? 2
-          : 3;
+  const rank = (model: T) => {
+    if (model.provider === OFFICIAL_PROVIDERS[api]) return model.api === api ? 0 : 1;
+    if (officials.has(model.provider)) return 2;
+    if (model.api === api) return model.id === modelId ? 3 : 4;
+    return 5;
+  };
   let best: T | undefined;
   for (const model of candidates) {
     if (bareModelId(model.id) !== wanted) continue;
@@ -499,15 +490,6 @@ export function withSpecLimits(
   const maxTokens = Math.min(spec.maxOutput ?? defined.definition.maxTokens, contextWindow);
   const windowSource = spec.contextWindow ? 'settings' : defined.windowSource;
   return { definition: { ...defined.definition, contextWindow, maxTokens }, windowSource };
-}
-
-/** pi 目录里某个协议的模型（不含 fynvra 自己注册的运行时 provider 与插件别名） */
-function catalogOf(
-  runtime: ModelRuntime,
-  api: string,
-  excluded: (provider: string) => boolean
-): Model<Api>[] {
-  return runtime.getModels().filter((model) => !excluded(model.provider) && model.api === api);
 }
 
 /** 推断用的 id 规整：小写，去掉 […]（如 Claude Code 的 [1m]），反复去掉日期 / -latest / -preview 后缀 */
@@ -649,55 +631,15 @@ export function forEndpoint(definition: ModelDefinition, baseUrl: string): Model
   return { ...definition, compat: { ...definition.compat, ...off } } as ModelDefinition;
 }
 
-/** 目录外又推断不出的模型：spec 的字段加保守默认值；设置里标了推理时带上协议兜底的档位映射 */
-function fallbackDefinition(
-  spec: ModelQuery & Pick<ResolvedModelSpec, 'reasoning'>,
-  catalog: readonly Model<Api>[]
-): ModelDefinition {
-  const reasoning = spec.reasoning === true;
-  const thinkingLevelMap = reasoning ? fallbackLevelMap(catalog, spec.api) : undefined;
+/** 未知模型没有档位映射，不能借用其它模型的扩展档。 */
+function fallbackDefinition(spec: ModelQuery): ModelDefinition {
   return {
     id: spec.modelId,
     name: spec.modelId,
     api: spec.api as Api,
-    reasoning,
+    reasoning: spec.reasoning === true,
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...FALLBACK_LIMITS,
-    ...(thinkingLevelMap ? { thinkingLevelMap: { ...thinkingLevelMap } } : {}),
   };
-}
-
-/** 按协议兜底的档位映射（见文件头部的说明）；undefined 即 pi 的默认集合 off / minimal / low / medium / high */
-function fallbackLevelMap(
-  catalog: readonly Model<Api>[],
-  api: string
-): ThinkingLevelMap | undefined {
-  const official = catalog.filter((model) => model.provider === OFFICIAL_PROVIDERS[api]);
-  switch (api) {
-    case 'anthropic-messages':
-      return official.find((model) => model.id === ANTHROPIC_FALLBACK_MODEL)?.thinkingLevelMap;
-    case 'openai-responses':
-    case 'openai-completions':
-      return OPENAI_FALLBACK_LEVELS;
-    case 'google-generative-ai':
-      return newestGemini(official)?.thinkingLevelMap;
-    default:
-      return undefined;
-  }
-}
-
-/** 版本号最大的推理 Gemini（gemini-<版本>-…，按自然序比较规整后的 id） */
-function newestGemini(models: readonly Model<Api>[]): Model<Api> | undefined {
-  let newest: Model<Api> | undefined;
-  for (const model of models) {
-    if (!model.reasoning || !/^gemini-\d/.test(model.id)) continue;
-    if (
-      !newest ||
-      NATURAL_ORDER.compare(normalizeModelId(model.id), normalizeModelId(newest.id)) > 0
-    ) {
-      newest = model;
-    }
-  }
-  return newest;
 }

@@ -2746,6 +2746,19 @@ describe('createAgentHost model choice', () => {
     expect(await env.host.modelOptions({ workspaceId: 'ws-2' })).not.toHaveProperty('lastUsed');
   });
 
+  it('新 worker 的目录替换崩溃前的能力缓存', async () => {
+    const env = modelEnv();
+    const model = { providerId: 'openai', modelId: 'gpt-5.5' };
+    await env.modelOptions();
+    expect((await env.host.checkThinking(model, 'max')).ok).toBe(false);
+    env.worker().exit(1);
+    await flush();
+    env.worker().describe = () => ({ thinkingLevels: ['max'] });
+    env.worker().emit({ type: 'ready' });
+    expect((await env.host.checkThinking(model, 'max')).ok).toBe(true);
+    expect((await env.host.checkThinking(model, 'xhigh')).ok).toBe(false);
+  });
+
   it('reports a worker that cannot answer instead of hanging', async () => {
     const env = modelEnv({ describeTimeoutMs: 20 });
     env.worker().describe = undefined;

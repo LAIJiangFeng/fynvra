@@ -44,7 +44,7 @@ const pluginLookups = createPluginLookupTracker((pluginId, name) => {
 
 let models: Promise<ModelRegistry> | undefined;
 const modelRegistry = (): Promise<ModelRegistry> =>
-  (models ??= createWorkerModelRuntime(agentDir).then((runtime) => {
+  (models ??= createWorkerModelRuntime(agentDir, fetch).then((runtime) => {
     try {
       pluginLookups.instrument(runtime);
     } catch {

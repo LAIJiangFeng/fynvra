@@ -601,6 +601,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     fork: deps.fork,
     onEvent: (event) => handleEvent(event),
     onStarted: () => {
+      // 重启间隙仍可校验已有选择；新进程就绪前丢弃上个 worker 的目录快照。
+      capabilities.clear();
       syncAgyConfig();
       syncPiUltraConfig();
       respawnSessions();

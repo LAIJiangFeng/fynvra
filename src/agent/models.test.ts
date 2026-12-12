@@ -220,14 +220,15 @@ describe('createModelRegistry', () => {
     });
     expect(bare.windowSource).toBe('catalog');
     expect(bare.model.contextWindow).toBe(272_000);
-    // 写了 openai/ 前缀：第 1 步同协议完全同名就命中 openrouter 的条目
+    // 即使同协议网关恰好列了完整别名，也优先使用官方规格，不继承网关配置。
     const routed = await registry.resolve({
       ...relay,
       api: 'openai-completions',
       modelId: 'openai/gpt-6-sol',
     });
     expect(routed.windowSource).toBe('catalog');
-    expect(routed.model.contextWindow).toBe(1_050_000);
+    expect(routed.model.contextWindow).toBe(272_000);
+    expect(routed.model.compat).toBeUndefined();
     expect(runtime.getModels().find((model) => model.id === 'openai/gpt-6-sol')?.provider).toBe(
       'openrouter'
     );
@@ -902,37 +903,22 @@ describe('createModelRegistry thinking levels', () => {
   });
 
   describe('falling back by protocol when nothing in the catalog is close', () => {
-    it("gives an Anthropic model marked as reasoning pi's levels for the current Claude generation", () => {
-      expect(anthropic('acme-relay-model', true)).toEqual({
-        thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    it.each([
+      'anthropic-messages',
+      'openai-responses',
+      'openai-completions',
+      'google-generative-ai',
+    ])('%s 未知推理模型沿用 pi 默认值，不借其它模型的 xhigh / max', (api) => {
+      expect(levelsOf({ api, modelId: 'acme-relay-model', reasoning: true })).toEqual({
+        thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'],
         defaultThinking: 'medium',
         source: 'fallback',
       });
-      expect(anthropic('acme-relay-model', true).thinkingLevels).toEqual(
-        piLevelsOf('anthropic', 'claude-opus-5-5')
-      );
     });
 
-    it('gives an OpenAI model marked as reasoning low / medium / high / xhigh, on both OpenAI apis', () => {
-      const levels = ['low', 'medium', 'high', 'xhigh'];
-      expect(openai('gpt-7-sol', true)).toEqual({
-        thinkingLevels: levels,
-        defaultThinking: 'medium',
-        source: 'fallback',
-      });
-      expect(
-        levelsOf({ api: 'openai-completions', modelId: 'qwen3-coder-local', reasoning: true })
-          .thinkingLevels
-      ).toEqual(levels);
-    });
-
-    it('gives a Google model marked as reasoning the levels of the newest Gemini in the catalog', () => {
-      // pi 1.9.0 里版本号最大的是 gemini-4-neon
-      expect(google('gemini-5-flash', true)).toEqual({
-        thinkingLevels: piLevelsOf('google', 'gemini-4-neon'),
-        defaultThinking: 'medium',
-        source: 'fallback',
-      });
+    it('跨协议同名只保留实际协议可以发送的档位', () => {
+      expect(anthropic('openai/gpt-6.3-astra').thinkingLevels).toEqual(['low', 'medium', 'high']);
+      expect(google('openai/gpt-6.3-astra').thinkingLevels).toEqual(['low', 'medium', 'high']);
     });
 
     it("keeps pi's default set for an api without a fallback, and no levels without the reasoning flag", () => {
