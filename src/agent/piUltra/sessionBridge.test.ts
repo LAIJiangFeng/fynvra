@@ -148,6 +148,10 @@ rl.on('line', async (line) => {
     if (scenario === 'usage') {
       model.contextWindow = model.id === 'gemini-4-carbon' ? 128000 : 96000;
       model.thinkingLevelMap = { low: null, high: 'high' };
+      if (model.id === 'gemini-4-hydrogen') {
+        model.contextWindow = 1.5;
+        model.thinkingLevelMap = { low: 1, high: 'HIGH', xhigh: 'high' };
+      }
     }
     emit({ id: cmd.id, type: 'response', command: cmd.type, success: true, data: { model, thinkingLevel } });
     return;
@@ -166,11 +170,19 @@ rl.on('line', async (line) => {
       return;
     }
     if (statsAction === 'missing') return reply(undefined);
+    if (statsAction.startsWith('invalid-')) {
+      const unsafe = Number.MAX_SAFE_INTEGER + 1;
+      if (statsAction === 'invalid-window') reply({ tokens: 30, contextWindow: unsafe });
+      else reply({ tokens: statsAction === 'invalid-fraction' ? 1.5 : unsafe, contextWindow: 30000 });
+      // 确保脏统计在本轮结束前到达，不能靠下一轮的过期检查掩盖校验错误。
+      emit({ type: 'agent_end', messages: [] });
+      return;
+    }
     if (statsAction === 'auto') {
       // agent_end 后才压缩，压缩前的统计延迟到压缩后才到达。
       statsAction = 'unknown';
       emit({ type: 'auto_compaction_start' });
-      emit({ type: 'auto_compaction_end', result: { tokensBefore: 90000 } });
+      emit({ type: 'auto_compaction_end', result: { tokensBefore: 90000, estimatedTokensAfter: 1.5 } });
       reply({ tokens: 90000, contextWindow: 128000 });
       return;
     }
@@ -242,6 +254,7 @@ rl.on('line', async (line) => {
     } else if (statsAction !== 'fallback') {
       emit({ type: 'turn_end', message, toolResults: [] });
     }
+    if (statsAction.startsWith('invalid-')) return;
     emit({ type: 'agent_end', messages: [message], willRetry: false });
     emit({ type: 'agent_settled', aborted: false });
     return;
@@ -428,6 +441,29 @@ describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
       await bridge.dispose();
     }
     expect(bridge.getContextUsage()).toBeUndefined();
+  });
+
+  it('无有效窗口不报告，脏计数不覆盖快照，错档或畸形映射不发送提示词', async () => {
+    const { bridge, updated, calls, prompt } = await usageBridge();
+    const id = 'gemini-4-hydrogen';
+    try {
+      await prompt('invalid-window', id);
+      expect(bridge.getContextUsage()).toBeUndefined();
+      await prompt('report', id);
+      await vi.waitFor(() => expect(bridge.getContextUsage()?.tokens).toBe(3200));
+      await prompt('invalid-fraction', id);
+      await prompt('invalid-unsafe', id);
+      expect(bridge.getContextUsage()).toEqual({ tokens: 3200, contextWindow: 64000 });
+      expect(updated).toHaveBeenCalledTimes(1);
+      for (const level of ['xhigh', 'low'] as const) {
+        expect((await prompt('blocked', id, level)).errorMessage).toContain(
+          `不支持思考档位 ${level}`
+        );
+      }
+      expect(calls().filter((call) => call.type === 'prompt')).toHaveLength(4);
+    } finally {
+      await bridge.dispose();
+    }
   });
 
   it('统计无数据、失败或迟到不阻塞下一轮；同档换模型清空快照并核对原生映射', async () => {

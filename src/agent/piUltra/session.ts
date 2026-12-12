@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ImageContent } from '@earendil-works/pi-ai';
-import { asRecord, errorMessage, isNonEmptyString } from '@shared/guards';
+import { asRecord, errorMessage } from '@shared/guards';
 import type { ResolvedNetworkProxy } from '@shared/networkProxy';
-import { PI_ULTRA_CLI_PROVIDER_ID, PI_ULTRA_CONTEXT_WINDOW } from '@shared/piUltra/constants';
+import { PI_ULTRA_CLI_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { PiUltraSupportedThinkingLevel } from '@shared/piUltra/types';
 import { piUltraRpcArgs } from './launch';
 import { killPiProcessTree, spawnPiCliProcess } from './process';
@@ -80,7 +80,7 @@ interface ActiveTurnState {
 }
 
 function tokenCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function checkNativeThinking(
@@ -88,11 +88,15 @@ function checkNativeThinking(
   level: PiUltraSupportedThinkingLevel
 ) {
   const map = asRecord(model?.thinkingLevelMap);
+  const mapped = map?.[level];
   // 老 CLI 可能不带映射；有映射时，普通档可省略，超高档必须明确声明。
+  const supported =
+    mapped === undefined
+      ? level !== 'xhigh'
+      : typeof mapped === 'string' && mapped.toLowerCase() === level;
   if (
     model?.reasoning === false ||
-    map?.[level] === null ||
-    (map && level === 'xhigh' && !isNonEmptyString(map[level]))
+    (model?.thinkingLevelMap !== undefined && (!map || !supported))
   ) {
     throw new Error(`pi CLI 模型 ${String(model?.id)} 不支持思考档位 ${level}`);
   }
@@ -131,7 +135,7 @@ export async function openPiUltraRpcSession(
   let preparingTurn = false;
   let turnInFlight: ActiveTurnState | undefined;
   let reportUsage: PiUltraRpcTurnInput['onContextUsage'];
-  let contextWindow = PI_ULTRA_CONTEXT_WINDOW;
+  let contextWindow: number | undefined;
   let statsRevision = 0;
   let needsAgentStats = false;
   let stderrTail = '';
@@ -194,6 +198,7 @@ export async function openPiUltraRpcSession(
   });
 
   const publishUsage = (tokens: number | null, estimated = false) => {
+    if (!contextWindow) return;
     try {
       reportUsage?.({ tokens, contextWindow, ...(estimated ? { estimated } : {}) });
     } catch {
@@ -211,9 +216,8 @@ export async function openPiUltraRpcSession(
       const usage = asRecord(data?.contextUsage);
       if (!usage) return;
       const tokens = tokenCount(usage.tokens);
-      const window = tokenCount(usage.contextWindow);
-      if (!window && tokens === undefined && usage.tokens !== null) return;
-      contextWindow = window || contextWindow;
+      if (tokens === undefined && usage.tokens !== null) return;
+      contextWindow = tokenCount(usage.contextWindow) || contextWindow;
       publishUsage(tokens ?? estimate ?? null, tokens === undefined && estimate !== undefined);
     } catch {
       // 旧 CLI 不支持统计或响应超时，不影响本轮及后续提示词。
@@ -396,7 +400,7 @@ export async function openPiUltraRpcSession(
         }
         checkNativeThinking(model, input.thinking);
         const window = tokenCount(model.contextWindow);
-        contextWindow = window || (switchingModel ? PI_ULTRA_CONTEXT_WINDOW : contextWindow);
+        contextWindow = window || (switchingModel ? undefined : contextWindow);
         const windowChanged = switchingModel || window !== checkedModel?.contextWindow;
         checkedModel = model;
         activeModelId = input.modelId;
