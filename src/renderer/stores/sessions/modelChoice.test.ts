@@ -12,6 +12,7 @@ import {
   modelKey,
   modelLabel,
   thinkingChoices,
+  unavailableThinking,
 } from './modelChoice';
 
 // 档位取自 pi 1.4.0 内置目录（worker 经 sessions:model-options 交来的形状，含 max 与来源）
@@ -207,7 +208,26 @@ describe('effectiveThinking', () => {
     expect(effectiveThinking(opus, undefined, 'low')).toBe('low');
     expect(effectiveThinking(opus, undefined, 'off')).toBe('medium');
     expect(effectiveThinking(opus)).toBe('medium');
-    expect(effectiveThinking(local.models[0], 'high')).toBeUndefined();
+    expect(effectiveThinking(local.models[0], undefined, 'high')).toBeUndefined();
+  });
+
+  it('刷新时保留已失效的显式选档，只有主动重选模型才落到剩余档位', () => {
+    const model = {
+      id: 'm',
+      name: 'm',
+      thinkingLevels: ['low'],
+      defaultThinking: 'low',
+    } satisfies ModelProviderOption['models'][number];
+    for (const chosen of ['high', 'effort:max+'] as const) {
+      expect(effectiveThinking(model, chosen, 'low')).toBe(chosen);
+      expect(unavailableThinking(model, chosen)).toBe(true);
+      expect(chooseModel({ provider: codex, model }, chosen).thinking).toBe('low');
+      expect(effectiveThinking(local.models[0], chosen)).toBe(chosen);
+      expect(unavailableThinking(local.models[0], chosen)).toBe(true);
+    }
+    expect(unavailableThinking(model, 'low')).toBe(false);
+    expect(unavailableThinking(local.models[0], 'off')).toBe(false);
+    expect(unavailableThinking(undefined, 'high')).toBe(false);
   });
 });
 

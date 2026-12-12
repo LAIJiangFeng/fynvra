@@ -495,6 +495,7 @@ export const zhCN = {
   },
   thinking: {
     title: '思考档位',
+    unavailable: '档位 {level} 已不可用，请重新选择档位或模型',
     levels: {
       off: 'off · 关闭',
       minimal: 'minimal',

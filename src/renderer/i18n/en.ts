@@ -520,6 +520,7 @@ export const en: MessagesShape<typeof zhCN> = {
   },
   thinking: {
     title: 'Thinking',
+    unavailable: '{level} is unavailable. Choose a level or reselect a model',
     levels: {
       off: 'off',
       minimal: 'minimal',

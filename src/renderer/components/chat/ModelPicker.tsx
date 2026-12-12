@@ -42,6 +42,7 @@ import {
   modelKey,
   modelLabel,
   thinkingChoices,
+  unavailableThinking,
 } from '@/stores/sessions/modelChoice';
 
 /**
@@ -107,6 +108,7 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
     closePicker();
   };
   const fastAvailable = current !== undefined && supportsFastMode(current.provider.api);
+  const unavailable = unavailableThinking(current?.model, thinking);
 
   return (
     <Popover
@@ -221,7 +223,28 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
               </p>
             ))}
         </div>
-        {current && current.model.thinkingLevels.length > 0 && (
+        {current && unavailable && (
+          <div className="shrink-0 border-t px-3 py-2">
+            <p className="break-all text-destructive text-xs">
+              {t('thinking.unavailable', { level: label?.thinking ?? '' })}
+            </p>
+            <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
+              {thinkingChoices(current.model.thinkingLevels, t).map((choice) => (
+                <button
+                  key={choice.value}
+                  type="button"
+                  disabled={busy}
+                  className="max-w-full truncate rounded-sm px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+                  title={choice.hint}
+                  onClick={() => pick(chooseModel(current, choice.value, fastMode))}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {current && !unavailable && current.model.thinkingLevels.length > 0 && (
           <div className="flex shrink-0 items-center gap-2 border-t px-3 py-2">
             <ThinkingLevelPicker
               levels={current.model.thinkingLevels}
@@ -239,9 +262,9 @@ export function ModelPicker({ sessionId }: { sessionId: string }) {
             <Switch
               aria-label={t('model.fast')}
               checked={fastMode}
-              disabled={busy}
+              disabled={busy || unavailable}
               onCheckedChange={(next) => {
-                if (current) pick(chooseModel(current, thinking, next));
+                if (current && !unavailable) pick(chooseModel(current, thinking, next));
               }}
             />
           </div>

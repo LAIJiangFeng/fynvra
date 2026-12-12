@@ -93,13 +93,23 @@ export function defaultModelChoice({
   return provider && model ? chooseModel({ provider, model }) : undefined;
 }
 
-/** 会话实际用的档位：会话自己的，缺省用角色的，再按模型能力落定（worker 也这么定） */
+/** 刷新能力后也保留会话的显式选择；只有隐式角色偏好才回落到模型默认值。 */
 export function effectiveThinking(
   model: ModelOption | undefined,
   sessionThinking?: ThinkingLevel,
   roleThinking?: ThinkingLevel
 ): ThinkingLevel | undefined {
-  return model ? pickThinkingLevel(model, sessionThinking ?? roleThinking) : sessionThinking;
+  return sessionThinking ?? (model ? pickThinkingLevel(model, roleThinking) : undefined);
+}
+
+export function unavailableThinking(
+  model: ModelOption | undefined,
+  thinking?: ThinkingLevel
+): boolean {
+  if (!model || !thinking) return false;
+  return model.thinkingLevels.length === 0
+    ? thinking !== 'off'
+    : !model.thinkingLevels.includes(thinking);
 }
 
 /** 搜索：服务名命中保留整组，否则只留模型名或 id 命中的；忽略大小写与首尾空白 */
