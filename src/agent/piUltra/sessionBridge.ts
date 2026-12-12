@@ -35,7 +35,7 @@ import { ensurePiUltraBridgeExtension } from './extension';
 import { resolvePiBinary } from './launch';
 import { runWithPiUltraTurnRunner } from './provider';
 import { closePiUltraSession, getOrOpenPiUltraSession } from './registry';
-import { openPiUltraRpcSession, type PiUltraRpcSession } from './session';
+import { openPiUltraRpcSession, type PiUltraContextUsage, type PiUltraRpcSession } from './session';
 import { getPiUltraWorkerConfig } from './workerConfig';
 
 type SessionAgentMessage = AgentSession['agent']['state']['messages'][number];
@@ -64,11 +64,13 @@ export interface AttachPiUltraBridgeOptions {
   sessionId: string;
   agentDir: string;
   spec: SpawnSessionSpec;
+  onContextUpdated?(): void;
 }
 
 /** 挂载后返回的生命周期控制句柄 */
 export interface PiUltraBridgeAttachment {
-  onModelChanged(api: string | undefined): void;
+  onModelChanged(api: string | undefined, modelId?: string): void;
+  getContextUsage(): PiUltraContextUsage | undefined;
   dispose(): Promise<void>;
 }
 
@@ -238,6 +240,25 @@ export function attachPiUltraBridgeToSession(
   const activeAssistantRef: { current?: AssistantMessage } = {};
   const pendingSettledBatches: SettledToolPair[][] = [];
   const syntheticListeners = new Set<(event: AgentSessionEvent) => void>();
+  let reported: { modelId: string; usage?: PiUltraContextUsage } | undefined;
+
+  const contextReporter = (modelId: string) => {
+    if (reported?.modelId !== modelId) reported = { modelId };
+    const current = reported;
+    return (usage: PiUltraContextUsage) => {
+      // 切走又切回同一模型也不能接受旧回包。
+      if (current !== reported) return;
+      const previous = current.usage;
+      if (
+        previous?.tokens === usage.tokens &&
+        previous.contextWindow === usage.contextWindow &&
+        previous.estimated === usage.estimated
+      )
+        return;
+      current.usage = usage;
+      options.onContextUpdated?.();
+    };
+  };
 
   const syncCompactionOverride = (api: string | undefined) => {
     const disabledByCli = api === PI_ULTRA_API_ID || api === AGY_API_ID;
@@ -756,6 +777,7 @@ export function attachPiUltraBridgeToSession(
         throw new Error('未找到可用的本机官方 pi CLI 可执行文件');
       }
       const binaryPath = resolvedBinary.path;
+      const onContextUsage = contextReporter(model.id);
       const route = await ensureBridgeRoute();
       const bridgeExtensionPath = ensurePiUltraBridgeExtension(agentDir);
 
@@ -786,6 +808,7 @@ export function attachPiUltraBridgeToSession(
         images: promptInput.images,
         signal: streamOptions?.signal,
         onEvent: handleRpcEvent,
+        onContextUsage,
       });
 
       closeThinkingIfOpen();
@@ -859,13 +882,16 @@ export function attachPiUltraBridgeToSession(
   }
 
   return {
-    onModelChanged(api) {
+    onModelChanged(api, modelId = session.model?.id) {
       syncCompactionOverride(api);
+      if (api !== PI_ULTRA_API_ID || modelId !== reported?.modelId) reported = undefined;
       if (api !== PI_ULTRA_API_ID) {
         void closePiUltraSession(sessionId);
       }
     },
+    getContextUsage: () => reported?.usage,
     async dispose() {
+      reported = undefined;
       bridgeRoute?.close();
       bridgeRoute = undefined;
       bridgeRoutePromise = undefined;
