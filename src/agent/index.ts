@@ -75,11 +75,11 @@ const supervisor = new SessionSupervisor({
     onContextLog: (message) => log('info', `context ${message}`),
     onListenerError: (error) =>
       log('error', `session event listener failed: ${errorMessage(error)}`),
-    // 只写协议、模型、档位与请求地址（去掉 userinfo 与 query），不写 key
+    // 只写协议、模型与选中的档位，端点路径也可能含凭证。
     onModelSelected: (sessionId, { model, thinking }) =>
       log(
         'info',
-        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinkingLevelName(thinking)}` : ''} → ${endpointOf(model.baseUrl)}`
+        `session ${sessionId}: ${model.api} ${model.id}${thinking ? ` thinking=${thinkingLevelName(thinking)}` : ''}`
       ),
   }),
   describeModels: async (queries) => {
@@ -97,15 +97,6 @@ const supervisor = new SessionSupervisor({
     await closePiUltraBridgeServer();
   },
 });
-
-function endpointOf(baseUrl: string): string {
-  try {
-    const url = new URL(baseUrl);
-    return `${url.origin}${url.pathname}`;
-  } catch {
-    return '(invalid base URL)';
-  }
-}
 
 let exiting = false;
 function exit(): void {

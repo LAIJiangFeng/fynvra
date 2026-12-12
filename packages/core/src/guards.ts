@@ -79,8 +79,9 @@ export function isReasoningEffort(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[a-z][a-z0-9+._-]{0,31}$/.test(value) &&
-    value !== 'constructor' &&
-    value !== 'prototype'
+    value !== 'prototype' &&
+    !Object.hasOwn(Object.prototype, value) &&
+    !/^(?:sk[-_]|gsk_|gh[pousr]_|github_pat_|glpat-)/.test(value)
   );
 }
 

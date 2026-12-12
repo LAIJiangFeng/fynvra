@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
+import { type OrchestrationHost, piModelSelection, type WorkerHost } from '@fynvra/agent-runtime';
 import {
   BUILTIN_ROLES,
   getBuiltinRole,
@@ -10,11 +10,12 @@ import {
   type Role,
   type ThinkingLevel,
 } from '@fynvra/core';
-import type {
-  AgentApprovalRequest,
-  AgentCommand,
-  ModelQuery,
-  SpawnSessionSpec,
+import {
+  type AgentApprovalRequest,
+  type AgentCommand,
+  type ModelQuery,
+  parseAgentCommand,
+  type SpawnSessionSpec,
 } from '@shared/types/agent';
 import type {
   ApprovalDecision,
@@ -27,10 +28,12 @@ import { appendChatFiles } from '@shared/types/chat';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createModelRegistry, createWorkerModelRuntime } from '../../../agent/models';
 import { configureMainLocale } from '../../i18n';
 import { createOrchestrationRegistry } from '../orchestration/registry';
 import { createFakeExec, createFakeRoles } from '../orchestration/testing';
 import { type StoredProvider, toProviderView } from '../providers/providerStore';
+import { parseOpenAiModels } from '../providers/remoteModels/parsers';
 import { createModelResolver, runtimeProviderId } from '../providers/resolveModel';
 import { BRANCH_REFRESH_THROTTLE_MS, createBranchTracker } from '../sessions/branches';
 import * as historyProjection from '../sessions/history';
@@ -390,6 +393,7 @@ describe('context runtime snapshots and recovery', () => {
 
 class FakeProcess implements WorkerProcess {
   sent: AgentCommand[] = [];
+  describe?: (query: ModelQuery) => ModelThinkingCapability;
   /** 像真实 worker 一样异步回执 dispose-session；关掉后由用例自己 emit */
   ackDispose = true;
   #onMessage: ((message: unknown) => void) | undefined;
@@ -398,6 +402,16 @@ class FakeProcess implements WorkerProcess {
     // 与真实通道一样走结构化克隆
     const command = structuredClone(message) as AgentCommand;
     this.sent.push(command);
+    if (command.type === 'describe-models' && this.describe) {
+      const models = command.models.map(this.describe);
+      queueMicrotask(() =>
+        this.emit({
+          type: 'models-described',
+          requestId: command.requestId,
+          result: { ok: true, models },
+        })
+      );
+    }
     if (command.type === 'dispose-session' && this.ackDispose) {
       queueMicrotask(() => this.emit({ type: 'session-disposed', identity: command.identity }));
     }
@@ -2487,28 +2501,147 @@ describe('createAgentHost model choice', () => {
       },
       ...overrides,
     });
-    /** 回答最近一条 describe-models */
-    const answerDescribe = () => {
-      const command = env.sent('describe-models').at(-1);
-      if (command?.type !== 'describe-models') throw new Error('no describe-models was sent');
-      env.worker().emit({
-        type: 'models-described',
-        requestId: command.requestId,
-        result: { ok: true, models: command.models.map(describeLikePi) },
-      });
-    };
-    const modelOptions = async (workspaceId?: string) => {
-      const before = env.sent('describe-models').length;
-      const pending = env.host.modelOptions(workspaceId ? { workspaceId } : {});
-      await flush();
-      if (env.sent('describe-models').length > before) answerDescribe();
-      return pending;
-    };
+    env.worker().describe = describeLikePi;
+    const modelOptions = (workspaceId?: string) =>
+      env.host.modelOptions(workspaceId ? { workspaceId } : {});
     return { ...env, remembered, modelOptions };
   }
 
   const specModel = (command: AgentCommand | undefined) =>
     command?.type === 'spawn-session' ? command.spec.model : undefined;
+
+  it('同名模型按各自声明查询，刷新档位、默认档或端点时不复用旧答案', async () => {
+    const model = { id: 'gpt-5.5', name: 'GPT', reasoning: true };
+    const first = { ...model, reasoningEfforts: ['low', 'max++'], defaultReasoningEffort: 'low' };
+    const a: StoredProvider = { ...openai, id: 'a', baseUrl: 'https://a.invalid', models: [first] };
+    const b: StoredProvider = {
+      ...openai,
+      id: 'b',
+      baseUrl: 'https://b.invalid',
+      models: [{ ...model, reasoningEfforts: ['high'] }],
+    };
+    const env = modelEnv({
+      models: modelsOf([a, b]),
+      providers: { list: async () => [a, b].map(toProviderView) },
+    });
+    const registry = createModelRegistry(await createWorkerModelRuntime(env.dir));
+    env.worker().describe = registry.describe;
+    const options = async () => {
+      const result = await env.modelOptions();
+      if (!result.ok) throw new Error(result.error);
+      expect(JSON.stringify([result, env.sent('describe-models')])).not.toMatch(/sk-|\.invalid/);
+      return result.providers.map((provider) => provider.models[0]);
+    };
+    expect(await options()).toMatchObject([
+      { thinkingLevels: ['low', 'effort:max++'], defaultThinking: 'low' },
+      { thinkingLevels: ['high'], defaultThinking: 'high' },
+    ]);
+    const check = (providerId: string) =>
+      env.host.checkThinking({ providerId, modelId: model.id }, 'effort:max++');
+    expect(await check('a')).toEqual({ ok: true });
+    expect(await check('b')).toMatchObject({ ok: false });
+    first.defaultReasoningEffort = 'max++';
+    expect((await options())[0]?.defaultThinking).toBe('effort:max++');
+    a.baseUrl = 'https://api.openai.com/v1';
+    expect((await options())[0]?.thinkingLevels).toEqual(['low']);
+    expect(await check('a')).toMatchObject({ ok: false });
+    a.models = [{ ...model, reasoningEfforts: [] }];
+    expect((await options())[0]).toMatchObject({ source: 'remote', thinkingLevels: [] });
+    a.models = [model];
+    expect((await options())[0]?.source).toBe('catalog');
+    await options();
+    expect(env.sent('describe-models')).toHaveLength(5);
+  });
+
+  it('从远端列表经会话创建、切档、落盘到 SDK 发包保留原始档位，拒绝越界选择', async () => {
+    const id = 'gpt-6.3-astra';
+    const remote = parseOpenAiModels({
+      data: [
+        {
+          id,
+          supported_reasoning_efforts: ['none', 'off', 'max', 'max+', 'max++'],
+          default_reasoning_effort: 'max+',
+        },
+      ],
+    })?.models[0];
+    if (!remote) throw new Error('模拟模型列表解析失败');
+    const providers = [
+      {
+        ...openai,
+        id: 'relay',
+        baseUrl: 'https://relay.invalid/v1',
+        models: [{ ...remote, name: id }],
+      },
+    ];
+    const env = modelEnv({
+      models: modelsOf(providers),
+      providers: { list: async () => providers.map(toProviderView) },
+    });
+    const runtime = await createWorkerModelRuntime(env.dir);
+    const registry = createModelRegistry(runtime);
+    env.worker().describe = registry.describe;
+    const ref = { providerId: 'relay', modelId: id, fastMode: true };
+    const create = (thinking: ThinkingLevel) =>
+      env.host.create({
+        workspaceId: 'ws-1',
+        roleId: 'worker',
+        model: { ...ref, thinking },
+      });
+    expect(await create('high')).toMatchObject({ ok: false });
+    const created = await create('effort:max+');
+    if (!created.ok) throw new Error(created.error);
+    const sessionId = created.session.id;
+    await env.host.prompt(sessionId, 'hi');
+    const describe = parseAgentCommand(env.sent('describe-models')[0]);
+    const spawn = parseAgentCommand(env.sent('spawn-session')[0]);
+    if (describe?.type !== 'describe-models' || spawn?.type !== 'spawn-session')
+      throw new Error('命令无效');
+    const declared = {
+      reasoningEfforts: ['none', 'max', 'max+', 'max++'],
+      defaultReasoningEffort: 'max+',
+    };
+    expect(describe.models).toEqual([{ api: openai.api, modelId: id, isRelay: true, ...declared }]);
+    expect(spawn.spec.model).toMatchObject({
+      ...declared,
+      thinking: 'effort:max+',
+      fastMode: true,
+    });
+    env.worker().emit({ type: 'session-status', identity: spawn.identity, status: 'idle' });
+    const model = { ...ref, thinking: 'effort:max++' as const };
+    expect(await env.host.setModel({ sessionId, model })).toMatchObject({ ok: true });
+    expect(
+      await env.host.setModel({ sessionId, model: { ...ref, thinking: 'effort:max+++' } })
+    ).toMatchObject({ ok: false });
+    expect(env.sent('describe-models')).toHaveLength(1);
+    expect(env.sent('set-model')).toHaveLength(1);
+    expect(env.remembered).toHaveLength(2);
+    env.store.flush();
+    expect(
+      createSessionStore({ filePath: join(env.dir, 'sessions.json') }).get(sessionId)?.model
+    ).toEqual(model);
+    const change = parseAgentCommand(env.sent('set-model')[0]);
+    if (change?.type !== 'set-model') throw new Error('切档命令无效');
+    expect(change.model).toEqual({ ...spawn.spec.model, thinking: model.thinking });
+    const resolved = await registry.resolve(change.model);
+    const selection = piModelSelection(resolved, resolved.thinking);
+    let captured: unknown;
+    await runtime
+      .streamSimple(
+        selection.model,
+        { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] },
+        {
+          ...(selection.thinking && selection.thinking !== 'off'
+            ? { reasoning: selection.thinking }
+            : {}),
+          onPayload: (payload) => {
+            captured = payload;
+            throw new Error('请求已截获');
+          },
+        }
+      )
+      .result();
+    expect(captured).toMatchObject({ reasoning: { effort: 'max++' } });
+  });
 
   it('lists enabled providers with a key, with the thinking levels the worker gives per model', async () => {
     const env = modelEnv();
@@ -2578,6 +2711,7 @@ describe('createAgentHost model choice', () => {
 
   it('reports a worker that cannot answer instead of hanging', async () => {
     const env = modelEnv({ describeTimeoutMs: 20 });
+    env.worker().describe = undefined;
     expect(await env.host.modelOptions({})).toEqual({
       ok: false,
       error: expect.stringContaining('超时'),
@@ -2660,7 +2794,7 @@ describe('createAgentHost model choice', () => {
     expect(switched).toEqual({ ok: true, session: { ...session, model } });
     expect(env.host.list('ws-1')[0]?.model).toEqual(model);
     expect(env.pushed(IPC_CHANNELS.SESSIONS_CHANGED)).toEqual([['ws-1']]);
-    expect(env.sent()).toEqual([]);
+    expect(env.sent().map(({ type }) => type)).toEqual(['describe-models']);
     expect(env.remembered.at(-1)).toEqual(['ws-1', model]);
     // sessions.json 落盘的也是新模型
     expect(env.store.flush()).toBe(true);
@@ -2702,6 +2836,8 @@ describe('createAgentHost model choice', () => {
 
   it('rebuilds a crashed session with the model chosen while the worker restarted', async () => {
     const env = modelEnv();
+    // 选择器先读可选档位。重启期间仍可按缓存校验，不依赖正在重启的 worker。
+    await env.modelOptions();
     const session = await createSession(env);
     await env.host.prompt(session.id, 'first');
     const identity = { sessionId: session.id, generation: 1 };
@@ -2886,20 +3022,7 @@ describe('createAgentHost model choice', () => {
     const env = modelEnv();
     mkdirSync(env.workspace.repoPath, { recursive: true });
     const ref = { providerId: 'openai', modelId: 'gpt-5.5' };
-    // 假 worker 要回答 describe-models（做法同 modelOptions）
-    const check = async (thinking: ThinkingLevel) => {
-      const pending = env.host.checkThinking(ref, thinking);
-      await flush();
-      const command = env.sent('describe-models').at(-1);
-      if (command?.type === 'describe-models') {
-        env.worker().emit({
-          type: 'models-described',
-          requestId: command.requestId,
-          result: { ok: true, models: command.models.map(describeLikePi) },
-        });
-      }
-      return pending;
-    };
+    const check = (thinking: ThinkingLevel) => env.host.checkThinking(ref, thinking);
     expect(await check('high')).toEqual({ ok: true });
     expect((await check('max')).ok).toBe(false);
     const created = await env.host.createProfileSession({
@@ -2968,12 +3091,16 @@ describe('createAgentHost model choice', () => {
     env.host.setCoordinatorLookup(() => coordinator.session.id);
     const launcher = env.host.implementsLauncher();
     const astraLevels = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    env.worker().describe = (query) =>
+      query.modelId === 'gpt-6-astra'
+        ? { thinkingLevels: [...astraLevels], defaultThinking: 'medium' }
+        : describeLikePi(query);
     let seq = 0;
     const dispatch = async (
       extra: { model?: string; thinking?: SessionModelRef['thinking'] },
       roleId = 'architect'
     ) => {
-      const pending = launcher.createWorkerSession({
+      const created = await launcher.createWorkerSession({
         workspaceId: 'ws-1',
         runId: 'run_1',
         dispatchId: `dsp_${++seq}`,
@@ -2983,25 +3110,6 @@ describe('createAgentHost model choice', () => {
         brief: '# A',
         ...extra,
       });
-      // thinking is checked against the levels the worker reports for the model
-      const before = env.sent('describe-models').length;
-      await flush();
-      const command = env.sent('describe-models').at(-1);
-      if (env.sent('describe-models').length > before && command?.type === 'describe-models') {
-        env.worker().emit({
-          type: 'models-described',
-          requestId: command.requestId,
-          result: {
-            ok: true,
-            models: command.models.map((query) =>
-              query.modelId === 'gpt-6-astra'
-                ? { thinkingLevels: [...astraLevels], defaultThinking: 'medium' }
-                : describeLikePi(query)
-            ),
-          },
-        });
-      }
-      const created = await pending;
       if (!created.ok) return created;
       return env.host.list('ws-1').find((session) => session.id === created.sessionId);
     };
@@ -4230,6 +4338,37 @@ describe('项目记忆桥与 completeText', () => {
     ).toMatchObject({
       ok: false,
     });
+    expect(completeCommands(env)).toHaveLength(1);
+  });
+
+  it('显式补全只用指定服务声明，不把选档转发给备用模型', async () => {
+    const fields = { reasoningEfforts: ['max', 'max++'], defaultReasoningEffort: 'max++' };
+    const relay: StoredProvider = {
+      ...anthropic,
+      id: 'relay',
+      api: 'openai-completions',
+      baseUrl: 'https://relay.invalid',
+      models: [{ id: 'm', name: 'M', ...fields }],
+    };
+    const env = setup({ models: modelsOf([anthropic, relay]) });
+    const session = await createSession(env);
+    const input = { ...request, sessionId: session.id, thinking: 'effort:max++' as const };
+    const pending = env.host.completeText({
+      ...input,
+      model: { providerId: 'relay', modelId: 'm' },
+    });
+    await flush();
+    const [command] = completeCommands(env);
+    expect(command).toMatchObject({ model: { modelId: 'm', ...fields }, thinking: input.thinking });
+    env.worker().emit({
+      type: 'text-completed',
+      requestId: command?.requestId,
+      result: { ok: true, text: 'ok' },
+    });
+    expect(await pending).toMatchObject({ ok: true });
+    expect(
+      await env.host.completeText({ ...input, model: { providerId: 'missing', modelId: 'm' } })
+    ).toMatchObject({ ok: false });
     expect(completeCommands(env)).toHaveLength(1);
   });
 

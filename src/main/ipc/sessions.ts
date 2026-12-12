@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { isApprovalMode, isThinkingLevel, isValidRoleId } from '@fynvra/core';
 import { asRecord, errorMessage } from '@shared/guards';
 import { resolveBaseUrl } from '@shared/modelCatalog';
+import { modelReasoning } from '@shared/reasoningEfforts';
 import { isApprovalDecision, type PluginProviderSpec } from '@shared/types/agent';
 import {
   type ChatFileCopy,
@@ -168,7 +169,7 @@ function createAppAgentHost(): AgentHostService {
     models: createModelResolver({ agy: getAgyService(), piUltra: getPiUltraService() }),
     agy: getAgyService(),
     piUltra: getPiUltraService(),
-    // 脱敏视图：model-options 不带 key；reasoning 标记也从这里取
+    // 脱敏视图：model-options 不带 key
     providers: { list: async () => (await getProviderStore().list()).map(toProviderView) },
     modelLimits: getModelLimitsProber(),
     lastModels: createLastModelStore(getSettingsFile()),
@@ -268,10 +269,7 @@ async function resolvePluginProviders(): Promise<PluginProviderSpec[]> {
             api: provider.api,
             baseUrl: resolveBaseUrl(provider.api, provider.baseUrl),
             apiKey: provider.apiKey,
-            models: provider.models.map((model) => ({
-              id: model.id,
-              ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
-            })),
+            models: provider.models.map((model) => ({ id: model.id, ...modelReasoning(model) })),
           },
         ]
       : []

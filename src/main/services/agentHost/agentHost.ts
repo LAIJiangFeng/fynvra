@@ -15,15 +15,18 @@ import type {
 import {
   checkRestrictedCommand,
   getBuiltinRole,
+  isStandardThinkingLevel,
   isThinkingLevel,
   ORCHESTRATOR_ROLE_ID,
   summarizeWorkflow,
+  thinkingLevelName,
   WORKER_ROLE_ID,
 } from '@fynvra/core';
 import { AGY_API_ID, AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
 import type { AgyModelEntry } from '@shared/agy/types';
 import { asRecord, errorMessage } from '@shared/guards';
 import type { Locale } from '@shared/i18n';
+import { isOpenAiRelay } from '@shared/modelCatalog';
 import { supportsFastMode } from '@shared/modelFast';
 import {
   PI_ULTRA_API_ID,
@@ -31,6 +34,7 @@ import {
   PI_ULTRA_PROVIDER_NAME,
 } from '@shared/piUltra/constants';
 import type { PiUltraModelEntry } from '@shared/piUltra/types';
+import { modelReasoning } from '@shared/reasoningEfforts';
 import type {
   AgentApprovalRequest,
   AgentCommand,
@@ -71,7 +75,7 @@ import type {
 } from '@shared/types/chat';
 import { normalizeReplySuggestion, splitChatFiles } from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
-import type { ModelEntry, ModelProviderView } from '@shared/types/llm';
+import type { ModelProviderView } from '@shared/types/llm';
 import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
 import {
   type CompactionStrategy,
@@ -154,10 +158,7 @@ export interface AgentHostDeps {
   workspaces: { get(id: string): Workspace | undefined };
   roles: RoleSource;
   models: ModelResolver;
-  /**
-   * 「设置 → 模型服务」的脱敏视图（不带 key）：model-options 的列表，以及 spec 里模型条目的 reasoning 标记
-   * （pi 目录外的模型靠它决定能不能思考）。缺省为空列表
-   */
+  /** 「设置 → 模型服务」的脱敏视图（不带 key）：model-options 的列表。缺省为空列表 */
   providers?: { list(): Promise<readonly ModelProviderView[]> };
   /**
    * 模型真实窗口的自动探测（生产为 createModelLimitsProber）：写回 providers.json 后返回 true，
@@ -546,7 +547,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   const disposals = new Map<string, () => void>();
   let suggestionSeq = 0;
   let recoverySeq = 0;
-  /** 模型的思考档位：pi 目录随 worker 版本固定，同一（协议, 模型, reasoning 标记）的回答不会变 */
+  /** 相同目录与服务声明的能力可复用，键由 capabilityKey 生成。 */
   const capabilities = new Map<string, ModelThinkingCapability>();
   /** 等 worker 回答的 describe-models：requestId → 结算 */
   const describing = new Map<string, (result: ModelsDescribedResult) => void>();
@@ -848,7 +849,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
         return fail(translate('piUltra.profileForbidden'));
       }
-      const model = withReasoning(resolved.model, await reasoningOf(resolved.ref));
       // 档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读
       const resources: RoleResources = profile
         ? { skills: [], mcpServers: [], warnings: [] }
@@ -884,7 +884,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
           cwd: stored.cwd,
           sessionFile: sessionFilePath(deps.agentDir, stored.id),
           ...(attachmentsDir ? { attachmentsDir } : {}),
-          model,
+          model: resolved.model,
           skills: resources.skills,
           ...(resources.instructionFile ? { instructionFile: resources.instructionFile } : {}),
           mcpServers: resources.mcpServers,
@@ -992,16 +992,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     return (await deps.providers?.list()) ?? [];
   }
 
-  /** 设置里模型条目的 reasoning 标记；读不到注册表时不带（worker 按 pi 目录或不推理处理） */
-  async function reasoningOf(ref: { providerId: string; modelId: string }) {
-    try {
-      const provider = (await providerViews()).find((view) => view.id === ref.providerId);
-      return provider?.models.find((model) => model.id === ref.modelId)?.reasoning;
-    } catch {
-      return undefined;
-    }
-  }
-
   /**
    * dispatch_task 的 model 参数 → 设置里的模型：按 modelId（不区分大小写）或 providerId/modelId 匹配，
    * 只看启用且有 key 的服务。认不出或有歧义时报错并列出可选项（只有 id，不带 key）。
@@ -1053,52 +1043,42 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     );
   }
 
-  /** 派发时指定的思考档位必须在模型支持的档位里（不支持推理的模型只接受 off） */
-  async function checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<Result> {
+  /** 先校验再落盘。只有显式选档且能力未缓存时，才需向 worker 查询。 */
+  async function resolveChoice(
+    requested?: SessionModelRef,
+    thinking = requested?.thinking
+  ): ReturnType<ModelResolver['resolve']> {
+    const choice = requested && { ...requested, thinking };
+    const resolved = await deps.models.resolve(choice);
+    if (!resolved.ok || thinking === undefined) return resolved;
+    const { model, ref } = resolved;
+    // CLI 档位由解析器按本机授权目录校验。派发只给档位时，先选定默认模型再校验。
+    if (model.api === AGY_API_ID || model.api === PI_ULTRA_API_ID) {
+      return choice ? resolved : resolveChoice(ref, thinking);
+    }
     const name = qualifiedModelId(ref);
-    if (ref.providerId === AGY_PROVIDER_ID || ref.providerId === PI_ULTRA_PROVIDER_ID) {
-      const isPiUltra = ref.providerId === PI_ULTRA_PROVIDER_ID;
-      const source = isPiUltra ? deps.piUltra : deps.agy;
-      const label = isPiUltra ? 'piUltra' : 'agy';
-      if (!source?.enabled()) {
-        return fail(`cannot check thinking levels of ${name}: ${label} provider is disabled`);
-      }
-      const entry = source.offeredModels().find((candidate) => candidate.id === ref.modelId);
-      if (!entry) {
-        return fail(`cannot check thinking levels of ${name}: it is not in the configured models`);
-      }
-      const levels: readonly string[] = entry.thinkingLevels;
-      if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) {
-        return { ok: true };
-      }
-      return fail(
-        levels.length > 0
-          ? `model ${name} does not support thinking "${thinking}"; supported: ${levels.join(', ')}`
-          : `model ${name} does not support thinking levels; omit thinking`
-      );
+    const query = queryOf(model);
+    const level = thinkingLevelName(thinking);
+    if (
+      !isStandardThinkingLevel(thinking) &&
+      (!query.isRelay || !query.reasoningEfforts?.includes(level))
+    ) {
+      return fail(`model ${name} does not support thinking "${level}"`);
     }
-    let views: readonly ModelProviderView[];
-    try {
-      views = await providerViews();
-    } catch (error) {
-      return fail(translate('providers.readFailed', { error: errorMessage(error) }));
-    }
-    const view = views.find((candidate) => candidate.id === ref.providerId);
-    const entry = view?.models.find((candidate) => candidate.id === ref.modelId);
-    if (!view || !entry) {
-      return fail(`cannot check thinking levels of ${name}: it is not in the configured models`);
-    }
-    const described = await describeModels([queryOf(view, entry)]);
+    const described = await describeModels([query]);
     if (!described.ok) return described;
     const levels = described.models[0]?.thinkingLevels ?? [];
-    if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) {
-      return { ok: true };
-    }
+    if (levels.includes(thinking) || (levels.length === 0 && thinking === 'off')) return resolved;
     return fail(
       levels.length > 0
-        ? `model ${name} does not support thinking "${thinking}"; supported: ${levels.join(', ')}`
+        ? `model ${name} does not support thinking "${level}"; supported: ${levels.map(thinkingLevelName).join(', ')}`
         : `model ${name} does not support thinking levels; omit thinking`
     );
+  }
+
+  async function checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<Result> {
+    const resolved = await resolveChoice(ref, thinking);
+    return resolved.ok ? { ok: true } : resolved;
   }
 
   /** 问 worker（pi 内置目录）每个模型的思考档位；问过的从缓存取，结果与 queries 一一对应 */
@@ -1159,7 +1139,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     for (const settle of [...completing.values()]) settle(fail(error));
   }
 
-  /** 给了 model 先按它解析；解析不了或没给时用 sessionId 会话当前的模型 */
+  /** 只有未指定档位时，才允许将无法解析的模型回退到会话当前模型。 */
   async function completionModelOf(
     input: CompleteTextInput
   ): Promise<Result<{ model: ResolvedModelSpec; ref: ModelRef }>> {
@@ -1170,6 +1150,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         modelId: input.model.modelId,
       });
       if (resolved.ok && !isCliApi(resolved.model.api)) return resolved;
+      if (input.thinking !== undefined)
+        return fail('requested model is unavailable for text completion');
       log(
         'warn',
         `text completion: model ${qualifiedModelId(input.model)} unavailable, falling back to the session model`
@@ -1177,7 +1159,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
     const stored = input.sessionId !== undefined ? deps.store.get(input.sessionId) : undefined;
     if (stored?.model) {
-      const resolved = await deps.models.resolve(stored.model);
+      const resolved = await deps.models.resolve(bareRef(stored.model));
       if (resolved.ok && !isCliApi(resolved.model.api)) return resolved;
       if (resolved.ok && isCliApi(resolved.model.api)) {
         return fail(`${resolved.model.api} does not support stateless text completion`);
@@ -1204,10 +1186,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     try {
       const picked = await completionModelOf(input);
       if (!picked.ok) return picked;
-      model =
-        thinking === undefined
-          ? picked.model
-          : withReasoning(picked.model, await reasoningOf(picked.ref));
+      model = picked.model;
     } catch (error) {
       return fail(`no model is available for text completion: ${errorMessage(error)}`);
     }
@@ -2091,7 +2070,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
 
   /**
    * 换模型：记录（sessions.json）是权威，会话在 worker 里时再发 set-model；之后崩溃重启按新 spec 重建。
-   * 两段 await（解析、读 reasoning 标记）之后再查一次：这期间会话可能被删了或开始了新一轮。
+   * 解析与校验之后再查一次：这期间会话可能被删了或开始了新一轮。
    */
   async function setModel({
     sessionId,
@@ -2100,7 +2079,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const stored = deps.store.get(sessionId);
     if (!stored) return fail(translate('common.sessionNotFound'));
     if (isBusy(stored)) return fail(translate('agent.switchWhileRunning'));
-    const resolved = await deps.models.resolve(bareRef(model));
+    const resolved = await resolveChoice(model);
     if (!resolved.ok) return resolved;
     if (stored.profile !== undefined && resolved.model.api === AGY_API_ID) {
       return fail(translate('agy.profileForbidden'));
@@ -2108,7 +2087,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (stored.profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
       return fail(translate('piUltra.profileForbidden'));
     }
-    const reasoning = await reasoningOf(resolved.ref);
     const current = deps.store.get(sessionId);
     if (!current) return fail(translate('common.sessionNotFound'));
     if (isBusy(current)) return fail(translate('agent.switchWhileRunning'));
@@ -2124,7 +2102,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const state = live.get(sessionId);
     if (state) invalidateSuggestion(sessionId, state);
     // 缓存的 spawn spec 一并改掉（含崩溃后等着重建的会话），重建时不会退回旧模型
-    const spec = withReasoning(withThinking(resolved.model, next.thinking), reasoning);
+    const spec = resolved.model;
     if (state?.spec) state.spec = { ...state.spec, model: spec };
     if (state) {
       state.modelRef = resolved.ref;
@@ -2220,7 +2198,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       return fail(translate('providers.readFailed', { error: errorMessage(error) }));
     }
     const usable = views.filter((view) => view.enabled && view.hasApiKey && view.models.length > 0);
-    const queries = usable.flatMap((view) => view.models.map((entry) => queryOf(view, entry)));
+    const queries = usable.flatMap(({ api, baseUrl, models }) =>
+      models.map((entry) => queryOf({ ...entry, api, baseUrl, modelId: entry.id }))
+    );
     const described = await describeModels(queries);
     if (!described.ok) return described;
     let index = 0;
@@ -2360,7 +2340,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     model?: SessionModelRef
   ): Promise<Result<{ model: SessionModelRef }>> {
     const requested = model ?? modelRefOf(role);
-    const resolved = await deps.models.resolve(requested && bareRef(requested));
+    const resolved = await resolveChoice(requested);
     if (!resolved.ok) return resolved;
     if (resolved.model.api === AGY_API_ID) return fail(translate('agy.profileForbidden'));
     if (resolved.model.api === PI_ULTRA_API_ID) return fail(translate('piUltra.profileForbidden'));
@@ -2398,7 +2378,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
             : (modelRefOf(role) ??
               (parentSessionId ? deps.store.get(parentSessionId)?.model : undefined));
       }
-      const resolved = await deps.models.resolve(requested && bareRef(requested));
+      const resolved = await resolveChoice(requested, input.thinking);
       if (!resolved.ok) return resolved;
       if (
         (parent === undefined || parent.profile === 'restricted') &&
@@ -2411,10 +2391,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         resolved.model.api === PI_ULTRA_API_ID
       ) {
         return fail(translate('piUltra.profileForbidden'));
-      }
-      if (input.thinking !== undefined) {
-        const supported = await checkThinking(resolved.ref, input.thinking);
-        if (!supported.ok) return supported;
       }
       // 模型落定后覆盖 Fast（包括没有角色 / 主会话模型的默认分支）；false 明确关闭继承。
       // 只存协议允许的值，随后 buildSpec 从会话记录解析最终 spec，不支持时仍用同一模型。
@@ -2605,7 +2581,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
       // 没选模型时用角色的模型与思考档位，角色也没配就由解析器取默认模型
       const requested = input.model ?? modelRefOf(role);
-      const resolved = await deps.models.resolve(requested && bareRef(requested));
+      const resolved = await resolveChoice(requested);
       if (!resolved.ok) return resolved;
       const model = sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode);
       const time = now();
@@ -2868,14 +2844,6 @@ function sessionModelOf(
   };
 }
 
-function withThinking(spec: ResolvedModelSpec, thinking?: ThinkingLevel): ResolvedModelSpec {
-  return thinking ? { ...spec, thinking } : spec;
-}
-
-function withReasoning(spec: ResolvedModelSpec, reasoning: boolean | undefined): ResolvedModelSpec {
-  return reasoning === undefined ? spec : { ...spec, reasoning };
-}
-
 /** spec 的计划模式按会话记录：记录里开着时才带，不分角色；派发出的 worker 会话永远不带 */
 function withPlanMode(spec: SpawnSessionSpec, stored: StoredSession): SpawnSessionSpec {
   const { planMode: _previous, ...rest } = spec;
@@ -2884,17 +2852,27 @@ function withPlanMode(spec: SpawnSessionSpec, stored: StoredSession): SpawnSessi
     : rest;
 }
 
-function queryOf(view: ModelProviderView, entry: ModelEntry): ModelQuery {
+function queryOf(entry: ModelQuery & { baseUrl?: string }): ModelQuery {
+  const { api, baseUrl, modelId } = entry;
   return {
-    api: view.api,
-    modelId: entry.id,
-    ...(entry.reasoning !== undefined ? { reasoning: entry.reasoning } : {}),
+    api,
+    modelId,
+    ...modelReasoning(entry),
+    ...(entry.reasoningEfforts && isOpenAiRelay(api, baseUrl) ? { isRelay: true } : {}),
   };
 }
 
-/** 缓存键：worker 只按协议、模型 id 与 reasoning 标记作答 */
-function capabilityKey({ api, modelId, reasoning }: ModelQuery): string {
-  return JSON.stringify([api, modelId, reasoning === true]);
+/** 只按影响能力的字段复用答案；空声明与缺省分开，端点和凭证不入键。 */
+function capabilityKey(query: ModelQuery): string {
+  const { api, modelId, reasoning, isRelay, reasoningEfforts, defaultReasoningEffort } = query;
+  return JSON.stringify([
+    api,
+    modelId,
+    reasoning === true,
+    isRelay === true,
+    reasoningEfforts,
+    defaultReasoningEffort,
+  ]);
 }
 
 function roleOptions(roles: readonly Role[]): AgentRoleOption[] {

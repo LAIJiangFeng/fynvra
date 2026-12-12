@@ -3,7 +3,6 @@ import {
   type FynvraSessionEvent,
   type FynvraSessionEventBody,
   isApprovalMode,
-  isReasoningEffort,
   isStandardThinkingLevel,
   isThinkingLevel,
   normalizeThinkingLevel,
@@ -16,6 +15,11 @@ import { parseAgyModelEntries } from '../agy/catalog';
 import type { AgyModelEntry } from '../agy/types';
 import { asRecord, isNonEmptyString } from '../guards';
 import { parseResolvedNetworkProxy, type ResolvedNetworkProxy } from '../networkProxy';
+import {
+  MAX_REASONING_EFFORTS,
+  parseReasoningEfforts,
+  type ReasoningEfforts,
+} from '../reasoningEfforts';
 import {
   type ApprovalDecision,
   type ApprovalKind,
@@ -48,12 +52,6 @@ import {
 export interface SessionIdentity {
   sessionId: string;
   generation: number;
-}
-
-/** 服务原始声明（含 none），不带内部前缀。空数组表示明确无档位，缺省才按目录推断。 */
-interface ReasoningEfforts {
-  reasoningEfforts?: string[];
-  defaultReasoningEffort?: string;
 }
 
 /** 跨进程可序列化的模型描述（ARCHITECTURE §9.5）；worker 进程内再换成 agent-runtime 的 ResolvedModel。 */
@@ -796,20 +794,11 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === 'boolean';
 }
 
-const MAX_REASONING_EFFORTS = 32;
-
 function parseEfforts(record: Record<string, unknown>): ReasoningEfforts | null {
-  const { reasoningEfforts, defaultReasoningEffort } = record;
-  if (reasoningEfforts === undefined) return defaultReasoningEffort === undefined ? {} : null;
-  if (!Array.isArray(reasoningEfforts) || reasoningEfforts.length > MAX_REASONING_EFFORTS)
-    return null;
-  const values = parseList(reasoningEfforts, (value) => (isReasoningEffort(value) ? value : null));
-  if (!values || new Set(values.map((v) => normalizeThinkingLevel(v) ?? v)).size !== values.length)
-    return null;
-  if (defaultReasoningEffort === undefined) return { reasoningEfforts: values };
-  if (!isReasoningEffort(defaultReasoningEffort) || !values.includes(defaultReasoningEffort))
-    return null;
-  return { reasoningEfforts: values, defaultReasoningEffort };
+  const result = parseReasoningEfforts(record, { strict: true });
+  // 服务保存时已去重，跨进程的重复声明不再接受。
+  const raw = record.reasoningEfforts;
+  return Array.isArray(raw) && result?.reasoningEfforts?.length !== raw.length ? null : result;
 }
 
 function parseModelSpec(raw: unknown): ResolvedModelSpec | null {

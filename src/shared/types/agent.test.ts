@@ -106,6 +106,7 @@ describe('parseAgentCommand', () => {
         ['none', 'off'],
         [1],
         ['constructor'],
+        ['sk-secret'],
         ['effort:max++'],
         Array.from({ length: 33 }, (_, index) => `a${index}`),
       ].map((reasoningEfforts) => ({ reasoningEfforts })),
