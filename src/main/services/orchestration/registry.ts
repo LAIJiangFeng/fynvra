@@ -124,6 +124,7 @@ export function createOrchestrationRegistry(
     promptSession: (sessionId, text, options) => launcher.promptSession(sessionId, text, options),
     readTranscript: (sessionId, cursor) => launcher.readTranscript(sessionId, cursor),
     sessionFailure: (sessionId) => launcher.sessionFailure?.(sessionId),
+    releaseAfterReport: (sessionId) => launcher.releaseAfterReport?.(sessionId),
     disposeSession: (sessionId, options) => launcher.disposeSession(sessionId, options),
   };
   let isRestrictedCoordinator = options.isRestrictedCoordinator ?? (() => false);

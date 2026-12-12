@@ -33,6 +33,8 @@ export interface WorkerSessionLauncher {
   sessionFailure?(sessionId: string): string | undefined;
   /** Notify when a session is removed or a run definitively terminates abnormally */
   onSessionFailure?(listener: () => void): () => void;
+  /** 普通尝试已结算，等当前回合真正空闲后再卸载，工作流节点由引擎释放。 */
+  releaseAfterReport?(sessionId: string): void;
   /** 仅显式放弃清理时用 clearError 清除会话错误状态；普通 dispose 默认保留。 */
   disposeSession(sessionId: string, options?: { clearError?: boolean }): Promise<void>;
 }

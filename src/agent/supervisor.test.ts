@@ -534,9 +534,15 @@ describe('SessionSupervisor generations and lifecycle', () => {
       supervisor.handle({ type: 'dispose-session', identity: id1 });
       await settle();
       expect(of('session-disposed')).toEqual([]);
+      const identity = { ...id1, generation: 2 };
+      supervisor.handle({ type: 'spawn-session', identity, spec: spec() });
+      supervisor.handle({ type: 'prompt', identity, text: '退回反馈' });
+      await settle();
+      expect(sessions).toHaveLength(1);
       if (throws) gate.reject(new Error('locked'));
       else gate.resolve();
       await settle();
+      expect(sessions[1]?.prompts).toEqual(['退回反馈']);
       expect(of('session-disposed')).toEqual([{ type: 'session-disposed', identity: id1 }]);
     }
   );

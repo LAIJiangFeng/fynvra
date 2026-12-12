@@ -137,6 +137,10 @@ rl.on('line', async (line) => {
     return;
   }
   if (method === 'session/resume') {
+    if (params.sessionId === 'agy-expired-session') {
+      send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'session expired' } });
+      return;
+    }
     mcpServer = (params.mcpServers || [])[0] || null;
     send({
       jsonrpc: '2.0',
@@ -997,7 +1001,7 @@ describe('agy sessionBridge end-to-end', () => {
     }
   );
 
-  it('遇到 pending question 拒绝图片附件报错时，自动 session/new 重置、携带 <prior_conversation> 与全部排队图片完成回复并更新 agy-sessions.json', async () => {
+  it.each([false, true])('重建会话时带上历史和排队图片（Worker 续接失败 %s）', async (worker) => {
     const root = mkdtempSync(join(tmpdir(), 'fynvra-agy-pending-q-'));
     tempDirs.push(root);
     const agentDir = join(root, 'agent');
@@ -1023,8 +1027,8 @@ describe('agy sessionBridge end-to-end', () => {
 
     const fynvraSessionId = 'fynvra-sess-pending-q';
     const sessionStore = createAgySessionStore(agentDir);
-    // 预置旧的已锁定 ACP 会话映射，触发 session/resume 后遇到 pending question 锁定报错
-    sessionStore.set(fynvraSessionId, cwd, 'agy-locked-session');
+    // 分别模拟普通会话遇到未答问题锁定，以及 Worker 卸载后无法恢复旧会话。
+    sessionStore.set(fynvraSessionId, cwd, worker ? 'agy-expired-session' : 'agy-locked-session');
 
     // 1×1 PNG 测试图片数据
     const img1Data =
@@ -1111,7 +1115,7 @@ describe('agy sessionBridge end-to-end', () => {
         },
         skills: [],
         mcpServers: [],
-        worker: false,
+        worker,
         roles: [],
         compactionStrategy: 'off',
       },
