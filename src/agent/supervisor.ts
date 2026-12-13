@@ -177,6 +177,8 @@ export class SessionSupervisor {
   readonly #approvals = new ApprovalBroker();
   readonly #approvalTimeoutMs: number;
   readonly #sessions = new Map<string, ManagedSession>();
+  // 旧会话退出时仍会按会话 ID 关闭 agy，重开必须等它释放完。
+  readonly #closing = new Map<string, Promise<void>>();
   /** 在途建议：requestId → 中止器；同一会话至多一条（新请求 / 新一轮会取消旧的） */
   readonly #suggestions = new Map<string, RunningSuggestion>();
   #shutdown: Promise<void> | null = null;
@@ -300,7 +302,10 @@ export class SessionSupervisor {
       const sessions = [...this.#sessions.values()];
       this.#sessions.clear();
       this.#invoker.cancelAll('the agent worker is shutting down');
-      await Promise.allSettled(sessions.map((managed) => this.#close(managed)));
+      await Promise.allSettled([
+        ...this.#closing.values(),
+        ...sessions.map((managed) => this.#close(managed)),
+      ]);
       await this.#onShutdown?.().catch(() => undefined);
     })();
     return this.#shutdown;
@@ -382,7 +387,7 @@ export class SessionSupervisor {
       );
       return;
     }
-    const closing = existing ? this.#close(existing) : undefined;
+    const closing = existing ? this.#close(existing) : this.#closing.get(identity.sessionId);
     const managed: ManagedSession = {
       identity,
       opening: Promise.resolve(null),
@@ -915,8 +920,11 @@ export class SessionSupervisor {
   async #dispose(identity: SessionIdentity): Promise<void> {
     const managed = this.#current(identity);
     if (managed) {
-      this.#sessions.delete(identity.sessionId);
-      await this.#close(managed);
+      const closing = this.#close(managed);
+      this.#closing.set(identity.sessionId, closing);
+      await closing;
+      if (this.#closing.get(identity.sessionId) === closing)
+        this.#closing.delete(identity.sessionId);
     }
     // Main 等这个回执才删工作目录；没持有该会话（未知 / 过期）也立刻回执
     this.#post({ type: 'session-disposed', identity });

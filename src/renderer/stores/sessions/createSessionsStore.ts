@@ -597,8 +597,37 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       const failedSettlements = new Set<SessionEventEnvelope>();
       set((state) => {
         let next = state;
+        // 同会话连续的同类增量只复制一次历史。工具、结算等事件之前先提交，保持原有顺序。
+        type Delta = Extract<
+          SessionEventEnvelope['event'],
+          { type: 'text_delta' | 'thinking_delta' }
+        >;
+        const streams = new Map<string, { event: Delta; lastSeq: number; startedAt: number }>();
+        function flushStreams() {
+          for (const [sessionId, { event, lastSeq, startedAt }] of streams) {
+            const envelope = { sessionId, event };
+            next = reduceSessionEvent(next, envelope, startedAt, stops.has(sessionId), lastSeq);
+            batch.push(envelope);
+          }
+          streams.clear();
+        }
         for (const envelope of received) {
-          const reduced = reduceSessionEvent(next, envelope, now(), stops.has(envelope.sessionId));
+          const { event, sessionId } = envelope;
+          if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+            const stream = streams.get(sessionId);
+            if (event.seq <= (stream?.lastSeq ?? next.runtimeBySession[sessionId]?.lastSeq ?? 0))
+              continue;
+            if (stream?.event.type === event.type) {
+              stream.event.delta += event.delta;
+              stream.lastSeq = event.seq;
+            } else {
+              if (stream) flushStreams();
+              streams.set(sessionId, { event: { ...event }, lastSeq: event.seq, startedAt: now() });
+            }
+            continue;
+          }
+          if (streams.size) flushStreams();
+          const reduced = reduceSessionEvent(next, envelope, now(), stops.has(sessionId));
           // Stale events must not run side effects either (drain/suggestions).
           if (reduced !== next) {
             batch.push(envelope);
@@ -611,6 +640,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           }
           next = reduced;
         }
+        if (streams.size) flushStreams();
         return next;
       });
       // 正文与执行状态变化（含等待审批）使旧建议失效；旁路通知不是新回合。
@@ -740,7 +770,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
     function pump(sessionId: string): Promise<void> {
       const running = pumps.get(sessionId);
       if (running) return running;
-      if (!canHand(sessionId)) return Promise.resolve();
+      if (!queueOf(sessionId).length || !canHand(sessionId)) return Promise.resolve();
       // 没碰到 await 就结束时 finally 先于 set 执行，不能把已结束的 promise 留在表里
       let done = false;
       const run = (async () => {

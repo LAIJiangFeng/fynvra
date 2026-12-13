@@ -706,6 +706,69 @@ describe('worker attempt lifecycle', () => {
     return { ...env, launcher, identity };
   }
 
+  it.each(['汇报前插话', '汇报后插话', '退回排队', '等待答复'])(
+    '普通 Worker 有%s时，旧轮空闲不回收会话',
+    async (action) => {
+      const env = await dispatched();
+      const { identity, launcher } = env;
+      const { sessionId } = identity;
+      const steer = () => env.host.steer(sessionId, '补充说明');
+      if (action === '汇报前插话') await steer();
+      launcher.releaseAfterReport?.(sessionId);
+      if (action === '汇报后插话') await steer();
+      const retry =
+        action === '退回排队'
+          ? launcher.promptSession(sessionId, '反馈', { freshAttempt: true })
+          : undefined;
+      const answer = Promise.withResolvers<{ ok: true; answer: string }>();
+      if (action === '等待答复') {
+        env.host.setWorkerHostFactory(() => ({
+          askCoordinator: () => answer.promise,
+          reportDone: vi.fn(),
+        }));
+        env.worker().emit({
+          type: 'host-invoke',
+          identity,
+          callId: 'ask',
+          kind: 'worker',
+          method: 'askCoordinator',
+          input: { question: '继续吗？', timeoutMs: 1000 },
+        });
+      }
+      env.worker().emit({
+        type: 'session-event',
+        identity,
+        seq: 1,
+        event: { type: 'agent_settled', aborted: false, seq: 1 },
+      });
+      env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+      answer.resolve({ ok: true, answer: '继续' });
+      if (retry) expect(await retry).toEqual({ ok: true });
+      expect(env.sent('dispose-session')).toHaveLength(0);
+    }
+  );
+
+  it('普通 Worker 自动卸载期间清理等待原回执', async () => {
+    const env = await dispatched();
+    const { identity, launcher } = env;
+    env.worker().ackDispose = false;
+    launcher.releaseAfterReport?.(identity.sessionId);
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 1,
+      event: { type: 'agent_settled', aborted: false, seq: 1 },
+    });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    const done = vi.fn();
+    const cleanup = launcher.disposeSession(identity.sessionId).then(done);
+    await flush();
+    expect(done).not.toHaveBeenCalled();
+    expect(env.sent('dispose-session')).toHaveLength(1);
+    env.worker().emit({ type: 'session-disposed', identity });
+    await cleanup;
+  });
+
   it('production startup wiring recovers a persisted missing attempt before any worker forks', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fynvra-orphan-startup-'));
     dirs.push(dir);
@@ -901,8 +964,15 @@ describe('worker attempt lifecycle', () => {
     await flush();
     expect(env.sent('host-result').at(-1)).toMatchObject({ result: { ok: false } });
     expect(env.sent('prompt')).toHaveLength(2);
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 1,
+      event: { type: 'agent_settled', aborted: false, seq: 1 },
+    });
     env.worker().emit({ type: 'session-status', identity, status: 'idle' });
     expect(await retry).toMatchObject({ ok: true });
+    expect(env.sent('dispose-session')).toHaveLength(0);
     expect(env.sent('prompt')).toHaveLength(3);
     report('retry report');
     await flush();
@@ -911,11 +981,33 @@ describe('worker attempt lifecycle', () => {
     const snapshot = await service?.snapshot();
     expect(snapshot?.dispatches.map((entry) => entry.summary)).toEqual(['first', 'retry report']);
     expect(snapshot?.tasks[0]?.status).toBe('in-review');
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 2,
+      event: { type: 'text_delta', delta: 'retry output', seq: 2 },
+    });
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 3,
+      event: { type: 'agent_settled', aborted: false, seq: 3 },
+    });
+    expect(env.sent('dispose-session')).toHaveLength(0);
     env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    expect(env.sent('dispose-session')).toEqual([{ type: 'dispose-session', identity }]);
     const retryId = snapshot?.dispatches[1]?.id ?? '';
+    expect(await coordinator?.readWorkerOutput({ dispatchId: retryId, cursor: 0 })).toMatchObject({
+      ok: true,
+      text: expect.stringContaining('retry output'),
+      done: true,
+    });
     expect(
       await coordinator?.rejectWork({ dispatchId: retryId, feedback: 'One more check' })
     ).toMatchObject({ ok: true });
+    expect(env.sent('prompt').at(-1)).toMatchObject({ identity: { ...identity, generation: 2 } });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    expect(env.host.get(identity.sessionId)?.status).toBe('running');
     await env.host.remove(identity.sessionId);
     // readSnapshot intentionally does not reconcile: this proves the removal event already did.
     const removed = await registry.readSnapshot(env.workspace.id);

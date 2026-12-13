@@ -1415,6 +1415,59 @@ describe('createSessionsStore · 推送与审批', () => {
     expect(selectMessagesOf('s1')(store.getState())[0]?.text).toBe('abc');
   });
 
+  it('交错的后台增量每个会话只扫描一次历史，并保留首包消息 id 和末包水位', () => {
+    const fake = fakeApi();
+    const queued: Array<() => void> = [];
+    const store = createSessionsStore(fake.api, { schedule: (flush) => queued.push(flush) });
+    connectSessionsStore(store, fake.api);
+    let scans = 0;
+    const history = (sessionId: string) => [
+      {
+        id: 'old',
+        sessionId,
+        role: 'user' as const,
+        text: '历史',
+        createdAt: 1,
+        streaming: false,
+        toolCalls: [],
+        get optimistic() {
+          scans++;
+          return undefined;
+        },
+      },
+    ];
+    const visible = history('s1');
+    store.setState({
+      activeSessionId: 's1',
+      messagesBySession: { s1: visible, a: history('a'), b: history('b') },
+    });
+    for (let seq = 1; seq <= 8; seq++) {
+      fake.emitEvent(seq, { type: 'thinking_delta', delta: `${seq}` }, 'a');
+      fake.emitEvent(seq, { type: 'text_delta', delta: `${seq}` }, 'b');
+      fake.emitEvent(seq, { type: 'text_delta', delta: '重复' }, 'b');
+    }
+    queued[0]?.();
+    const { messagesBySession, runtimeBySession } = store.getState();
+    expect(scans).toBe(2);
+    expect(messagesBySession.s1).toBe(visible);
+    expect(messagesBySession.a?.at(-1)).toMatchObject({ id: 'live-1', thinking: '12345678' });
+    expect(messagesBySession.b?.at(-1)).toMatchObject({ id: 'live-1', text: '12345678' });
+    expect(runtimeBySession.a).toMatchObject({ lastSeq: 8, activitySeq: 8 });
+    expect(runtimeBySession.b).toMatchObject({ lastSeq: 8, activitySeq: 8 });
+
+    fake.emitEvent(7, { type: 'text_delta', delta: '过期' }, 'b');
+    fake.emitEvent(9, { type: 'text_delta', delta: '9' }, 'b');
+    fake.emitEvent(10, { type: 'message_end', role: 'assistant', text: '权威正文' }, 'b');
+    fake.emitEvent(11, { type: 'text_delta', delta: '新' }, 'b');
+    fake.emitEvent(13, { type: 'text_delta', delta: '段' }, 'b');
+    fake.emitEvent(12, { type: 'text_delta', delta: '乱序' }, 'b');
+    queued[1]?.();
+    expect(store.getState().messagesBySession.b?.slice(1)).toMatchObject([
+      { id: 'live-1', text: '权威正文', streaming: false },
+      { id: 'live-11', text: '新段', streaming: true },
+    ]);
+  });
+
   it('列表刷新以 Main 的状态为准，但不覆盖 prompt 在途会话的乐观 running', async () => {
     const { store, api, emitEvent, emitChanged } = await setup();
     await store.getState().selectSession('s1');

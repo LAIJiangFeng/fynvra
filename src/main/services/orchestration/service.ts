@@ -515,6 +515,7 @@ export function createOrchestrationService(
         dispatchId: dispatch.id,
         now,
         advanceWorkflow: workflowEngine.advance,
+        releaseAfterReport: (id) => launcher.releaseAfterReport?.(id),
       }),
     };
   };

@@ -670,7 +670,8 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
           interactionMode: options.getPlanMode() ? 'plan' : 'default',
           includeInstructions: isFresh,
           includeRuntimeInfo: isFresh,
-          includePriorHistory: isFresh && hasNonAgyAssistant(context.messages),
+          // Worker 卸载后若 ACP 恢复失败，新会话也需要原任务和反馈上下文。
+          includePriorHistory: isFresh && (spec.worker || hasNonAgyAssistant(context.messages)),
           modelLabel: model.name || model.id,
           roleTools: spec.role.tools,
           isWorker: spec.worker,

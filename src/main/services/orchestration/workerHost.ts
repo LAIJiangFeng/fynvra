@@ -22,6 +22,7 @@ export interface WorkerHostDeps {
    * 缺省时等服务加载或对账时恢复。
    */
   advanceWorkflow?: (taskId: string) => void;
+  releaseAfterReport?: (sessionId: string) => void;
 }
 
 // 正阻塞在 ask_coordinator 里等答复的问题：question 消息 id → 提问的 worker 会话。
@@ -186,6 +187,7 @@ export function createWorkerHost(deps: WorkerHostDeps): WorkerHost {
         const status = outcome === 'succeeded' ? 'in-review' : 'failed';
         const moved = store.tasks.update(task.id, { status });
         if (!moved.ok) return moved;
+        deps.releaseAfterReport?.(dispatch.workerSessionId);
         // 先结算再投递：等在 wait_for_workers 里的 coordinator 醒来时 pending 已经是新值
         const posted = inbox.post({ ...message, subject: outcome });
         return posted.ok ? { ok: true } : posted;

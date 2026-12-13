@@ -457,6 +457,9 @@ interface LiveSession {
   calls: Map<string, AbortController>;
   /** Bound lazily after initial dispatch registration, retained for the entire run */
   workerHost: WorkerHost | null;
+  /** 插话可能仍在送往 Worker 的途中，不能依赖先到的空闲事件回收这一轮。 */
+  workerRelease?: 'reported' | 'follow-up';
+  releasing?: Promise<void>;
   interruption?: string;
   lastError?: string;
   /** lastError 来自模型请求（error 事件 source === 'model'） */
@@ -764,6 +767,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 会话不再在 worker 里：中止它进行中的 host 调用，作废待审批请求，丢弃建议 */
   function detach(sessionId: string, state: LiveSession): void {
     state.spawned = false;
+    state.workerRelease = undefined;
     state.contextRuntime = undefined;
     state.contextRuntimeSeq = undefined;
     state.recovery = undefined;
@@ -824,6 +828,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
 
   function spawnWith(sessionId: string, state: LiveSession, spec: SpawnSessionSpec): boolean {
     state.generation += 1;
+    state.workerRelease = undefined;
+    state.releasing = undefined;
     state.workerSeq = 0;
     // worker 里的回合计数从 0 重新开始，Main 同步重置（建议请求的 round 要两边一致）
     state.settledRounds = 0;
@@ -1539,6 +1545,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
           );
         }
         setStatus(event.identity.sessionId, event.status);
+        if (!state.running && state.workerRelease) {
+          const reported = state.workerRelease === 'reported';
+          state.workerRelease = undefined;
+          if (reported && event.status === 'idle') releaseReportedWorker(event.identity, state);
+        }
         return;
       }
       case 'host-invoke':
@@ -2047,6 +2058,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (!send({ type, identity, text, ...(images?.length ? { images } : {}) })) {
         return fail(translate('agent.workerUnavailable'));
       }
+      if (state.running && stored.dispatchId) state.workerRelease = 'follow-up';
       if (!state.running) {
         state.workerHost = null;
         state.interruption = undefined;
@@ -2304,6 +2316,27 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     });
   }
 
+  /** 仅卸载本轮运行资源，保留会话记录和输出，不发停止事件、不取消退回反馈。 */
+  function releaseReportedWorker(identity: SessionIdentity, state: LiveSession): void {
+    const { sessionId } = identity;
+    if (
+      currentOf(identity) !== state ||
+      !state.lastSettledSeq ||
+      state.prompting ||
+      roundQueue.has(sessionId) ||
+      state.calls.size ||
+      state.recovery ||
+      state.contextRuntime?.recoveryRequired ||
+      state.contextRuntime?.pendingPromptCount ||
+      [...approvals.values()].some((entry) => entry.sessionId === sessionId) ||
+      [...takingBack.values()].some((entry) => entry.sessionId === sessionId)
+    )
+      return;
+    if (!send({ type: 'dispose-session', identity })) return;
+    detach(sessionId, state);
+    state.releasing = awaitDisposed(identity);
+  }
+
   function disposeLive(sessionId: string): SessionIdentity | undefined {
     const state = live.get(sessionId);
     if (state) {
@@ -2499,10 +2532,15 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       failureListeners.add(listener);
       return () => failureListeners.delete(listener);
     },
+    releaseAfterReport(sessionId) {
+      const state = live.get(sessionId);
+      if (state?.spawned && state.running) state.workerRelease ??= 'reported';
+    },
     async disposeSession(sessionId, options?: { clearError?: boolean }) {
       const identity = disposeLive(sessionId);
-      // 先定好等待，再让出事件循环：回执只会在这之后到达
+      // 自动卸载中的会话也要等回执，避免清理提前删除工作目录。
       if (identity) await awaitDisposed(identity);
+      else await live.get(sessionId)?.releasing;
       if (options?.clearError !== true) return;
       const state = live.get(sessionId);
       if (state) {
