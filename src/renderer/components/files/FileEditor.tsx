@@ -15,6 +15,11 @@ import CodeMirror, {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '@/i18n/I18nProvider';
 import type { TextMatch } from '@/lib/editorFind';
+import {
+  dotenvHighlightExtension,
+  findCodeMirrorLanguage,
+  isDotenvFileName,
+} from './dotenvHighlight';
 import { EditorFindBar, type EditorSnapshot } from './EditorFindBar';
 import { editorText, fileText } from './editorText';
 
@@ -164,13 +169,17 @@ export default function FileEditor({
     };
   }, []);
 
+  const isDotenv = useMemo(() => isDotenvFileName(name), [name]);
+
   useEffect(() => {
+    if (isDotenv) {
+      setLanguage([]);
+      return;
+    }
     let canceled = false;
-    const extension = name.split('.').at(-1)?.toLowerCase();
-    const match =
-      languages.find((item) => item.filename?.test(name)) ??
-      languages.find((item) => item.extensions.includes(extension ?? ''));
-    if (match)
+    setLanguage([]);
+    const match = findCodeMirrorLanguage(name, languages);
+    if (match) {
       void match
         .load()
         .then((support) => {
@@ -179,10 +188,11 @@ export default function FileEditor({
         .catch(() => {
           if (!canceled) setLanguage([]);
         });
+    }
     return () => {
       canceled = true;
     };
-  }, [name]);
+  }, [isDotenv, name]);
 
   useEffect(() => {
     if (!findOpen) {
@@ -196,8 +206,13 @@ export default function FileEditor({
   );
 
   const extensions = useMemo(
-    () => [Prec.highest(EDITOR_THEME), contentAttributes, findHighlightField, ...language],
-    [contentAttributes, language]
+    () => [
+      Prec.highest(EDITOR_THEME),
+      contentAttributes,
+      findHighlightField,
+      ...(isDotenv ? [dotenvHighlightExtension] : language),
+    ],
+    [contentAttributes, isDotenv, language]
   );
 
   const handleChange = useCallback((text: string) => {
