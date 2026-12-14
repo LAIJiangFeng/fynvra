@@ -1,5 +1,6 @@
 import type { Task } from '@fynvra/core';
 import {
+  Bot,
   ChevronRight,
   CircleAlert,
   CircleCheck,
@@ -7,25 +8,44 @@ import {
   ListChecks,
   type LucideIcon,
   MessageCircleQuestion,
+  Workflow,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { useOrchestrationStore } from '@/stores/orchestration';
-import { findSession, type TimelineMessage, useSessionsStore } from '@/stores/sessions';
+import {
+  findSession,
+  selectArchivedSessionsOf,
+  selectMessagesOf,
+  selectSessionsOf,
+  type TimelineMessage,
+  useSessionsStore,
+} from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import { ChatMarkdown } from './ChatMarkdown';
+import { WORKFLOW_TAG_CLASS } from './DispatchProgress';
 import {
+  buildWorkerIdentityIndex,
+  cleanMarkdownToPlainText,
+  isIdentityToolCallName,
+  messageActionMeta,
   type OrchestrationNoticeTone,
   type ParsedOrchestrationMessage,
   type ParsedOrchestrationNotice,
   type ParsedOrchestrationReview,
   parseOrchestrationNotice,
+  type ResolvedWorkerIdentity,
+  resolveMessageWorkerIdentity,
+  resolveReviewWorkerIdentity,
+  shortIdTag,
   summarizeOrchestrationNotice,
 } from './orchestrationNotice';
+import { useRoles } from './roles';
 
 const TONE_STYLE: Record<OrchestrationNoticeTone, { card: string; icon: string; badge: string }> = {
   success: {
@@ -102,8 +122,60 @@ function pickNoticeIcon(
   return ListChecks;
 }
 
+/** 与 DispatchTaskCard 呼应的角色/工作流徽标 */
+function WorkerRoleBadge({
+  identity,
+  className,
+}: {
+  identity: ResolvedWorkerIdentity;
+  className?: string;
+}) {
+  if (!identity.roleBadge) return null;
+  const tooltip =
+    identity.isWorkflow && identity.roleName
+      ? `${identity.roleBadge} (${identity.roleName})`
+      : identity.roleBadge;
+  if (identity.isWorkflow) {
+    return (
+      <Badge className={cn('max-w-44 shrink-0', WORKFLOW_TAG_CLASS, className)} title={tooltip}>
+        <Workflow />
+        <span className="truncate">{identity.roleBadge}</span>
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className={cn('max-w-36 shrink-0', className)} title={tooltip}>
+      <Bot />
+      <span className="truncate">{identity.roleBadge}</span>
+    </Badge>
+  );
+}
+
+/** 批量合并通知卡片头部展示的单个 Worker 身份胶囊 */
+function WorkerCapsuleBadge({ identity }: { identity: ResolvedWorkerIdentity }) {
+  if (!identity.fullLabel) return null;
+  if (identity.isWorkflow) {
+    return (
+      <Badge
+        className={cn('max-w-44 min-w-0 shrink', WORKFLOW_TAG_CLASS)}
+        title={identity.fullLabel}
+      >
+        <Workflow />
+        <span className="truncate">{identity.fullLabel}</span>
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="max-w-44 min-w-0 shrink" title={identity.fullLabel}>
+      <Bot />
+      <span className="truncate">{identity.fullLabel}</span>
+    </Badge>
+  );
+}
+
 /**
- * 分派者会话中的 Worker 自动唤醒通知卡片：默认折叠，展开后隐藏英文调度规则并渲染结构化汇报。
+ * 分派者会话中的 Worker 自动唤醒通知卡片：默认折叠，突出展示回复来源 Worker（角色/工作流 + 任务描述），
+ * 展开后隐藏英文调度规则并渲染结构化汇报。
  */
 export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
   message,
@@ -129,22 +201,59 @@ export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
     workspaceId ? (state.snapshots[workspaceId]?.view ?? null) : null
   );
   const focusTask = useOrchestrationStore((state) => state.focusTask);
+  const sessions = useSessionsStore(selectSessionsOf(workspaceId ?? ''));
+  const archivedSessions = useSessionsStore(selectArchivedSessionsOf(workspaceId ?? ''));
+  const roles = useRoles();
+
+  // 仅订阅涉及身份回溯的工具调用引用，避免助手流式文本增量触发无谓重算
+  const orchestrationToolCalls = useSessionsStore(
+    useShallow((state) => {
+      const msgs = selectMessagesOf(message.sessionId)(state);
+      return msgs.flatMap((msg) =>
+        msg.toolCalls.filter((call) => isIdentityToolCallName(call.name))
+      );
+    })
+  );
+
+  const identityIndex = useMemo(
+    () =>
+      buildWorkerIdentityIndex({
+        snapshot,
+        sessions,
+        archivedSessions,
+        messages: [{ toolCalls: orchestrationToolCalls }],
+        roles,
+      }),
+    [snapshot, sessions, archivedSessions, orchestrationToolCalls, roles]
+  );
 
   const snapshotIndex = useMemo(() => {
     if (!snapshot) return null;
     const taskById = new Map(snapshot.tasks.map((task) => [task.id, task]));
     const dispatchById = new Map(snapshot.dispatches.map((dispatch) => [dispatch.id, dispatch]));
-    const titlesByDispatch = new Map<string, string>();
-    for (const dispatch of snapshot.dispatches) {
-      const task = taskById.get(dispatch.taskId);
-      if (task?.title) titlesByDispatch.set(dispatch.id, task.title);
-    }
-    return { taskById, dispatchById, titlesByDispatch };
+    return { taskById, dispatchById };
   }, [snapshot]);
 
   const summary = useMemo(
-    () => summarizeOrchestrationNotice(message.text, t, snapshotIndex?.titlesByDispatch),
-    [message.text, t, snapshotIndex]
+    () => summarizeOrchestrationNotice(message.text, t, identityIndex, roles),
+    [message.text, t, identityIndex, roles]
+  );
+
+  const messageIdentities = useMemo(
+    () =>
+      parsed
+        ? parsed.messages.map((item) => resolveMessageWorkerIdentity(item, identityIndex, roles, t))
+        : [],
+    [parsed, identityIndex, roles, t]
+  );
+  const reviewIdentities = useMemo(
+    () =>
+      parsed
+        ? parsed.standaloneReviews.map((review) =>
+            resolveReviewWorkerIdentity(review, identityIndex, roles, t)
+          )
+        : [],
+    [parsed, identityIndex, roles, t]
   );
 
   if (!parsed || !summary) return null;
@@ -173,29 +282,118 @@ export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
     focusTask({ workspaceId, taskId, ...(nodeId ? { nodeId } : {}) });
   };
 
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className={cn('min-w-0 rounded-md border text-sm', style.card)}
-    >
-      <CollapsibleTrigger className="group/notice flex w-full min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+  const renderCollapsedHeader = () => {
+    if (totalItems === 1) {
+      const singleMessage = parsed.messages[0];
+      const singleReview = parsed.standaloneReviews[0];
+      const singleIdentity = singleMessage ? messageIdentities[0] : reviewIdentities[0];
+      const actionBadge = singleMessage
+        ? messageActionMeta(singleMessage, t).actionStatusBadge
+        : t('tools.taskStatus.in-review');
+      const fullDispatchRef = singleMessage?.dispatchId ?? singleReview?.dispatchId;
+      const titleHint =
+        singleIdentity?.workerTitle &&
+        singleIdentity.workerTitle === singleIdentity.shortId &&
+        fullDispatchRef
+          ? fullDispatchRef
+          : singleIdentity?.workerTitle;
+
+      return (
+        <>
+          <Icon className={cn('size-3.5 shrink-0', style.icon)} aria-hidden />
+          {singleIdentity && <WorkerRoleBadge identity={singleIdentity} />}
+          {singleIdentity?.workerTitle && (
+            <span
+              className="max-w-52 shrink-0 truncate font-medium text-foreground text-xs"
+              title={titleHint}
+            >
+              {singleIdentity.workerTitle}
+            </span>
+          )}
+          <Badge className={cn('shrink-0', style.badge)}>{actionBadge}</Badge>
+          {summary.preview ? (
+            <span
+              className="min-w-0 flex-1 truncate text-muted-foreground text-xs"
+              title={summary.preview}
+            >
+              {summary.preview}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+        </>
+      );
+    }
+
+    if (totalItems > 1) {
+      const namedIdentities = [...messageIdentities, ...reviewIdentities].filter(
+        (identity) => identity.fullLabel !== ''
+      );
+      const separator = t('orchestration.nameSeparator');
+      const onlyReviews = parsed.messages.length === 0 && parsed.standaloneReviews.length > 0;
+      const countText = t('chat.orchestrationNotice.countBadge', { count: totalItems });
+      const batchBadge = onlyReviews
+        ? t('chat.orchestrationNotice.actionStatusPair', {
+            action: t('tools.taskStatus.in-review'),
+            status: countText,
+          })
+        : summary.statusLabel
+          ? t('chat.orchestrationNotice.actionStatusPair', {
+              action: countText,
+              status: summary.statusLabel,
+            })
+          : countText;
+
+      // 头部胶囊已列出参与回复的 Worker 名称，右侧预览优先展示正文摘要以免重复
+      const bodySnippets = [
+        ...parsed.messages.map((msg) =>
+          cleanMarkdownToPlainText(msg.body.replace(/^\[Workflow "[^"]+" · node "[^"]+"\]\s*/, ''))
+        ),
+        ...parsed.standaloneReviews.map((review) => cleanMarkdownToPlainText(review.summary)),
+      ].filter((part) => part !== '');
+      const batchPreview =
+        bodySnippets.length > 0 ? bodySnippets.join(' · ') : summary.preview || '';
+
+      return (
+        <>
+          <Icon className={cn('size-3.5 shrink-0', style.icon)} aria-hidden />
+          {namedIdentities.slice(0, 2).map((identity, idx) => (
+            <WorkerCapsuleBadge
+              // biome-ignore lint/suspicious/noArrayIndexKey: 同批有序胶囊按顺序与标签共同定位
+              key={`${idx}-${identity.fullLabel}`}
+              identity={identity}
+            />
+          ))}
+          {namedIdentities.length > 2 && (
+            <Badge
+              variant="outline"
+              className="shrink-0"
+              title={t('chat.orchestrationNotice.moreWorkersHint', {
+                names: namedIdentities.map((identity) => identity.fullLabel).join(separator),
+              })}
+            >
+              {t('chat.orchestrationNotice.moreWorkers', { count: namedIdentities.length - 2 })}
+            </Badge>
+          )}
+          <Badge className={cn('shrink-0', style.badge)}>{batchBadge}</Badge>
+          {batchPreview ? (
+            <span
+              className="min-w-0 flex-1 truncate text-muted-foreground text-xs"
+              title={batchPreview}
+            >
+              {batchPreview}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+        </>
+      );
+    }
+
+    return (
+      <>
         <Icon className={cn('size-3.5 shrink-0', style.icon)} aria-hidden />
         <span className={cn('shrink-0 font-medium text-xs', style.icon)}>{summary.label}</span>
-        {summary.title ? (
-          <span
-            className="max-w-52 shrink-0 truncate font-medium text-foreground text-xs"
-            title={summary.title}
-          >
-            {summary.title}
-          </span>
-        ) : (
-          totalItems > 1 && (
-            <Badge variant="outline" className="shrink-0">
-              {t('chat.orchestrationNotice.countBadge', { count: totalItems })}
-            </Badge>
-          )
-        )}
         {summary.statusLabel && (
           <Badge className={cn('shrink-0', style.badge)}>{summary.statusLabel}</Badge>
         )}
@@ -209,18 +407,32 @@ export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
         ) : (
           <span className="flex-1" />
         )}
+      </>
+    );
+  };
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn('min-w-0 rounded-md border text-sm', style.card)}
+    >
+      <CollapsibleTrigger className="group/notice flex w-full min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        {renderCollapsedHeader()}
         <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]/notice:rotate-90" />
       </CollapsibleTrigger>
 
       <CollapsibleContent className="space-y-3 border-t px-3 py-2.5">
         {parsed.messages.map((item, index) => {
-          const target = resolveTaskTarget(item.taskId, item.dispatchId);
+          const identity = messageIdentities[index];
+          if (!identity) return null;
+          const target = resolveTaskTarget(identity.taskId ?? item.taskId, item.dispatchId);
           return (
             <NoticeMessageSection
               key={item.messageId || `${item.type}-${index}`}
               sessionId={message.sessionId}
               item={item}
-              taskTitle={item.taskTitle ?? target?.task.title}
+              identity={identity}
               canViewTask={Boolean(target && workspaceId)}
               onViewTask={target ? () => openTaskPanel(target.task.id, target.nodeId) : undefined}
               separated={index > 0}
@@ -229,12 +441,15 @@ export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
         })}
 
         {parsed.standaloneReviews.map((review, index) => {
+          const identity = reviewIdentities[index];
+          if (!identity) return null;
           const target = resolveTaskTarget(review.taskId, review.dispatchId);
           return (
             <NoticeReviewSection
               key={`${review.taskId}-${review.dispatchId}`}
               sessionId={message.sessionId}
               review={review}
+              identity={identity}
               canViewTask={Boolean(target && workspaceId)}
               onViewTask={target ? () => openTaskPanel(target.task.id, target.nodeId) : undefined}
               separated={parsed.messages.length > 0 || index > 0}
@@ -252,58 +467,52 @@ export const OrchestrationNoticeCard = memo(function OrchestrationNoticeCard({
   );
 });
 
-function itemTone(item: ParsedOrchestrationMessage): OrchestrationNoticeTone {
-  if (item.type === 'question') return 'warning';
-  if (item.type === 'escalation') return 'danger';
-  if (item.outcome === 'succeeded') return 'success';
-  if (item.outcome === 'failed') return 'danger';
-  return 'info';
-}
-
 function NoticeMessageSection({
   sessionId,
   item,
-  taskTitle,
+  identity,
   canViewTask,
   onViewTask,
   separated,
 }: {
   sessionId: string;
   item: ParsedOrchestrationMessage;
-  taskTitle?: string;
+  identity: ResolvedWorkerIdentity;
   canViewTask: boolean;
   onViewTask?: () => void;
   separated: boolean;
 }) {
   const t = useT();
-  const tone = itemTone(item);
-  const style = TONE_STYLE[tone];
-
-  let statusLabel: string | undefined;
-  if (item.type === 'worker_done') {
-    if (item.outcome === 'succeeded' || item.outcome === 'failed') {
-      const base = t(`orchestration.outcome.${item.outcome}`);
-      statusLabel = item.followUp ? t('orchestration.followUp', { outcome: base }) : base;
-    } else if (item.subject) {
-      statusLabel = item.subject;
-    }
-  } else if (item.type === 'question') {
-    statusLabel = t('orchestration.awaitingReply');
-  } else if (item.subject) {
-    statusLabel = item.subject;
-  }
+  const meta = messageActionMeta(item, t);
+  const style = TONE_STYLE[meta.tone];
+  const shortDispatch = shortIdTag(item.dispatchId);
+  const showShortDispatch = Boolean(shortDispatch && shortDispatch !== identity.workerTitle);
 
   return (
     <section className={cn('space-y-2', separated && 'border-t pt-2.5')}>
       <header className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className={cn('font-medium', style.icon)}>
-          {t(`orchestration.messageTypes.${item.type}`)}
-        </span>
-        {statusLabel && <Badge className={style.badge}>{statusLabel}</Badge>}
-        {taskTitle && <span className="font-medium text-foreground">{taskTitle}</span>}
-        {item.dispatchId && (
-          <Badge variant="outline" className="font-mono text-[11px]">
-            {item.dispatchId}
+        <WorkerRoleBadge identity={identity} />
+        {identity.workerTitle && (
+          <span
+            className="font-semibold text-foreground"
+            title={
+              identity.workerTitle === identity.shortId && item.dispatchId
+                ? item.dispatchId
+                : identity.workerTitle
+            }
+          >
+            {identity.workerTitle}
+          </span>
+        )}
+        <span className={cn('font-medium', style.icon)}>{meta.shortAction}</span>
+        {meta.statusLabel && <Badge className={style.badge}>{meta.statusLabel}</Badge>}
+        {showShortDispatch && (
+          <Badge
+            variant="outline"
+            className="border-border/60 font-mono font-normal text-[11px] text-muted-foreground"
+            title={item.dispatchId}
+          >
+            {shortDispatch}
           </Badge>
         )}
         {canViewTask && onViewTask && (
@@ -350,25 +559,37 @@ function NoticeMessageSection({
 function NoticeReviewSection({
   sessionId,
   review,
+  identity,
   canViewTask,
   onViewTask,
   separated,
 }: {
   sessionId: string;
   review: ParsedOrchestrationReview;
+  identity: ResolvedWorkerIdentity;
   canViewTask: boolean;
   onViewTask?: () => void;
   separated: boolean;
 }) {
   const t = useT();
+  const shortDispatch = shortIdTag(review.dispatchId);
+  const showShortDispatch = Boolean(shortDispatch && shortDispatch !== identity.workerTitle);
+
   return (
     <section className={cn('space-y-2', separated && 'border-t pt-2.5')}>
       <header className="flex flex-wrap items-center gap-1.5 text-xs">
+        <WorkerRoleBadge identity={identity} />
+        <span className="font-semibold text-foreground">{identity.workerTitle}</span>
         <Badge className={TONE_STYLE.info.badge}>{t('tools.taskStatus.in-review')}</Badge>
-        <span className="font-medium text-foreground">{review.title}</span>
-        <Badge variant="outline" className="font-mono text-[11px]">
-          {review.dispatchId}
-        </Badge>
+        {showShortDispatch && (
+          <Badge
+            variant="outline"
+            className="border-border/60 font-mono font-normal text-[11px] text-muted-foreground"
+            title={review.dispatchId}
+          >
+            {shortDispatch}
+          </Badge>
+        )}
         {canViewTask && onViewTask && (
           <Button
             size="sm"

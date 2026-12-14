@@ -1,8 +1,9 @@
+import type { Role } from '@fynvra/core';
 import { isOrchestrationNoticeText, splitChatFiles } from '@shared/types/chat';
 import type { T } from '../../i18n';
 import type { TimelineMessage } from '../../stores/sessions/reducer';
 import type { TimelineRow } from '../../stores/sessions/timeline';
-import { summarizeOrchestrationNotice } from './orchestrationNotice';
+import { summarizeOrchestrationNotice, type WorkerIdentitySource } from './orchestrationNotice';
 
 export const MAX_NAV_TICKS = 22;
 
@@ -16,6 +17,12 @@ export interface UserNavEntry {
   folded: boolean;
   /** 是否为系统投递的 Worker 编排通知消息 */
   fromWorker: boolean;
+  /** 识别出的 Worker 身份短标签（如 `开发工程师 · 主栈应用对齐端口`） */
+  workerLabel?: string;
+  /** 编排通知去除身份前缀后的动作与正文预览 */
+  detailPreview?: string;
+  /** 该条 Worker 通知是否来自工作流 */
+  isWorkflow?: boolean;
 }
 
 export interface NavTick {
@@ -44,9 +51,10 @@ export function formatNavTime(timestamp: number, now: number): string {
 export function summarizeUserMessage(
   message: Pick<TimelineMessage, 'text' | 'images'>,
   t: T,
-  taskTitlesByDispatch?: ReadonlyMap<string, string>
+  identityOrTitles?: WorkerIdentitySource | null,
+  roles?: readonly Pick<Role, 'id' | 'name'>[]
 ): string {
-  const noticeSummary = summarizeOrchestrationNotice(message.text, t, taskTitlesByDispatch);
+  const noticeSummary = summarizeOrchestrationNotice(message.text, t, identityOrTitles, roles);
   if (noticeSummary) return noticeSummary.summaryLine;
   const { text, files } = splitChatFiles(message.text);
   const collapsed = text.replace(/\s+/g, ' ').trim();
@@ -58,12 +66,42 @@ export function summarizeUserMessage(
   return t('chat.message');
 }
 
+function buildEntryFromMessage(
+  message: TimelineMessage,
+  ordinal: number,
+  turnStartIndex: number,
+  targetRowIndex: number,
+  folded: boolean,
+  now: number,
+  t: T,
+  identityOrTitles?: WorkerIdentitySource | null,
+  roles?: readonly Pick<Role, 'id' | 'name'>[]
+): UserNavEntry {
+  const noticeSummary = summarizeOrchestrationNotice(message.text, t, identityOrTitles, roles);
+  const fromWorker = noticeSummary !== null || isOrchestrationNoticeText(message.text);
+  const preview = noticeSummary?.summaryLine ?? summarizeUserMessage(message, t);
+  return {
+    ordinal,
+    messageId: message.id,
+    preview,
+    timeText: formatNavTime(message.createdAt, now),
+    turnStartIndex,
+    targetRowIndex,
+    folded,
+    fromWorker,
+    ...(noticeSummary?.workerLabel ? { workerLabel: noticeSummary.workerLabel } : {}),
+    ...(noticeSummary?.detailPreview ? { detailPreview: noticeSummary.detailPreview } : {}),
+    ...(noticeSummary?.isWorkflow ? { isWorkflow: true } : {}),
+  };
+}
+
 /** 从时间线行抽取所有可见的用户提问与编排通知条目，记录折叠状态与实际跳转行号 */
 export function buildUserNavEntries(
   rows: readonly TimelineRow[],
   t: T,
   now = Date.now(),
-  taskTitlesByDispatch?: ReadonlyMap<string, string>
+  identityOrTitles?: WorkerIdentitySource | null,
+  roles?: readonly Pick<Role, 'id' | 'name'>[]
 ): UserNavEntry[] {
   const entries: UserNavEntry[] = [];
   for (let i = 0; i < rows.length; i += 1) {
@@ -73,31 +111,37 @@ export function buildUserNavEntries(
     if (row.kind === 'turn') {
       const next = rows[i + 1];
       const expanded = next?.kind === 'user' && next.message.id === row.message.id;
-      entries.push({
-        ordinal: entries.length + 1,
-        messageId: row.message.id,
-        preview: summarizeUserMessage(row.message, t, taskTitlesByDispatch),
-        timeText: formatNavTime(row.message.createdAt, now),
-        turnStartIndex: i,
-        targetRowIndex: expanded ? i + 1 : i,
-        folded: !expanded,
-        fromWorker: isOrchestrationNoticeText(row.message.text),
-      });
+      entries.push(
+        buildEntryFromMessage(
+          row.message,
+          entries.length + 1,
+          i,
+          expanded ? i + 1 : i,
+          !expanded,
+          now,
+          t,
+          identityOrTitles,
+          roles
+        )
+      );
       if (expanded) i += 1;
       continue;
     }
 
     if (row.kind === 'user') {
-      entries.push({
-        ordinal: entries.length + 1,
-        messageId: row.message.id,
-        preview: summarizeUserMessage(row.message, t, taskTitlesByDispatch),
-        timeText: formatNavTime(row.message.createdAt, now),
-        turnStartIndex: i,
-        targetRowIndex: i,
-        folded: false,
-        fromWorker: isOrchestrationNoticeText(row.message.text),
-      });
+      entries.push(
+        buildEntryFromMessage(
+          row.message,
+          entries.length + 1,
+          i,
+          i,
+          false,
+          now,
+          t,
+          identityOrTitles,
+          roles
+        )
+      );
     }
   }
   return entries;
@@ -133,7 +177,7 @@ export function resolveActiveUserEntry(
   return active;
 }
 
-/** 按关键词（不区分大小写）或精确序号筛选用户消息 */
+/** 按关键词（不区分大小写，匹配摘要或 Worker 身份标签）或精确序号筛选用户消息 */
 export function filterUserNavEntries(
   entries: readonly UserNavEntry[],
   query: string
@@ -141,7 +185,11 @@ export function filterUserNavEntries(
   const needle = query.trim().toLowerCase();
   if (!needle) return [...entries];
   return entries.filter(
-    (entry) => entry.preview.toLowerCase().includes(needle) || String(entry.ordinal) === needle
+    (entry) =>
+      entry.preview.toLowerCase().includes(needle) ||
+      (entry.workerLabel?.toLowerCase().includes(needle) ?? false) ||
+      (entry.detailPreview?.toLowerCase().includes(needle) ?? false) ||
+      String(entry.ordinal) === needle
   );
 }
 

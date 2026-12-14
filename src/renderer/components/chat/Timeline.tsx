@@ -1,7 +1,9 @@
+import type { Role } from '@fynvra/core';
 import { isOrchestrationNoticeText, type SessionStatus, splitChatFiles } from '@shared/types/chat';
 import { ArrowDown, ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type Components, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
+import { useShallow } from 'zustand/react/shallow';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
@@ -9,9 +11,11 @@ import { useOrchestrationStore } from '@/stores/orchestration';
 import {
   findSession,
   isBusy,
+  selectArchivedSessionsOf,
   selectLoadingHistoryOf,
   selectMessagesOf,
   selectRecoveryBlockedOf,
+  selectSessionsOf,
   selectStatusOf,
   type TimelineMessage,
   useSessionsStore,
@@ -26,7 +30,13 @@ import { useGeneralPreferencesStore } from '@/stores/settings';
 import { EmptySessionState } from './EmptySessionState';
 import { GenerationProgress } from './GenerationProgress';
 import { MessageItem } from './MessageItem';
-import { summarizeOrchestrationNotice } from './orchestrationNotice';
+import {
+  buildWorkerIdentityIndex,
+  isIdentityToolCallName,
+  summarizeOrchestrationNotice,
+  type WorkerIdentityIndex,
+} from './orchestrationNotice';
+import { useRoles } from './roles';
 import {
   createRunningSilence,
   type RunningActivity,
@@ -127,24 +137,33 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   const snapshot = useOrchestrationStore((state) =>
     workspaceId ? (state.snapshots[workspaceId]?.view ?? null) : null
   );
-  const taskTitlesByDispatch = useMemo(() => {
-    if (!snapshot) return undefined;
-    const taskTitleById = new Map<string, string>();
-    for (const task of snapshot.tasks) {
-      if (task.title) taskTitleById.set(task.id, task.title);
-    }
-    const map = new Map<string, string>();
-    for (const dispatch of snapshot.dispatches) {
-      const title = taskTitleById.get(dispatch.taskId);
-      if (title) map.set(dispatch.id, title);
-    }
-    return map.size > 0 ? map : undefined;
-  }, [snapshot]);
+  const sessions = useSessionsStore(selectSessionsOf(workspaceId ?? ''));
+  const archivedSessions = useSessionsStore(selectArchivedSessionsOf(workspaceId ?? ''));
+  const roles = useRoles();
+  // 仅订阅涉及身份回溯的工具调用引用，避免流式文本增量频繁触发重建索引
+  const orchestrationToolCalls = useSessionsStore(
+    useShallow((state) =>
+      selectMessagesOf(sessionId)(state).flatMap((msg) =>
+        msg.toolCalls.filter((call) => isIdentityToolCallName(call.name))
+      )
+    )
+  );
+  const workerIdentityIndex = useMemo(
+    () =>
+      buildWorkerIdentityIndex({
+        snapshot,
+        sessions,
+        archivedSessions,
+        messages: [{ toolCalls: orchestrationToolCalls }],
+        roles,
+      }),
+    [snapshot, sessions, archivedSessions, orchestrationToolCalls, roles]
+  );
   // 右侧消息导航默认只看用户自己发的消息，可在会话内一键切到含 Worker 视图
   const [showWorkerNav, setShowWorkerNav] = useState(false);
   const allUserNavEntries = useMemo(
-    () => buildUserNavEntries(rows, t, undefined, taskTitlesByDispatch),
-    [rows, t, taskTitlesByDispatch]
+    () => buildUserNavEntries(rows, t, undefined, workerIdentityIndex, roles),
+    [rows, t, workerIdentityIndex, roles]
   );
   const workerEntryCount = useMemo(
     () => allUserNavEntries.filter((entry) => entry.fromWorker).length,
@@ -294,7 +313,8 @@ export function Timeline({ sessionId }: { sessionId: string }) {
               row={row}
               live={busy && index > liveFrom}
               onToggleTurn={toggleTurn}
-              taskTitlesByDispatch={taskTitlesByDispatch}
+              workerIdentityIndex={workerIdentityIndex}
+              roles={roles}
             />
           </div>
         )}
@@ -343,13 +363,15 @@ const TimelineRowView = memo(function TimelineRowView({
   row,
   live,
   onToggleTurn,
-  taskTitlesByDispatch,
+  workerIdentityIndex,
+  roles,
 }: {
   row: TimelineRow;
   /** 这一行属于正在跑的这一轮 */
   live: boolean;
   onToggleTurn: (questionId: string, opening: boolean) => void;
-  taskTitlesByDispatch?: ReadonlyMap<string, string>;
+  workerIdentityIndex: WorkerIdentityIndex;
+  roles: readonly Role[];
 }) {
   if (row.kind === 'turn') {
     return (
@@ -357,7 +379,8 @@ const TimelineRowView = memo(function TimelineRowView({
         message={row.message}
         open={row.open}
         onToggle={onToggleTurn}
-        taskTitlesByDispatch={taskTitlesByDispatch}
+        workerIdentityIndex={workerIdentityIndex}
+        roles={roles}
       />
     );
   }
@@ -378,16 +401,18 @@ function TurnHeader({
   message,
   open,
   onToggle,
-  taskTitlesByDispatch,
+  workerIdentityIndex,
+  roles,
 }: {
   message: TimelineMessage;
   open: boolean;
   onToggle: (questionId: string, opening: boolean) => void;
-  taskTitlesByDispatch?: ReadonlyMap<string, string>;
+  workerIdentityIndex: WorkerIdentityIndex;
+  roles: readonly Role[];
 }) {
   const t = useT();
   const noticeSummary = isOrchestrationNoticeText(message.text)
-    ? summarizeOrchestrationNotice(message.text, t, taskTitlesByDispatch)
+    ? summarizeOrchestrationNotice(message.text, t, workerIdentityIndex, roles)
     : null;
   const { text, files } = splitChatFiles(message.text);
   const question =

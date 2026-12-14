@@ -1,4 +1,4 @@
-import { Bot, Search, X } from 'lucide-react';
+import { Bot, Search, Workflow, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useT } from '@/i18n/I18nProvider';
@@ -189,6 +189,8 @@ export function UserMessageNavigator({
               <ul className="space-y-0.5">
                 {filtered.map((entry) => {
                   const isActive = entry.messageId === activeMessageId;
+                  const hasWorkerIdentity = Boolean(entry.fromWorker && entry.workerLabel);
+                  const WorkerIcon = entry.isWorkflow ? Workflow : Bot;
                   return (
                     <li key={entry.messageId}>
                       <button
@@ -196,7 +198,8 @@ export function UserMessageNavigator({
                         type="button"
                         onClick={() => handleSelect(entry)}
                         className={cn(
-                          'relative flex w-full items-center gap-2 rounded-lg py-1.5 pr-2.5 pl-3 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                          'relative flex w-full gap-2 rounded-lg py-1.5 pr-2.5 pl-3 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                          hasWorkerIdentity ? 'items-start' : 'items-center',
                           isActive
                             ? 'bg-accent/70 font-medium text-foreground dark:bg-white/[0.08]'
                             : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground dark:hover:bg-white/[0.05]'
@@ -211,24 +214,52 @@ export function UserMessageNavigator({
                         <span
                           className={cn(
                             'min-w-5 shrink-0 text-right font-mono text-[11px] tabular-nums',
+                            hasWorkerIdentity && 'pt-0.5',
                             isActive ? 'text-foreground' : 'text-muted-foreground/75'
                           )}
                         >
                           {entry.ordinal}
                         </span>
-                        {entry.fromWorker && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px font-medium text-[10px] text-sky-700 dark:text-sky-300">
-                            <Bot aria-hidden="true" className="size-2.5" />
-                            {t('chat.navWorkerTag')}
+                        {hasWorkerIdentity ? (
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                title={entry.workerLabel}
+                                className="inline-flex min-w-0 max-w-full items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-px font-medium text-[10px] text-sky-700 dark:text-sky-300"
+                              >
+                                <WorkerIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                                <span className="truncate">{entry.workerLabel}</span>
+                              </span>
+                              {entry.timeText && (
+                                <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground/70 tabular-nums">
+                                  {entry.timeText}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className="truncate font-normal text-[11px] text-muted-foreground"
+                              title={entry.preview}
+                            >
+                              {entry.detailPreview ?? entry.preview}
+                            </span>
                           </span>
-                        )}
-                        <span className="min-w-0 flex-1 truncate" title={entry.preview}>
-                          {entry.preview}
-                        </span>
-                        {entry.timeText && (
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground/70 tabular-nums">
-                            {entry.timeText}
-                          </span>
+                        ) : (
+                          <>
+                            {entry.fromWorker && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px font-medium text-[10px] text-sky-700 dark:text-sky-300">
+                                <Bot aria-hidden="true" className="size-2.5" />
+                                {t('chat.navWorkerTag')}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate" title={entry.preview}>
+                              {entry.preview}
+                            </span>
+                            {entry.timeText && (
+                              <span className="shrink-0 font-mono text-[11px] text-muted-foreground/70 tabular-nums">
+                                {entry.timeText}
+                              </span>
+                            )}
+                          </>
                         )}
                       </button>
                     </li>
