@@ -1,5 +1,6 @@
+import { chordFromEvent } from '@shared/keybindings';
 import type { FileError, WorkspaceFileEntry } from '@shared/types/files';
-import { FileCode2, Globe, Loader2, RefreshCw, Save } from 'lucide-react';
+import { FileCode2, Globe, Loader2, RefreshCw, Save, Search } from 'lucide-react';
 import {
   lazy,
   Suspense,
@@ -11,7 +12,7 @@ import {
 } from 'react';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
-import { matchAction } from '@/lib/keybindings';
+import { KEY_PLATFORM, matchAction } from '@/lib/keybindings';
 import { openEntryInWorkspaceBrowser, reloadWorkspacePreviewIfActive } from '@/lib/openHtmlPreview';
 import { cn } from '@/lib/utils';
 import {
@@ -31,6 +32,11 @@ const DocxPreview = lazy(() => import('./DocxPreview'));
 const MODES: FileMode[] = ['preview', 'edit', 'split'];
 // 更大的 Markdown 解析和渲染会卡住界面好几秒，只读打开时只显示源码。
 const MAX_MARKDOWN_PREVIEW_BYTES = 1024 * 1024;
+
+function isReplaceShortcut(event: KeyboardEvent): boolean {
+  const chord = chordFromEvent(event);
+  return KEY_PLATFORM === 'mac' ? chord === 'alt+meta+f' : chord === 'ctrl+h';
+}
 
 export function FilePane({
   file,
@@ -54,13 +60,22 @@ export function FilePane({
     (!readOnly || (preview?.kind === 'text' && preview.size <= MAX_MARKDOWN_PREVIEW_BYTES));
   const dirty = isFileDirty(current);
   const mode = current?.mode;
-  const findable =
-    (preview?.kind === 'text' && markdown && mode !== 'edit') ||
-    preview?.kind === 'docx' ||
-    preview?.kind === 'document-text';
+  const previewFindable =
+    !current?.error &&
+    ((preview?.kind === 'text' && markdown && mode !== 'edit') ||
+      preview?.kind === 'docx' ||
+      preview?.kind === 'document-text');
+  const editorFindable =
+    !current?.error && preview?.kind === 'text' && (!markdown || mode !== 'preview');
+  const canReplaceInEditor = editorFindable && !readOnly;
+  const canFind = previewFindable || editorFindable;
   const previewRef = useRef<HTMLElement>(null);
-  const [findOpen, setFindOpen] = useState(false);
-  const [findSignal, setFindSignal] = useState(0);
+  const editorContainerRef = useRef<HTMLDivElement>(null);
+  const [previewFindOpen, setPreviewFindOpen] = useState(false);
+  const [previewFindSignal, setPreviewFindSignal] = useState(0);
+  const [editorFindOpen, setEditorFindOpen] = useState(false);
+  const [editorFindSignal, setEditorFindSignal] = useState(0);
+  const [editorReplaceSignal, setEditorReplaceSignal] = useState(0);
   const [browserError, setBrowserError] = useState<FileError | 'restartRequired' | null>(null);
   const saveCurrentFile = async () => {
     const ok = await store.getState().saveFile(file.id);
@@ -69,18 +84,59 @@ export function FilePane({
   const save = useEffectEvent(() => {
     void saveCurrentFile();
   });
-  /** 查找（默认 Ctrl/Cmd+F）：预览模式总是打开查找条；双栏仅在焦点不在编辑器时；源码模式交给 CodeMirror */
+  const openPreviewFind = () => {
+    setPreviewFindOpen(true);
+    setPreviewFindSignal((signal) => signal + 1);
+  };
+  const openEditorFind = (expandReplace = false) => {
+    setEditorFindOpen(true);
+    if (expandReplace) setEditorReplaceSignal((signal) => signal + 1);
+    else setEditorFindSignal((signal) => signal + 1);
+  };
+  /** 查找（默认 Ctrl/Cmd+F）：按当前可见视图及双栏焦点定位目标查找条 */
   const openFind = useEffectEvent((event: KeyboardEvent) => {
-    if (!findable) return;
-    if (mode === 'split' && document.activeElement?.closest('.cm-editor')) return;
+    if (!canFind) return;
     event.preventDefault();
-    setFindOpen(true);
-    setFindSignal((signal) => signal + 1);
+    if (editorFindable && previewFindable) {
+      if (editorContainerRef.current?.contains(document.activeElement)) {
+        openEditorFind(false);
+      } else {
+        openPreviewFind();
+      }
+      return;
+    }
+    if (editorFindable) openEditorFind(false);
+    else openPreviewFind();
   });
-  // 切换文件（标签失活）、切到源码模式或预览不可用时关闭查找条
+  /** 替换（Windows/Linux 为 Ctrl+H，macOS 为 Cmd+Alt+F）：展开编辑器替换栏 */
+  const openReplace = useEffectEvent((event: KeyboardEvent) => {
+    if (!canReplaceInEditor) return;
+    event.preventDefault();
+    openEditorFind(true);
+  });
+  const openFindFromToolbar = () => {
+    if (!canFind) return;
+    if (editorFindable && previewFindable) {
+      if (
+        editorContainerRef.current?.contains(document.activeElement) ||
+        (editorFindOpen && !previewFindOpen)
+      ) {
+        openEditorFind(false);
+      } else {
+        openPreviewFind();
+      }
+      return;
+    }
+    if (editorFindable) openEditorFind(false);
+    else openPreviewFind();
+  };
+  // 切换文件（标签失活）或视图不可查找时自动关闭对应查找条
   useEffect(() => {
-    if (!active || !findable) setFindOpen(false);
-  }, [active, findable]);
+    if (!active || !previewFindable) setPreviewFindOpen(false);
+  }, [active, previewFindable]);
+  useEffect(() => {
+    if (!active || !editorFindable) setEditorFindOpen(false);
+  }, [active, editorFindable]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换打开文件时清除上次预览失败提示
   useEffect(() => {
     setBrowserError(null);
@@ -96,6 +152,9 @@ export function FilePane({
       } else if (matchAction(event, 'find-in-file')) {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
         openFind(event);
+      } else if (isReplaceShortcut(event)) {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+        openReplace(event);
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -172,6 +231,18 @@ export function FilePane({
           </>
         ) : (
           preview && <span className="text-muted-foreground">{t('files.readonly')}</span>
+        )}
+        {canFind && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('files.find.button')}
+            title={t('files.find.buttonHint')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={openFindFromToolbar}
+          >
+            <Search className="size-3.5" />
+          </Button>
         )}
         <Button
           variant="ghost"
@@ -255,9 +326,9 @@ export function FilePane({
             </article>
             <PreviewFindBar
               containerRef={previewRef}
-              open={findOpen}
-              focusSignal={findSignal}
-              onClose={() => setFindOpen(false)}
+              open={previewFindOpen}
+              focusSignal={previewFindSignal}
+              onClose={() => setPreviewFindOpen(false)}
             />
           </div>
         </div>
@@ -282,8 +353,9 @@ export function FilePane({
             )}
           >
             <div
+              ref={editorContainerRef}
               className={cn(
-                'min-h-0 min-w-0 overflow-hidden',
+                'relative min-h-0 min-w-0 overflow-hidden',
                 markdown && current.mode === 'preview' && 'hidden'
               )}
             >
@@ -293,6 +365,10 @@ export function FilePane({
                   value={current.draft}
                   source={preview.text}
                   readOnly={readOnly}
+                  findOpen={editorFindOpen}
+                  findFocusSignal={editorFindSignal}
+                  replaceFocusSignal={editorReplaceSignal}
+                  onCloseFind={() => setEditorFindOpen(false)}
                   onChange={(text) => store.getState().editFile(file.id, text)}
                 />
               </Suspense>
@@ -326,9 +402,9 @@ export function FilePane({
                 </article>
                 <PreviewFindBar
                   containerRef={previewRef}
-                  open={findOpen}
-                  focusSignal={findSignal}
-                  onClose={() => setFindOpen(false)}
+                  open={previewFindOpen}
+                  focusSignal={previewFindSignal}
+                  onClose={() => setPreviewFindOpen(false)}
                 />
               </div>
             )}
