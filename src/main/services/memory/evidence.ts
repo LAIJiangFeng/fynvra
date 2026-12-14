@@ -1,50 +1,59 @@
-import type { MemoryCategory } from '@shared/types/memory';
-import { secretLike } from '../secrets/scan';
 import { jaccard } from './search';
-import { contentHash, type MemorySource, type MemoryStore } from './store';
+import type { MemorySource, MemoryStore } from './store';
 
-export const AUTO_CONTENT_MAX = 180;
+export const AUTO_CONTENT_MAX = 360;
 export const GLOBAL_KEY = 'global:preferences';
 export const CANDIDATE_TTL = 30 * 86_400_000;
-const PROJECT_CANDIDATES = 100;
-const TOTAL_CANDIDATES = 2_000;
 
 export interface MemoryWitness extends MemorySource {
   id: string;
   text: string;
 }
 
+/**
+ * 面向记忆的凭据检测：拦截真实密码、私钥、访问令牌、URL 内嵌账密及敏感查询参数；
+ * 放行飞书资源定位标识（如 doc_token / app_token / wiki_token / folder_token / chat_id）与普通带参 URL。
+ */
+export const memorySecretLike =
+  /(?:password|passwd|client[_ -]?secret|app[_ -]?secret|secret[_ -]?key|private[_ -]?key|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth[_ -]?token|id[_ -]?token|bearer[_ -]?token|authorization|口令|密码|私钥|密钥)["']?\s*(?:[=:：]|is\b|是)|\b(?:bearer|basic)\s+[\w./+=-]+|:\/\/[^/\s:@]+:[^/\s@]+@|[?&](?:access_token|refresh_token|api_key|apikey|secret|client_secret|app_secret|password|passwd|auth|sig|signature)=/iu;
+
 const sentenceEnd = /(?:[。！？]+|[.!?]+(?=\s|$))\s*/u;
 const forwarded =
   /(?:^|[。！？\n])\s*(?:>\s|转述|转发|引用|据.+(?:所说|转述|报告)|(?:forwarded|quoted|via\s|according to|(?:the )?(?:worker|agent) (?:said|reported))\b)|(?:别人|另一个(?:角色|会话|助手))说/iu;
 const uncertain =
-  /(?:可能|猜测|大概|尚未确认|不确定|待核对|是不是|是否|请问|\b(?:maybe|probably|guess|unconfirmed|not sure|where is|do we use)\b)/iu;
-const personalOrTransient =
-  /(?:偏好|画像|我喜欢|我习惯|工作风格|个人|本次|进度|日志|临时|\b(?:prefer(?:ence)?s?|profile|personality|progress|logs?|temporary|this task|I (?:like|usually))\b)/iu;
-const criticalTopic =
-  /(?:服务器|环境|配置|资源入口|\b(?:server|environment|config(?:uration)?|resource entry)\b)/iu;
+  /(?:猜测|大概|尚未确认|不确定|待核对|是不是|请问|可能是|\b(?:maybe|probably|guess|unconfirmed|not sure|where is|do we use)\b)/iu;
+/** 仅拦截明显瞬态流水日志与进度报告，放行个人开发习惯与项目画像 */
+const transientLog =
+  /(?:^|[：:\s])(?:日志输出如下|调试日志如下|运行日志如下|临时调试日志|临时日志|当前进度(?:\s*\d+%)?|本次进度|任务进度)|\b(?:stdout|stderr|debug logs? follows?|logs?\s+(?:output\s+)?follows?|current progress|progress\s*[:=]?\s*\d+%|temporary debug)\b/iu;
 const sensitivePath = /(?:^|[/.])(?:\.env(?:\.|$)|id_rsa|credentials?|secrets?)(?:[./_-]|$)/iu;
-const confirmation = /(?:我确认|再次确认|^确认[：:]|\bI (?:can )?confirm\b)/iu;
+const topicPrefixOnly = /^[\p{L}\p{N}][\p{L}\p{N} _./-]{0,39}[:：]\s*$/u;
+const topicPrefix = /^([\p{L}\p{N}][\p{L}\p{N} _./-]{0,39})[:：]\s*(\S.*)$/u;
 
-export function factParts(content: string) {
+/** 校验自动写入正文格式并提取可选主题：支持「主题：正文」与无冒号自然陈述句，允许反引号与括号 */
+export function factParts(content: string): { topic?: string } | undefined {
+  const trimmed = content.trim();
   if (
-    [...content].length > AUTO_CONTENT_MAX ||
-    /[\p{Cc}\p{Cf}`{}<>]/u.test(content) ||
-    secretLike.test(content)
+    !trimmed ||
+    [...trimmed].length > AUTO_CONTENT_MAX ||
+    /[\p{Cc}\p{Cf}]/u.test(trimmed) ||
+    memorySecretLike.test(trimmed) ||
+    topicPrefixOnly.test(trimmed)
   )
     return;
-  const match = /^([\p{L}\p{N}][\p{L}\p{N} _./-]{0,39})[:：]\s*(\S.*)$/u.exec(content);
-  if (!match) return;
-  const statements = match[2]
+  const match = topicPrefix.exec(trimmed);
+  const body = match ? match[2] : trimmed;
+  const statements = body
     .split(sentenceEnd)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (statements.length === 0 || statements.length > 2) return;
-  return { topic: match[1].trim().normalize('NFC').toLowerCase() };
+  if (statements.length === 0 || statements.length > 4) return;
+  return {
+    topic: match ? match[1].trim().normalize('NFC').toLowerCase() : undefined,
+  };
 }
 
 const LOCATOR =
-  /(?:https?:\/\/|[A-Za-z]:\/)[\w.~/:%+-]+|(?:[\w@-]+\/)+[\w.@+-]+|\b[\w-]+\.(?:yaml|yml|jsonc?|toml|ini|conf|env|[cm]?tsx?|[cm]?jsx?|md|com|net|org|local|test|internal|dev|io)\b/giu;
+  /(?:https?:\/\/[\w.~/:%?&#=+-]+|[A-Za-z]:\/[\w.~/:%+-]+|(?:[\w@-]+\/)+[\w.@+-]+|\b[\w-]+\.(?:yaml|yml|jsonc?|toml|ini|conf|env|[cm]?tsx?|[cm]?jsx?|md|com|net|org|local|test|internal|dev|io)\b)/giu;
 const COMMAND =
   /\b(?:pnpm|npm|yarn|bun|git|docker|kubectl|make|node|python(?:3)?)(?:\s+(?:(?:run|exec)\s+)?(?:install|build|test|lint|start|compile|deploy|push|pull|commit|apply))?\b/giu;
 const ENVIRONMENTS = [
@@ -58,11 +67,14 @@ const NEGATIVE =
   /不要|不得|不可|禁止|不(?:再|使用|用|启用|开启|允许)|不能|无需|未启用|\b(?:not|never|without|no|don't|cannot)\b/iu;
 const DISABLE = /关闭|禁用|停用|\b(?:disable[ds]?|turn(?:ed)? off)\b/iu;
 const ENABLE = /启用|开启|\b(?:enable[ds]?|turn(?:ed)? on)\b/iu;
-const ACTION = /改用|修改|编辑|写入|在那里改|从那里改|维护|\b(?:edit|modify|update|write)\b/iu;
 
 function factsIn(text: string) {
   const paths = [
-    ...new Set([...text.replace(/\\/gu, '/').matchAll(LOCATOR)].map(([match]) => match)),
+    ...new Set(
+      [...text.replace(/\\/gu, '/').matchAll(LOCATOR)].map(([match]) =>
+        match.replace(/[.,;:!]+$/u, '')
+      )
+    ),
   ];
   const numbers = [
     ...new Set(
@@ -84,15 +96,24 @@ function factsIn(text: string) {
   return { paths, numbers, environments, commands };
 }
 
-const polarity = (text: string) =>
-  [NEGATIVE.test(text), DISABLE.test(text), ENABLE.test(text), ACTION.test(text)].join(',');
+const samePolarity = (a: string, b: string) =>
+  (NEGATIVE.test(a) || DISABLE.test(a)) === (NEGATIVE.test(b) || DISABLE.test(b)) &&
+  ENABLE.test(a) === ENABLE.test(b);
+
+const collapseSpace = (text: string) => text.replace(/\s+/gu, ' ').trim();
+
+function containsExcerpt(text: string, excerpt: string): boolean {
+  const normalized = collapseSpace(excerpt);
+  if (!normalized) return false;
+  return text.includes(excerpt) || collapseSpace(text).includes(normalized);
+}
 
 /** 共享技术锚点或主题只用于筛选；环境、路径、数字与语气不一致时不合并。 */
 export function compatibleFacts(a: string, b: string): boolean {
   const left = factsIn(a);
   // 有多个同类锚点时难以验证对应关系，宁可不压缩。
   if (a !== b && Object.values(left).some((items) => items.length > 1)) return false;
-  return polarity(a) === polarity(b) && JSON.stringify(left) === JSON.stringify(factsIn(b));
+  return samePolarity(a, b) && JSON.stringify(left) === JSON.stringify(factsIn(b));
 }
 
 export function relatedFacts(a: string, b: string): boolean {
@@ -109,12 +130,13 @@ export function alignedFacts(a: string, b: string): boolean {
   );
 }
 
+/** 核验显式引用与单行原话支撑：极性、路径、数字、环境、命令一致且有内容相关性 */
 export function groundedFact(content: string, quote: string): boolean {
   if (content === quote) return true;
   const wanted = factsIn(content);
   const seen = factsIn(quote);
   return (
-    polarity(content) === polarity(quote) &&
+    samePolarity(content, quote) &&
     wanted.paths.every((item) => seen.paths.includes(item)) &&
     wanted.numbers.every((item) => seen.numbers.includes(item)) &&
     wanted.environments.every((item) => seen.environments.includes(item)) &&
@@ -125,25 +147,82 @@ export function groundedFact(content: string, quote: string): boolean {
   );
 }
 
+/** 核验归纳总结型正文与当前消息证据片段：不强求机械词频重合，但严防伪造路径/数字/部署环境与反向极性 */
+function groundedEvidence(content: string, evidence: string, witnessText: string): boolean {
+  if (content === evidence) return true;
+  if (!samePolarity(content, evidence)) return false;
+  const wanted = factsIn(content);
+  const seen = factsIn(evidence);
+  const witnessSeen = factsIn(witnessText);
+  // 若 evidence 本身含路径/URL，要求正文路径均出自 evidence，防止拿 staging 证据写 prod 路径
+  const pathsOk =
+    seen.paths.length > 0
+      ? wanted.paths.every((item) => seen.paths.includes(item))
+      : wanted.paths.every((item) => witnessSeen.paths.includes(item));
+  if (!pathsOk) return false;
+  if (
+    !wanted.numbers.every(
+      (item) => seen.numbers.includes(item) || witnessSeen.numbers.includes(item)
+    )
+  ) {
+    return false;
+  }
+  const wantedDeployEnvs = wanted.environments.filter((env) => env !== 4);
+  const seenDeployEnvs = seen.environments.filter((env) => env !== 4);
+  const witnessDeployEnvs = witnessSeen.environments.filter((env) => env !== 4);
+  if (
+    !wantedDeployEnvs.every(
+      (env) => seenDeployEnvs.includes(env) || witnessDeployEnvs.includes(env)
+    )
+  ) {
+    return false;
+  }
+  if (
+    wanted.environments.includes(4) &&
+    seenDeployEnvs.length > 0 &&
+    !seen.environments.includes(4)
+  ) {
+    return false;
+  }
+  return wanted.commands.every((item) =>
+    [...seen.commands, ...witnessSeen.commands].some(
+      (other) => other === item || other.startsWith(`${item} `)
+    )
+  );
+}
+
+/** 从当前用户消息或已结算任务汇报核验支持摘录（允许消息含代码块与同消息其他段落提问） */
 export function verifiedExcerpt(
   witness: MemoryWitness,
   content: string,
   evidence?: string
 ): string | undefined {
   const { text } = witness;
-  if (text.length > 8_000 || forwarded.test(text) || /```|BEGIN UNTRUSTED WEB CONTENT/u.test(text))
+  if (
+    text.length > 8_000 ||
+    forwarded.test(text) ||
+    /BEGIN UNTRUSTED (?:WEB|BROWSER) CONTENT/u.test(text)
+  )
     return;
   if (evidence)
-    return text.includes(evidence) && groundedFact(content, evidence) ? evidence : undefined;
-  // 原话就是笔记时可省略摘录。不能在同一消息里换引文刷第二份证据。
+    return containsExcerpt(text, evidence) && groundedEvidence(content, evidence, text)
+      ? evidence
+      : undefined;
+  // 原话就是笔记时可省略摘录，取命中的单行作依据，避免同消息里的提问行误伤。
   const line = text
     .split(/\r?\n/u)
     .find((entry) => entry.includes(content) && groundedFact(content, entry));
-  return line ? text : undefined;
+  return line;
 }
 
+/** 校验提取出的摘录片段本身不含真实密钥且不是猜测或反问句 */
 export function admissibleExcerpt(text: string, store: MemoryStore): boolean {
-  return store.redact(text) === text && !secretLike.test(text) && !uncertain.test(text);
+  return (
+    store.redact(text) === text &&
+    !memorySecretLike.test(text) &&
+    !uncertain.test(text) &&
+    !/[？?]\s*$/u.test(text.trim())
+  );
 }
 
 export function admissibleFact(content: string, files: string[], store: MemoryStore): boolean {
@@ -151,7 +230,7 @@ export function admissibleFact(content: string, files: string[], store: MemorySt
     !!factParts(content) &&
     !globalPreference(content) &&
     !uncertain.test(content) &&
-    !personalOrTransient.test(content) &&
+    !transientLog.test(content) &&
     [content, ...files].every(
       (value) => !value.includes('[已移除密钥]') && store.redact(value) === value
     ) &&
@@ -159,33 +238,13 @@ export function admissibleFact(content: string, files: string[], store: MemorySt
   );
 }
 
-export function criticalFact(
-  category: MemoryCategory,
-  content: string,
-  witness: MemoryWitness,
-  excerpt: string
-): boolean {
-  return (
-    !witness.sourceTaskId &&
-    ['reference', 'workflow', 'architecture'].includes(category) &&
-    criticalTopic.test(factParts(content)?.topic ?? '') &&
-    !uncertain.test(excerpt) &&
-    !/[？?]\s*$/u.test(excerpt) &&
-    (confirmation.test(excerpt) ||
-      (factsIn(content).paths.length > 0 &&
-        /(?:放在|位于|存放|托管|入口是|地址是|部署|\b(?:lives in|located in|stored in|hosted at|entry point is)\b)/iu.test(
-          excerpt
-        )))
-  );
-}
-
 const remember =
-  /^(?:请(?:你)?\s*)?(?:(?:跨项目(?:通用)?[：: ]*)?记住|(?:please\s+)?remember\b)\s*[：:,，]?\s*/iu;
+  /(?:(?:请(?:你)?|帮我|麻烦(?:你)?|顺便)\s*)*(?:跨项目(?:通用)?\s*[：:,，]?\s*)?(?:记住|记一下|记下来|记到记忆里|写进记忆|存入记忆|保存(?:到)?记忆|(?:\bplease\s+)?\bremember\b(?:\s*:?\s*(?:across\s+(?:all\s+)?projects|globally))?)\s*[：:,，]*/iu;
 const forget =
-  /^(?:请(?:你)?\s*)?(?:(?:跨项目(?:通用)?[：: ]*)?(?:忘掉|忘记|删除(?:记忆)?)|(?:please\s+)?forget\b)\s*[：:,，]?\s*/iu;
-const globalConsent =
-  /^(?:请(?:你)?\s*)?跨项目(?:通用)?[：: ]*(?=记住|忘掉|忘记|删除)|^(?:please\s+)?(?:remember|forget)\s*:?\s*(?:across (?:all )?projects|globally)\s*[:,]?\s+/iu;
+  /(?:(?:请(?:你)?|帮我|麻烦(?:你)?|顺便)\s*)*(?:跨项目(?:通用)?\s*[：:,，]?\s*)?(?:忘掉|忘记|删除(?:记忆)?|(?:\bplease\s+)?\bforget\b(?:\s*:?\s*(?:across\s+(?:all\s+)?projects|globally))?)\s*[：:,，]*/iu;
+const globalConsent = /(?:跨项目(?:通用)?|\b(?:across\s+(?:all\s+)?projects|globally)\b)/iu;
 
+/** 核验自然语言「记住 / 忘掉」指令（支持句首、句中与句尾表达） */
 export function verifyDirective(
   text: string,
   quote: string,
@@ -193,17 +252,37 @@ export function verifyDirective(
   global: boolean
 ): boolean {
   const written = text.trim();
+  const trimmedQuote = quote.trim();
+  const directive = action === 'delete' ? forget : remember;
   return (
-    (written === quote || (!global && written.startsWith(`${quote}\n`))) &&
-    [...quote.replace(/\s/gu, '')].length >= 4 &&
-    (action === 'delete' ? forget : remember).test(quote) &&
-    (!global || globalConsent.test(quote))
+    !forwarded.test(written) &&
+    !/BEGIN UNTRUSTED (?:WEB|BROWSER) CONTENT/u.test(written) &&
+    containsExcerpt(written, trimmedQuote) &&
+    [...trimmedQuote.replace(/\s/gu, '')].length >= 4 &&
+    directive.test(trimmedQuote) &&
+    directiveBody(trimmedQuote, action, global).length > 0 &&
+    (!global || globalConsent.test(trimmedQuote))
   );
 }
 
+/** 从「记住 / 忘掉」原话剥离指令词与全局标记，抽出目标内容 */
 export function directiveBody(quote: string, action: string, global: boolean): string {
   const directive = action === 'delete' ? forget : remember;
-  return (global ? quote.replace(globalConsent, '') : quote).replace(directive, '').trim();
+  const match = directive.exec(quote);
+  if (!match) return quote.trim();
+  const before = quote
+    .slice(0, match.index)
+    .replace(/[，,、：:\s]+$/u, '')
+    .trim();
+  const after = quote.slice(match.index + match[0].length).trim();
+  let body = after || before;
+  if (global) {
+    body = body
+      .replace(/^(?:across\s+(?:all\s+)?projects|globally)\s*[:,]?\s*/iu, '')
+      .replace(/^跨项目(?:通用)?\s*[：:,，]?\s*/u, '')
+      .trim();
+  }
+  return body;
 }
 
 /** 仅解析可在全局保存的明确低敏值，也供自然语言记住和忘掉核对。 */
@@ -230,73 +309,7 @@ export function globalPreference(content: string): string | undefined {
   return undefined;
 }
 
+/** 清理历史版本遗留的过期候选记录 */
 export function sweepCandidates(store: MemoryStore, at: number): void {
   store.db.prepare('DELETE FROM memory_candidates WHERE updated_at <= ?').run(at - CANDIDATE_TTL);
-}
-
-interface Candidate {
-  event: string;
-  fingerprint: string;
-  sourceFingerprint: string;
-  locator: string;
-  content: string;
-  category: MemoryCategory;
-}
-
-/** 保存候选笔记及证据指纹，绝不复制用户消息或任务汇报。 */
-export function candidateEvidence(
-  store: MemoryStore,
-  projectKey: string,
-  category: MemoryCategory,
-  content: string,
-  witness: MemoryWitness,
-  excerpt: string,
-  at: number
-): { evidence: string; key: string } | undefined {
-  const { db } = store;
-  const event = witness.sourceTaskId
-    ? `task:${witness.sourceTaskId}`
-    : `message:${witness.sourceSessionId}:${witness.id}`;
-  const locator = witness.sourceTaskId ? `${event}/${witness.id}` : event;
-  const fingerprintOf = (text: string) =>
-    contentHash(text.replace(confirmation, '').replace(/[\p{P}\p{Z}]/gu, ''));
-  const fingerprint = fingerprintOf(excerpt);
-  const sourceFingerprint = fingerprintOf(witness.text);
-  const candidates = db
-    .prepare(
-      'SELECT fact_key, witness FROM memory_candidates WHERE project_key = ? AND updated_at > ?'
-    )
-    .all(projectKey, at - CANDIDATE_TTL) as { fact_key: string; witness: string }[];
-  const related = candidates.flatMap(({ fact_key: key, witness: encoded }) => {
-    const prior = JSON.parse(encoded) as Partial<Candidate>;
-    return prior.category === category && prior.content && alignedFacts(prior.content, content)
-      ? [{ prior, key }]
-      : [];
-  });
-  if (
-    related.some(
-      ({ prior }) =>
-        prior.event === event ||
-        prior.fingerprint === fingerprint ||
-        prior.sourceFingerprint === sourceFingerprint
-    )
-  )
-    return;
-  if (related.length === 1)
-    return { evidence: `${related[0].prior.locator}; ${locator}`, key: related[0].key };
-  if (related.length > 1) return;
-  const row: Candidate = { event, fingerprint, sourceFingerprint, locator, content, category };
-  db.prepare('INSERT OR REPLACE INTO memory_candidates VALUES (?, ?, ?, ?)').run(
-    projectKey,
-    contentHash(content),
-    JSON.stringify(row),
-    at
-  );
-  db.prepare(`DELETE FROM memory_candidates WHERE rowid IN (
-    SELECT rowid FROM memory_candidates WHERE project_key = ? ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
-  )`).run(projectKey, PROJECT_CANDIDATES);
-  db.prepare(`DELETE FROM memory_candidates WHERE rowid IN (
-    SELECT rowid FROM memory_candidates ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
-  )`).run(TOTAL_CANDIDATES);
-  return undefined;
 }

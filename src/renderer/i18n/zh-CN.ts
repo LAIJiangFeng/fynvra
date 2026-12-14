@@ -1012,6 +1012,7 @@ export const zhCN = {
       page: '第 {page} / {pages} 页',
       details: '记忆详情',
       categories: {
+        profile: '画像与习惯',
         rule: '约定',
         workflow: '流程与环境',
         pitfall: '坑',

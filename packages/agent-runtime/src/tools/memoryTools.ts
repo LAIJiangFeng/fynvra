@@ -26,6 +26,7 @@ export const MEMORY_HISTORY_TOOL_NAME = 'project_memory_history';
 export const MEMORY_WRITE_TOOL_NAME = 'project_memory_write';
 
 export const MEMORY_CATEGORIES = [
+  'profile',
   'rule',
   'workflow',
   'pitfall',
@@ -97,16 +98,17 @@ const writeSchema = Type.Object(
   {
     action: stringEnum(WRITE_ACTIONS, {
       description:
-        'add: needs category and content. update: needs id and at least one of content, category, files. delete: needs id.',
+        'add: needs category and content. update: needs id and at least one of content, category, files (pass evidence for unpinned agent entries, or quote for user/pinned entries). delete: needs id and quote.',
     }),
     id: idParam('update / delete: the memory id.'),
     category: categoryParam(
-      'rule: a convention to follow; workflow: required environment or build/test steps; pitfall: a trap and its fix; ' +
-        'architecture: where things live and how they fit; reference: ids and locations of external resources.'
+      'profile: user development/runtime habits, local environment setup preferences, collaboration and reporting style in this project; ' +
+        'rule: a convention to follow; workflow: required environment or build/test steps; pitfall: a verified trap and its fix; ' +
+        'architecture: project tech stack, core modules and where things live; reference: Feishu/Lark docs, Bitable/sheets, wiki, group chat tokens/IDs/links and external service entry points.'
     ),
     content: Type.Optional(
       Type.String({
-        description: `The fact, self-contained and actionable, at most ${MEMORY_CONTENT_MAX_CHARS} characters. Write it in the user's language.`,
+        description: `The fact, self-contained and actionable, at most ${MEMORY_CONTENT_MAX_CHARS} characters (automatic writes up to 360 characters). Write it in the user's language.`,
       })
     ),
     files: Type.Optional(
@@ -117,12 +119,12 @@ const writeSchema = Type.Object(
     evidence: Type.Optional(
       Type.String({
         description:
-          'Verbatim supporting excerpt from the current user message or settled task report, at most 300 characters. The note itself may be phrased differently.',
+          'Verbatim supporting excerpt from the current user message or settled task report, at most 300 characters. Required for automatic add and unpinned agent update; the note itself may summarize concisely.',
       })
     ),
     quote: Type.Optional(
       Type.String({
-        description: `When the user explicitly asked you to remember / forget this: their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). Also needed to change or delete a pinned memory.`,
+        description: `When the user explicitly asked you to remember / forget this: their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). Also needed to change or delete a user/pinned memory.`,
       })
     ),
     scope: Type.Optional(
@@ -134,7 +136,7 @@ const writeSchema = Type.Object(
     taskId: Type.Optional(
       Type.String({
         description:
-          'Automatic candidate only: the id of a settled successful task you coordinated and whose report states the fact verbatim.',
+          'Automatic add/update only: the id of a settled successful task you coordinated and whose report states the fact.',
       })
     ),
   },
@@ -217,10 +219,12 @@ export function createMemoryWriteTool(host: MemoryHost): ToolDefinition {
     label: 'Project memory write',
     description:
       'Record a durable project fact or act on an explicit remember/forget request. ' +
-      'Automatic add: summarize one durable fact (topic first, 180 characters max). Put the verbatim supporting words in evidence; use taskId only for a settled task you coordinated. ' +
-      'Unconfirmed candidates are not searchable. Do not write logs, progress, guesses, inferred preferences, secrets or content already in rule files. ' +
+      'Automatic add: summarize one durable fact (topic first recommended, up to 360 characters) for profile, reference, architecture, workflow, rule or pitfall. ' +
+      'Put the verbatim supporting excerpt in evidence (or pass taskId + evidence for a settled task you coordinated); once verified, it is saved immediately as active memory (no two-mention candidate wait), and unpinned agent entries with the same category and topic update in place. ' +
+      'To revise an unpinned agent entry directly, use action: update with id and evidence (user/pinned entries require quote). ' +
+      'Do not write transient logs, progress, unconfirmed guesses, secrets (passwords, API keys, private keys, client_secret/app_secret/access_token), or content already in rule files. ' +
       'For explicit remember/forget, put the user’s exact request in quote. Forget by entry content, named preference or id. ' +
-      'Do not use scope: global for anything other than explicitly shared language, units or response-format preferences.',
+      'Keep project profile and external resources isolated to this project; do not use scope: global for anything other than explicitly shared language, units or response-format preferences.',
     promptSnippet: 'Add, update or delete a long-term project memory entry',
     parameters: writeSchema,
     executionMode: 'sequential',
@@ -315,9 +319,12 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
   if (!evidence.ok) return evidence;
   if (
     args.evidence !== undefined &&
-    (action !== 'add' || args.quote !== undefined || args.scope !== undefined || !evidence.value)
+    ((action !== 'add' && action !== 'update') ||
+      args.quote !== undefined ||
+      args.scope !== undefined ||
+      !evidence.value)
   ) {
-    return { ok: false, error: 'evidence is only for automatic project candidates' };
+    return { ok: false, error: 'evidence is only for automatic project writes' };
   }
   let files: string[] | undefined;
   if (args.files !== undefined) {
@@ -340,7 +347,7 @@ export function parseMemoryWrite(raw: unknown): Parsed<MemoryWriteInput> {
     return { ok: false, error: 'invalid scope' };
   if (
     args.taskId !== undefined &&
-    (action !== 'add' ||
+    ((action !== 'add' && action !== 'update') ||
       args.quote !== undefined ||
       args.scope !== undefined ||
       typeof args.taskId !== 'string' ||

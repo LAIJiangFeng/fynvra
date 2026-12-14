@@ -4,6 +4,7 @@ import { parseWorkspaceId } from './workspace';
 // 项目记忆（docs/ARCHITECTURE.md §7.15）：视图类型与 IPC 入参收窄
 
 export const MEMORY_CATEGORIES = [
+  'profile',
   'rule',
   'workflow',
   'pitfall',

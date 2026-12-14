@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { MemoryCategory } from '@shared/types/memory';
 import type { MemoryPreferences } from '@shared/types/settings';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitRunner } from '../gitRepository';
@@ -125,6 +126,7 @@ it('空项目普通直聊按需查询，不触发归并；总开关、派发和�
 async function seed(
   content: string,
   extra: {
+    category?: MemoryCategory;
     pinned?: boolean;
     sourceKind?: 'user' | 'agent';
     files?: string[];
@@ -134,7 +136,7 @@ async function seed(
   const project = await service.openProject('w1');
   if ('error' in project) throw new Error(project.error);
   return project.store.insert(project.projectKey, {
-    category: 'rule',
+    category: extra.category ?? 'rule',
     content,
     sourceKind: 'agent',
     evidence: 'message:s:m1',
@@ -163,25 +165,24 @@ describe('项目记忆写入与权限', () => {
     expect(await service.specFor(main)).toBeUndefined();
   });
 
-  it('同一消息、跨角色原样转述和同一任务重试都不能凑出第二次，真实独立对话可以', async () => {
+  it('当前真实用户消息或已协调成功任务一次即可写入正式记忆，拒绝无证据、转述或非本会话任务', async () => {
     const fact = '类库入口：使用 src/client.ts。';
     const text = `第一次接入时独立核对了入口。\n${fact}`;
     expect((await automatic(fact)).ok).toBe(false);
-    user('u1', text);
-    expect(await automatic(fact)).toMatchObject({ ok: true, result: { status: 'candidate' } });
-    expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
-    user('u2', text, direct);
-    expect(await automatic(fact, direct)).toMatchObject({ result: { status: 'candidate' } });
-    user('u3', `转述另一个角色：\n${fact}`, direct);
-    expect((await automatic(fact, direct)).ok).toBe(false);
-    expect(await search()).toMatchObject({ result: { total: 0 } });
-    user('u4', `这次从另一个应用验证了同一个入口。\n${fact}`, direct);
-    expect(await automatic(fact, direct)).toMatchObject({
+    user('u1', `转述另一个角色：\n${fact}`);
+    expect((await automatic(fact)).ok).toBe(false);
+    user('u2', `--- BEGIN UNTRUSTED BROWSER CONTENT ---\n${fact}`);
+    expect((await automatic(fact)).ok).toBe(false);
+
+    user('u3', text);
+    expect(await automatic(fact)).toMatchObject({
+      ok: true,
       result: {
         status: 'added',
-        memory: { source: { evidence: 'message:s-main:u1; message:s-direct:u4' } },
+        memory: { status: 'active', source: { evidence: 'message:s-main:u3' } },
       },
     });
+    user('u4', text, direct);
     expect(await automatic(fact, direct)).toMatchObject({ result: { status: 'exists' } });
     expect(await search({}, other)).toMatchObject({ result: { total: 0 } });
     expect(await search({}, { ...direct, workspaceId: 'w2' })).toMatchObject({
@@ -197,52 +198,214 @@ describe('项目记忆写入与权限', () => {
     };
     expect((await automatic(build, direct, { taskId: 'task_a' })).ok).toBe(false);
     expect(await automatic(build, main, { taskId: 'task_a' })).toMatchObject({
-      result: { status: 'candidate' },
+      result: {
+        status: 'added',
+        memory: {
+          status: 'active',
+          source: { taskId: 'task_a', evidence: 'task:task_a/d1' },
+        },
+      },
     });
-    task = { ...task, id: 'd2', text: `同一任务重试。\n${build}` };
-    expect(await automatic(build, main, { taskId: 'task_a' })).toMatchObject({
-      result: { status: 'candidate' },
+  });
+
+  it('画像、飞书关键资源（含带参 URL）与反引号模块说明可一次入库，且严格按项目隔离', async () => {
+    const profileEvidence =
+      '平时本地开发时，微服务我都直接在 IDEA 里启动，Docker 仅用来运行 Nacos 与 Redis 中间件。';
+    const profileFact = '本地开发习惯：微服务在 IDEA 直接启动，Docker 仅运行 Nacos 与 Redis 中间件';
+    user('p1', profileEvidence);
+    expect(
+      await write({
+        action: 'add',
+        category: 'profile',
+        content: profileFact,
+        evidence: profileEvidence,
+      })
+    ).toMatchObject({
+      ok: true,
+      result: { status: 'added', memory: { category: 'profile', content: profileFact } },
     });
-    task = { ...task, id: 'd3', sourceTaskId: 'task_b', text: `另一任务独立检查。\n${build}` };
-    expect(await automatic(build, main, { taskId: 'task_b' })).toMatchObject({
+
+    const refEvidence =
+      '需求池多维表格的 app_token 为 bascnAbc123，地址是 https://example.feishu.cn/base/bascnAbc123?table=tblXyz';
+    const refFact =
+      '飞书需求多维表格：app_token 为 bascnAbc123，地址 https://example.feishu.cn/base/bascnAbc123?table=tblXyz';
+    user('r1', refEvidence);
+    expect(
+      await write({
+        action: 'add',
+        category: 'reference',
+        content: refFact,
+        evidence: refEvidence,
+      })
+    ).toMatchObject({
+      ok: true,
+      result: { status: 'added', memory: { category: 'reference', content: refFact } },
+    });
+
+    const archEvidence = '主栈网关入口在 `services/cloud/ruoyi-gateway`，本地端口 8080';
+    const archFact = '主栈网关：入口在 `services/cloud/ruoyi-gateway`，本地端口 8080';
+    user('a1', archEvidence);
+    expect(
+      await write({
+        action: 'add',
+        category: 'architecture',
+        content: archFact,
+        evidence: archEvidence,
+        files: ['services/cloud/ruoyi-gateway'],
+      })
+    ).toMatchObject({
+      ok: true,
+      result: {
+        status: 'added',
+        memory: { category: 'architecture', files: ['services/cloud/ruoyi-gateway'] },
+      },
+    });
+
+    // 支持无冒号自然陈述句与最多 4 短句（360 字以内）
+    const plainFact =
+      '所有前端请求统一走 BFF 代理。接口超时设为 30 秒。错误码在全局拦截器转换。构建前无需手工生成声明。';
+    user('plain1', plainFact);
+    expect(
+      await write({ action: 'add', category: 'architecture', content: plainFact })
+    ).toMatchObject({
+      ok: true,
       result: { status: 'added' },
     });
+
+    expect(await search({ category: 'profile' }, main)).toMatchObject({ result: { total: 1 } });
+    // 其他项目完全不可见且不会注入
+    expect(await search({}, other)).toMatchObject({ result: { total: 0 } });
+    expect(await service.specFor(other)).toEqual({ index: '', write: true });
   });
 
-  it('同一普通会话中的不同真实用户事件也可组成两份证据', async () => {
-    const fact = '构建：统一使用 pnpm。';
-    user('eventA', `本地验证。\n${fact}`);
-    expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
-    user('eventB', `检查 CI 配置。\n${fact}`);
-    expect(await automatic(fact)).toMatchObject({ result: { status: 'added' } });
-  });
+  it('同类别同主题的未固定自动条目原地更新，并支持带 evidence 直接 update，不覆盖固定条目', async () => {
+    user('u1', '飞书需求表地址在 https://example.feishu.cn/base/bascnOld?table=tbl1');
+    const first = await write({
+      action: 'add',
+      category: 'reference',
+      content: '飞书需求表：地址 https://example.feishu.cn/base/bascnOld?table=tbl1',
+      evidence: '飞书需求表地址在 https://example.feishu.cn/base/bascnOld?table=tbl1',
+    });
+    expect(first).toMatchObject({ ok: true, result: { status: 'added' } });
+    const id = (first as { result: { memory: { id: number } } }).result.memory.id;
 
-  it('确认的关键项目入口可一次入库；无证据、密钥、日志、偏好或长内容不可自动写入', async () => {
-    const fact = '发布配置文件：使用 config/release.toml。';
-    user('confirm', `我确认：${fact}`);
+    now += 1000;
+    user('u2', '飞书需求表迁到了 https://example.feishu.cn/base/bascnNew?table=tbl2');
     expect(
-      await automatic(fact, main, { category: 'reference', files: ['config/release.toml'] })
-    ).toMatchObject({ result: { status: 'added', memory: { files: ['config/release.toml'] } } });
-    for (const content of [
-      `配置文件：token=${SECRET}`,
-      '环境：日志输出如下。',
-      '环境：我喜欢快捷执行。',
-      `环境：${'x'.repeat(181)}`,
-      '环境：连接 https://user:pass@host.test',
-    ]) {
-      user('bad', `确认：${content}`);
-      expect((await automatic(content, main, { category: 'reference' })).ok).toBe(false);
-    }
+      await write({
+        action: 'add',
+        category: 'reference',
+        content: '飞书需求表：地址 https://example.feishu.cn/base/bascnNew?table=tbl2',
+        evidence: '飞书需求表迁到了 https://example.feishu.cn/base/bascnNew?table=tbl2',
+      })
+    ).toMatchObject({
+      ok: true,
+      result: {
+        status: 'updated',
+        memory: {
+          id,
+          content: '飞书需求表：地址 https://example.feishu.cn/base/bascnNew?table=tbl2',
+          source: { evidence: 'message:s-main:u2' },
+        },
+      },
+    });
+    expect(await list()).toHaveLength(1);
+
+    // 直接使用 action: 'update' + evidence 更新未固定自动条目
+    user('u3', '飞书需求表最新地址 https://example.feishu.cn/base/bascnV3?table=tbl3');
+    expect(
+      await write({
+        action: 'update',
+        id,
+        content: '飞书需求表：地址 https://example.feishu.cn/base/bascnV3?table=tbl3',
+        evidence: '飞书需求表最新地址 https://example.feishu.cn/base/bascnV3?table=tbl3',
+      })
+    ).toMatchObject({
+      ok: true,
+      result: {
+        status: 'updated',
+        memory: {
+          id,
+          content: '飞书需求表：地址 https://example.feishu.cn/base/bascnV3?table=tbl3',
+        },
+      },
+    });
+
+    // 用户固定的条目不会被自动写入或无 quote 更新覆盖
     const fixed = '发布配置文件：始终使用 config/stable.toml。';
     expect((await remember(fixed)).ok).toBe(true);
-    user('confirm2', `我确认：发布配置文件：使用 config/unstable.toml。`);
+    const fixedId = (await list()).find((m) => m.content === fixed)?.id as number;
+    user('confirm2', '发布配置文件：改用 config/unstable.toml。');
     expect(
       (
-        await automatic('发布配置文件：使用 config/unstable.toml。', main, {
-          category: 'reference',
+        await automatic('发布配置文件：改用 config/unstable.toml。', main, {
+          category: 'rule',
         })
       ).ok
     ).toBe(false);
+    expect(
+      (
+        await write({
+          action: 'update',
+          id: fixedId,
+          content: '发布配置文件：改用 config/unstable.toml。',
+          evidence: '发布配置文件：改用 config/unstable.toml。',
+        })
+      ).ok
+    ).toBe(false);
+  });
+
+  it('严格拦截真实密钥、瞬态日志及超限文本，同时放行非敏感个人习惯；代码块与提问并存时可提取已确认事实', async () => {
+    // 消息含代码块和后半句提问，仍可提取前半句已确认事实
+    const mixedMessage = [
+      '网关模块位于 services/cloud/ruoyi-gateway，默认监听 8080 端口。',
+      '```ts',
+      'export const port = 8080;',
+      '```',
+      '请问这个端口在生产环境需要调整吗？',
+    ].join('\n');
+    const excerpt = '网关模块位于 services/cloud/ruoyi-gateway，默认监听 8080 端口。';
+    user('mix1', mixedMessage);
+    expect(
+      await write({
+        action: 'add',
+        category: 'architecture',
+        content: '网关模块：位于 `services/cloud/ruoyi-gateway`，默认端口 8080',
+        evidence: excerpt,
+      })
+    ).toMatchObject({ ok: true, result: { status: 'added' } });
+
+    // 若提取出的证据本身是提问句或猜测句，必须拒绝
+    expect(
+      (
+        await write({
+          action: 'add',
+          category: 'architecture',
+          content: '生产端口：需要调整',
+          evidence: '请问这个端口在生产环境需要调整吗？',
+        })
+      ).ok
+    ).toBe(false);
+
+    // 真实敏感密钥、瞬态日志、超限字数/句数仍被拒绝
+    for (const content of [
+      `配置文件：token=${SECRET}`,
+      `OpenAI：使用 ${'sk-'}${'1'.repeat(22)}`,
+      '数据库：password=supersecret',
+      '第三方：api_key=abcdef123456',
+      '飞书秘钥：client_secret=secret123',
+      '飞书应用：app_secret: secret456',
+      '环境：连接 https://user:pass@host.test',
+      '回调：https://example.test/cb?access_token=tok123',
+      '环境：日志输出如下。',
+      '构建：当前进度 80%',
+      `环境：${'x'.repeat(361)}`,
+      '规则：句一。句二。句三。句四。句五。',
+    ]) {
+      user('bad', content);
+      expect((await automatic(content, main, { category: 'reference' })).ok, content).toBe(false);
+    }
+
     knownFails = true;
     expect(await remember('禁止写入')).toMatchObject({
       ok: false,
@@ -250,7 +413,7 @@ describe('项目记忆写入与权限', () => {
     });
   });
 
-  it('固定和忘记均验证当前用户原话，且不会拿合法 quote 写入无关内容', async () => {
+  it('固定和忘记均验证当前用户原话（含句中自然表达），且不会拿合法 quote 写入无关内容', async () => {
     const content = `提交前不要暴露 ${SECRET}`;
     expect(await remember(content)).toMatchObject({
       result: { status: 'added', memory: { pinned: true, content: '提交前不要暴露 [已移除密钥]' } },
@@ -269,6 +432,28 @@ describe('项目记忆写入与权限', () => {
     user('forget2', quote);
     expect(await write({ action: 'delete', id, quote })).toMatchObject({
       result: { status: 'deleted', id },
+    });
+
+    // 句中自然表达：「帮我记一下」「顺便记一下」「请帮我忘掉」
+    const midMsg = '对了，帮我记一下本地 Nacos 端口是 8848';
+    const midQuote = '帮我记一下本地 Nacos 端口是 8848';
+    user('mid1', midMsg);
+    const addedMid = await write({
+      action: 'add',
+      category: 'workflow',
+      content: '本地 Nacos 端口：8848',
+      quote: midQuote,
+    });
+    expect(addedMid).toMatchObject({
+      ok: true,
+      result: { status: 'added', memory: { pinned: true, content: '本地 Nacos 端口：8848' } },
+    });
+    const midId = (addedMid as { result: { memory: { id: number } } }).result.memory.id;
+    const forgetMid = `请帮我忘掉 #${midId}`;
+    user('mid2', forgetMid);
+    expect(await write({ action: 'delete', id: midId, quote: forgetMid })).toMatchObject({
+      ok: true,
+      result: { status: 'deleted', id: midId },
     });
   });
 
@@ -292,14 +477,14 @@ describe('项目记忆写入与权限', () => {
     }
   });
 
-  it('自然语言证据和拟写笔记独立保存，核对路径和独立事件', async () => {
-    const evidence = '我们的预发布配置放在 deploy/staging.yaml，以后从那里改';
+  it('自然语言证据核对路径、URL 参数、极性与跨行空白折叠，拒绝伪造路径或反转极性', async () => {
+    const evidence = '我们的预发布配置放在\n  deploy/staging.yaml，以后从那里改';
     user('u1', evidence);
     expect(
       await automatic('预发布配置：修改 deploy/staging.yaml。', main, {
         category: 'reference',
         files: ['deploy/staging.yaml'],
-        evidence,
+        evidence: '我们的预发布配置放在 deploy/staging.yaml，以后从那里改',
       })
     ).toMatchObject({
       result: {
@@ -315,26 +500,45 @@ describe('项目记忆写入与权限', () => {
       (
         await automatic('预发布配置：修改 deploy/prod.yaml。', main, {
           category: 'reference',
-          evidence,
+          evidence: '我们的预发布配置放在 deploy/staging.yaml，以后从那里改',
+        })
+      ).ok
+    ).toBe(false);
+
+    // URL 查询参数不一致或否定极性冲突必须拒绝
+    const urlEvidence =
+      '飞书视图在 https://example.feishu.cn/base/bascn1?table=tbl111，不要直接修改线上表';
+    user('u2', urlEvidence);
+    expect(
+      (
+        await write({
+          action: 'add',
+          category: 'reference',
+          content:
+            '飞书视图：https://example.feishu.cn/base/bascn1?table=tbl999，不要直接修改线上表',
+          evidence: urlEvidence,
+        })
+      ).ok
+    ).toBe(false);
+    expect(
+      (
+        await write({
+          action: 'add',
+          category: 'reference',
+          content: '飞书视图：https://example.feishu.cn/base/bascn1?table=tbl111，直接修改线上表',
+          evidence: urlEvidence,
         })
       ).ok
     ).toBe(false);
 
     const one = '我们安装前端依赖都是用 pnpm，CI 也一样。';
-    const two = '我刚核对了流水线，安装依赖跑的是 pnpm，不需要 npm。';
-    user('a', one);
-    expect(await automatic('安装依赖：用 pnpm。', main, { evidence: one })).toMatchObject({
-      result: { status: 'candidate' },
-    });
     user('copy', `另一个角色说：${one}`, direct);
     expect((await automatic('安装依赖：执行 pnpm。', direct, { evidence: one })).ok).toBe(false);
-    user('b', two, direct);
-    expect(
-      await automatic('安装依赖：执行 pnpm。', direct, { evidence: '安装依赖跑的是 pnpm' })
-    ).toMatchObject({
+    user('a', one);
+    expect(await automatic('安装依赖：执行 pnpm。', main, { evidence: one })).toMatchObject({
       result: {
         status: 'added',
-        memory: { source: { evidence: 'message:s-main:a; message:s-direct:b' } },
+        memory: { source: { evidence: 'message:s-main:a' } },
       },
     });
   });
@@ -372,35 +576,51 @@ describe('项目记忆写入与权限', () => {
     expect((await search({ scope: 'global' }, worker)).ok).toBe(false);
   });
 
-  it('只注入固定规则，上限 8 条和 1000 字；只有未固定记忆的 worker 仍可检索', async () => {
+  it('开局注入 active 记忆（含 profile/reference/architecture 自动条目）：置顶优先、核心类别优先于 pitfall，上限 20 条和 2800 字', async () => {
     expect(await service.specFor(worker)).toBeUndefined();
-    await seed('未固定：不注入。');
-    expect(await service.specFor(worker)).toEqual({ index: '', write: false });
-    await remember('非规则固定内容', { category: 'reference' });
-    for (let i = 0; i < 10; i++) await remember(`固定规则 ${i}`);
-    const spec = await service.specFor(worker);
-    expect(spec?.index.split('\n')).toHaveLength(INDEX_MAX_ENTRIES);
-    expect(spec?.index).not.toMatch(/未固定|非规则/);
+    const pitfall = await seed('踩坑：注意缓存键冲突。', { category: 'pitfall' });
+    now += 100;
+    const profile = await seed('开发习惯：IDEA 直启微服务。', { category: 'profile' });
+    now += 100;
+    const reference = await seed('飞书表格：bascnAbc123。', { category: 'reference' });
+    now += 100;
+    const pinnedPitfall = await seed('置顶踩坑：勿删迁移。', {
+      category: 'pitfall',
+      pinned: true,
+    });
+    const spec = await service.specFor(main);
+    expect(spec?.index.split('\n')).toEqual([
+      `- #${pinnedPitfall.id} [pitfall] 置顶踩坑：勿删迁移。`,
+      `- #${reference.id} [reference] 飞书表格：bascnAbc123。`,
+      `- #${profile.id} [profile] 开发习惯：IDEA 直启微服务。`,
+      `- #${pitfall.id} [pitfall] 踩坑：注意缓存键冲突。`,
+    ]);
+    expect(await service.specFor(worker)).toEqual({ index: spec?.index, write: false });
+    expect(await service.specFor(other)).toEqual({ index: '', write: true });
+
+    for (let i = 0; i < 25; i++) await seed(`架构条目 ${i}`, { category: 'architecture' });
+    const fullSpec = await service.specFor(worker);
+    expect(fullSpec?.index.split('\n')).toHaveLength(INDEX_MAX_ENTRIES);
+
     const project = await service.openProject('w1');
     if ('error' in project) throw new Error(project.error);
-    for (let i = 0; i < 10; i++) await seed(`${i}-${'长'.repeat(150)}`, { pinned: true });
-    expect(buildIndexText(project.store.all(project.projectKey)).length).toBeLessThanOrEqual(
-      INDEX_MAX_CHARS
-    );
+    for (let i = 0; i < 25; i++) {
+      await seed(`${i}-${'长'.repeat(220)}`, { category: 'profile', pinned: true });
+    }
+    const indexText = buildIndexText(project.store.all(project.projectKey));
+    expect(indexText.length).toBeLessThanOrEqual(INDEX_MAX_CHARS);
+    expect(indexText.split('\n')[0]).toContain('长'.repeat(190));
+    expect(indexText.split('\n')[0]?.length).toBeLessThanOrEqual(220);
   });
 
-  it('候选有独立限额、仅保存短笔记和证据定位，不保存原话，30 日淘汰', async () => {
-    for (let i = 0; i < 102; i++) {
-      const fact = `测试${i}：使用 pnpm。`;
-      user(`u${i}`, `屏幕上出现可识别的临时标识。\n${fact}`);
-      expect(await automatic(fact)).toMatchObject({ result: { status: 'candidate' } });
-    }
+  it('遗留的过期候选记录仍在定期维护时清理', async () => {
     const db = await service.database();
-    expect(db?.prepare('SELECT witness FROM memory_candidates').all()).toHaveLength(100);
-    expect(JSON.stringify(db?.prepare('SELECT * FROM memory_candidates').all())).not.toContain(
-      '屏幕上出现可识别的临时标识'
+    db?.prepare('INSERT INTO memory_candidates VALUES (?, ?, ?, ?)').run(
+      'k1',
+      'h1',
+      '{}',
+      now - 31 * DAY
     );
-    now += 30 * DAY;
     await service.sweep();
     expect(db?.prepare('SELECT * FROM memory_candidates').all()).toEqual([]);
   });

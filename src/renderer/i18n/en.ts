@@ -1051,6 +1051,7 @@ export const en: MessagesShape<typeof zhCN> = {
       page: 'Page {page} of {pages}',
       details: 'Memory details',
       categories: {
+        profile: 'Profile & habits',
         rule: 'Conventions',
         workflow: 'Workflow & environment',
         pitfall: 'Pitfalls',

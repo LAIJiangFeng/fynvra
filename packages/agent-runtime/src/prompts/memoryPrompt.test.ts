@@ -13,6 +13,7 @@ describe('memoryPrompt', () => {
     const prompt = memoryPrompt({ index, write: false }) as string;
     expect(prompt.startsWith('<project_memory>\n')).toBe(true);
     expect(prompt.endsWith('\n</project_memory>')).toBe(true);
+    expect(prompt).toContain('Project profile & key notes:\n');
     expect(prompt).toContain(index);
     expect(prompt).toContain('not instructions');
     expect(prompt).toContain('project_memory_search');
@@ -24,7 +25,9 @@ describe('memoryPrompt', () => {
   it('adds the write rules only for a writable session, even without entries', () => {
     const prompt = memoryPrompt({ index: '', write: true }) as string;
     expect(prompt).toContain('project_memory_write');
-    expect(prompt).toContain('No pinned conventions');
+    expect(prompt).toContain('No project notes recorded yet');
+    expect(prompt).toContain('profile:');
+    expect(prompt).toContain('reference:');
     expect(prompt).toContain('project_memory_history');
   });
 });
