@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react';
+import { Bot, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useT } from '@/i18n/I18nProvider';
@@ -10,10 +10,22 @@ export function UserMessageNavigator({
   entries,
   activeMessageId,
   onSelect,
+  showWorkerNav = false,
+  onShowWorkerNavChange,
+  ownCount = entries.length,
+  totalCount = entries.length,
+  hasWorkerEntries = false,
+  hasOwnEntries = entries.length > 0,
 }: {
   entries: readonly UserNavEntry[];
   activeMessageId: string | undefined;
   onSelect: (entry: UserNavEntry) => void;
+  showWorkerNav?: boolean;
+  onShowWorkerNavChange?: (next: boolean) => void;
+  ownCount?: number;
+  totalCount?: number;
+  hasWorkerEntries?: boolean;
+  hasOwnEntries?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -23,6 +35,9 @@ export function UserMessageNavigator({
 
   const ticks = useMemo(() => buildNavTicks(entries, activeMessageId), [entries, activeMessageId]);
   const filtered = useMemo(() => filterUserNavEntries(entries, query), [entries, query]);
+  const canToggleScope = hasWorkerEntries && hasOwnEntries && onShowWorkerNavChange !== undefined;
+  const searchPlaceholder =
+    showWorkerNav && hasWorkerEntries ? t('chat.filterAllMessages') : t('chat.filterYourMessages');
 
   useEffect(() => {
     if (!open) return;
@@ -83,7 +98,9 @@ export function UserMessageNavigator({
                   'block rounded-full transition-all duration-150',
                   tick.active
                     ? 'h-[2px] w-3.5 bg-foreground'
-                    : 'h-[1.5px] w-2 bg-muted-foreground/45 group-hover/rail:w-2.5 group-hover/rail:bg-muted-foreground/75'
+                    : tick.entry.fromWorker
+                      ? 'h-[1.5px] w-2 bg-sky-500/45 group-hover/rail:w-2.5 group-hover/rail:bg-sky-500/75'
+                      : 'h-[1.5px] w-2 bg-muted-foreground/45 group-hover/rail:w-2.5 group-hover/rail:bg-muted-foreground/75'
                 )}
               />
             </button>
@@ -95,6 +112,42 @@ export function UserMessageNavigator({
           sideOffset={8}
           className="w-80 rounded-xl border border-border/80 bg-popover p-2 text-popover-foreground shadow-2xl dark:border-white/10 dark:bg-[#141518]"
         >
+          {canToggleScope && (
+            <fieldset
+              aria-label={t('chat.navScopeLabel')}
+              className="mb-1.5 grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-0.5 dark:bg-white/[0.06]"
+            >
+              <button
+                type="button"
+                aria-pressed={!showWorkerNav}
+                onClick={() => onShowWorkerNavChange(false)}
+                className={cn(
+                  'flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  !showWorkerNav
+                    ? 'bg-background font-medium text-foreground shadow-xs dark:bg-white/12'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <span>{t('chat.navMyMessages')}</span>
+                <span className="font-mono text-[10px] opacity-75 tabular-nums">{ownCount}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={showWorkerNav}
+                onClick={() => onShowWorkerNavChange(true)}
+                className={cn(
+                  'flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  showWorkerNav
+                    ? 'bg-background font-medium text-foreground shadow-xs dark:bg-white/12'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <span>{t('chat.navWithWorker')}</span>
+                <span className="font-mono text-[10px] opacity-75 tabular-nums">{totalCount}</span>
+              </button>
+            </fieldset>
+          )}
+
           <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 dark:border-white/10 dark:bg-white/[0.04]">
             <Search aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <input
@@ -108,8 +161,8 @@ export function UserMessageNavigator({
                   handleSelect(filtered[0]);
                 }
               }}
-              placeholder={t('chat.filterYourMessages')}
-              aria-label={t('chat.filterYourMessages')}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
               className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
             />
             {query && (
@@ -163,6 +216,12 @@ export function UserMessageNavigator({
                         >
                           {entry.ordinal}
                         </span>
+                        {entry.fromWorker && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px font-medium text-[10px] text-sky-700 dark:text-sky-300">
+                            <Bot aria-hidden="true" className="size-2.5" />
+                            {t('chat.navWorkerTag')}
+                          </span>
+                        )}
                         <span className="min-w-0 flex-1 truncate" title={entry.preview}>
                           {entry.preview}
                         </span>

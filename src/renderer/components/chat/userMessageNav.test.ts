@@ -1,5 +1,7 @@
-import { appendChatFiles } from '@shared/types/chat';
+import type { Message } from '@fynvra/core';
+import { appendChatFiles, ORCHESTRATION_NOTICE_PREFIX } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
+import { wakePrompt } from '../../../main/services/agentHost/coordinatorWake';
 import { translatorOf } from '../../i18n';
 import type { TimelineMessage } from '../../stores/sessions/reducer';
 import { buildTimelineRows, type TimelineRow } from '../../stores/sessions/timeline';
@@ -10,6 +12,7 @@ import {
   formatNavTime,
   MAX_NAV_TICKS,
   resolveActiveUserEntry,
+  selectVisibleUserNavEntries,
   summarizeUserMessage,
 } from './userMessageNav';
 
@@ -103,6 +106,7 @@ describe('buildUserNavEntries', () => {
       turnStartIndex: 1,
       targetRowIndex: 1,
       folded: false,
+      fromWorker: false,
     });
     expect(entries[1]).toMatchObject({
       ordinal: 2,
@@ -111,7 +115,73 @@ describe('buildUserNavEntries', () => {
       turnStartIndex: 3,
       targetRowIndex: 3,
       folded: false,
+      fromWorker: false,
     });
+  });
+
+  it('编排唤醒通知标记为 fromWorker 且显示本地化摘要，过滤后重排用户序号并保持原行索引', () => {
+    const workerMsg: Message = {
+      id: 'm_w1',
+      runId: 'run_1',
+      dispatchId: 'd_1',
+      from: 'session_w1',
+      to: 'session_coord',
+      type: 'worker_done',
+      subject: 'succeeded',
+      body: '已实现开关并补充测试。',
+      createdAt: 1,
+    };
+    const wakeText = wakePrompt([workerMsg]);
+    expect(wakeText.startsWith(ORCHESTRATION_NOTICE_PREFIX)).toBe(true);
+
+    const messages: TimelineMessage[] = [
+      userMsg('u1', '第一项需求'),
+      assistantMsg('a1', '收到，已派发'),
+      userMsg('w1', wakeText),
+      assistantMsg('a2', '已验收合并'),
+      userMsg('u2', '第二项需求'),
+      assistantMsg('a3', '完成'),
+    ];
+    const rows = buildTimelineRows(messages, {
+      compactReadonlyTools: true,
+      foldHistoryTurns: true,
+      openTurns: new Set(['u1']),
+      lastTurnActive: false,
+    });
+    const titles = new Map([['d_1', '实现导航过滤']]);
+    const allEntries = buildUserNavEntries(rows, t, new Date(2026, 11, 9, 10, 0).getTime(), titles);
+
+    expect(allEntries).toHaveLength(3);
+    expect(allEntries[1]).toMatchObject({
+      ordinal: 2,
+      messageId: 'w1',
+      fromWorker: true,
+      folded: true,
+    });
+    expect(allEntries[1]?.preview).toBe('Worker 完成汇报 · 实现导航过滤：已实现开关并补充测试。');
+    expect(allEntries[1]?.preview).not.toContain('Fynvra orchestration');
+
+    // 默认隐藏 Worker：仅保留用户消息并重新编号为 1..2，原跳转行索引与折叠态不变
+    const ownOnly = selectVisibleUserNavEntries(allEntries, false);
+    expect(ownOnly.map((entry) => [entry.ordinal, entry.messageId, entry.targetRowIndex])).toEqual([
+      [1, 'u1', 1],
+      [2, 'u2', 4],
+    ]);
+
+    // 切换开启「含 Worker」：原样返回全部条目并保留准确的跳转行索引
+    const withWorker = selectVisibleUserNavEntries(allEntries, true);
+    expect(
+      withWorker.map((entry) => [
+        entry.ordinal,
+        entry.messageId,
+        entry.targetRowIndex,
+        entry.fromWorker,
+      ])
+    ).toEqual([
+      [1, 'u1', 1, false],
+      [2, 'w1', 3, true],
+      [3, 'u2', 4, false],
+    ]);
   });
 
   it('历史折叠模式下区分未展开与已展开的轮次且不重复计数', () => {
@@ -152,6 +222,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 1,
       targetRowIndex: 1,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 2,
@@ -161,6 +232,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 4,
       targetRowIndex: 4,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 3,
@@ -170,6 +242,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 8,
       targetRowIndex: 8,
       folded: false,
+      fromWorker: false,
     },
   ];
 
@@ -204,6 +277,7 @@ describe('filterUserNavEntries', () => {
       turnStartIndex: 0,
       targetRowIndex: 0,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 2,
@@ -213,6 +287,7 @@ describe('filterUserNavEntries', () => {
       turnStartIndex: 2,
       targetRowIndex: 2,
       folded: false,
+      fromWorker: false,
     },
   ];
 
@@ -233,6 +308,7 @@ describe('buildNavTicks', () => {
       turnStartIndex: idx * 2,
       targetRowIndex: idx * 2,
       folded: false,
+      fromWorker: false,
     }));
   }
 

@@ -171,6 +171,16 @@ export interface ChatMessage {
   streaming: boolean;
   usage?: { inputTokens: number; outputTokens: number; costUsd?: number };
 }
+
+/** 编排通知的固定开头：以 user 消息送进主 agent 会话，但不是用户原话 */
+export const ORCHESTRATION_NOTICE_PREFIX =
+  '[Fynvra orchestration] Automated notification — not a message from the user.';
+
+/** 检查文本或剥离 `<file>` 附件块后的正文是否以编排通知前缀开头 */
+export function isOrchestrationNoticeText(text: string): boolean {
+  if (text.startsWith(ORCHESTRATION_NOTICE_PREFIX)) return true;
+  return splitChatFiles(text).text.startsWith(ORCHESTRATION_NOTICE_PREFIX);
+}
 export type ApprovalKind = 'command' | 'file-edit' | 'file-write' | 'mcp' | 'network' | 'plugin';
 export type ApprovalDecision = 'allow' | 'allowSession' | 'deny';
 export interface ApprovalRequest {

@@ -1,7 +1,8 @@
-import { splitChatFiles } from '@shared/types/chat';
+import { isOrchestrationNoticeText, splitChatFiles } from '@shared/types/chat';
 import type { T } from '../../i18n';
 import type { TimelineMessage } from '../../stores/sessions/reducer';
 import type { TimelineRow } from '../../stores/sessions/timeline';
+import { summarizeOrchestrationNotice } from './orchestrationNotice';
 
 export const MAX_NAV_TICKS = 22;
 
@@ -13,6 +14,8 @@ export interface UserNavEntry {
   turnStartIndex: number;
   targetRowIndex: number;
   folded: boolean;
+  /** 是否为系统投递的 Worker 编排通知消息 */
+  fromWorker: boolean;
 }
 
 export interface NavTick {
@@ -37,11 +40,14 @@ export function formatNavTime(timestamp: number, now: number): string {
   return day;
 }
 
-/** 用户消息单行摘要；仅图片或附件时使用对应的本地化占位文案 */
+/** 用户消息单行摘要；编排唤醒通知输出本地化摘要，纯图片或附件时使用占位文案 */
 export function summarizeUserMessage(
   message: Pick<TimelineMessage, 'text' | 'images'>,
-  t: T
+  t: T,
+  taskTitlesByDispatch?: ReadonlyMap<string, string>
 ): string {
+  const noticeSummary = summarizeOrchestrationNotice(message.text, t, taskTitlesByDispatch);
+  if (noticeSummary) return noticeSummary.summaryLine;
   const { text, files } = splitChatFiles(message.text);
   const collapsed = text.replace(/\s+/g, ' ').trim();
   if (collapsed) return collapsed;
@@ -52,11 +58,12 @@ export function summarizeUserMessage(
   return t('chat.message');
 }
 
-/** 从时间线行抽取所有可见的用户提问条目，记录折叠状态与实际跳转行号 */
+/** 从时间线行抽取所有可见的用户提问与编排通知条目，记录折叠状态与实际跳转行号 */
 export function buildUserNavEntries(
   rows: readonly TimelineRow[],
   t: T,
-  now = Date.now()
+  now = Date.now(),
+  taskTitlesByDispatch?: ReadonlyMap<string, string>
 ): UserNavEntry[] {
   const entries: UserNavEntry[] = [];
   for (let i = 0; i < rows.length; i += 1) {
@@ -69,11 +76,12 @@ export function buildUserNavEntries(
       entries.push({
         ordinal: entries.length + 1,
         messageId: row.message.id,
-        preview: summarizeUserMessage(row.message, t),
+        preview: summarizeUserMessage(row.message, t, taskTitlesByDispatch),
         timeText: formatNavTime(row.message.createdAt, now),
         turnStartIndex: i,
         targetRowIndex: expanded ? i + 1 : i,
         folded: !expanded,
+        fromWorker: isOrchestrationNoticeText(row.message.text),
       });
       if (expanded) i += 1;
       continue;
@@ -83,15 +91,27 @@ export function buildUserNavEntries(
       entries.push({
         ordinal: entries.length + 1,
         messageId: row.message.id,
-        preview: summarizeUserMessage(row.message, t),
+        preview: summarizeUserMessage(row.message, t, taskTitlesByDispatch),
         timeText: formatNavTime(row.message.createdAt, now),
         turnStartIndex: i,
         targetRowIndex: i,
         folded: false,
+        fromWorker: isOrchestrationNoticeText(row.message.text),
       });
     }
   }
   return entries;
+}
+
+/** 根据是否显示 Worker 通知过滤导航条目；隐藏 Worker 时重新从 1 顺序编号并保持跳转行号不变 */
+export function selectVisibleUserNavEntries(
+  entries: readonly UserNavEntry[],
+  includeWorker: boolean
+): UserNavEntry[] {
+  if (includeWorker) return [...entries];
+  return entries
+    .filter((entry) => !entry.fromWorker)
+    .map((entry, index) => ({ ...entry, ordinal: index + 1 }));
 }
 
 /** 根据固定高亮、是否贴底或当前可视首行，判定当前激活的用户消息 */

@@ -1,12 +1,11 @@
 import type { Message } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
+import { ORCHESTRATION_NOTICE_PREFIX } from '@shared/types/chat';
 import type { OrchestrationRegistry } from '../orchestration/registry';
 import type { PendingCoordinatorReview } from '../orchestration/service';
 import type { AgentHostService } from './agentHost';
 
-/** 编排通知的固定开头：以 user 消息送进主 agent 会话，但不是用户原话 */
-export const ORCHESTRATION_NOTICE_PREFIX =
-  '[Fynvra orchestration] Automated notification — not a message from the user.';
+export { ORCHESTRATION_NOTICE_PREFIX };
 
 const WAKE_TYPES: ReadonlySet<string> = new Set(['worker_done', 'question', 'escalation']);
 const BODY_MAX_CHARS = 6_000;

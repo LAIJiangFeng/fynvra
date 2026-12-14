@@ -1,5 +1,5 @@
 import type { CompactionState } from '@fynvra/core';
-import { splitChatFiles } from '@shared/types/chat';
+import { isOrchestrationNoticeText, splitChatFiles } from '@shared/types/chat';
 import { Archive, CircleAlert } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { useT } from '@/i18n/I18nProvider';
@@ -16,6 +16,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CopyButton';
 import { ImagePreview } from './ImagePreview';
 import { MentionText, useMentionOptions } from './MentionMenu';
+import { OrchestrationNoticeCard } from './OrchestrationNoticeCard';
 import { isOrchestratorRole, useRoles } from './roles';
 import { ThinkingBlock } from './ThinkingBlock';
 import { ReadonlyTools, ToolCallCard } from './ToolCallCard';
@@ -36,11 +37,14 @@ export const MessageItem = memo(function MessageItem({
 }) {
   if (message.compaction) return <CompactionResultLine state={message.compaction} />;
   if (message.notice) return <NoticeLine message={message} />;
-  return message.role === 'user' ? (
-    <UserMessage message={message} />
-  ) : (
-    <AssistantMessage message={message} tools={tools} live={live} />
-  );
+  if (message.role === 'user') {
+    return isOrchestrationNoticeText(message.text) ? (
+      <OrchestrationNoticeCard message={message} />
+    ) : (
+      <UserMessage message={message} />
+    );
+  }
+  return <AssistantMessage message={message} tools={tools} live={live} />;
 });
 
 /** 用户的消息：粘贴的图片画在气泡上方（右对齐），正文为空（只有图片）时不画气泡 */

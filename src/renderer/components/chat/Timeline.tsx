@@ -1,11 +1,13 @@
-import { type SessionStatus, splitChatFiles } from '@shared/types/chat';
+import { isOrchestrationNoticeText, type SessionStatus, splitChatFiles } from '@shared/types/chat';
 import { ArrowDown, ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type Components, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
+import { useOrchestrationStore } from '@/stores/orchestration';
 import {
+  findSession,
   isBusy,
   selectLoadingHistoryOf,
   selectMessagesOf,
@@ -24,6 +26,7 @@ import { useGeneralPreferencesStore } from '@/stores/settings';
 import { EmptySessionState } from './EmptySessionState';
 import { GenerationProgress } from './GenerationProgress';
 import { MessageItem } from './MessageItem';
+import { summarizeOrchestrationNotice } from './orchestrationNotice';
 import {
   createRunningSilence,
   type RunningActivity,
@@ -32,7 +35,12 @@ import {
 } from './runningSilence';
 import { TurnChangesSummary } from './TurnChangesSummary';
 import { UserMessageNavigator } from './UserMessageNavigator';
-import { buildUserNavEntries, resolveActiveUserEntry, type UserNavEntry } from './userMessageNav';
+import {
+  buildUserNavEntries,
+  resolveActiveUserEntry,
+  selectVisibleUserNavEntries,
+  type UserNavEntry,
+} from './userMessageNav';
 
 interface TimelineContext {
   sessionId: string;
@@ -115,7 +123,41 @@ export function Timeline({ sessionId }: { sessionId: string }) {
   );
   // 最后一条提问之后的行是正在跑的这一轮：文件修改卡片按设置自动展开
   const liveFrom = useMemo(() => rows.findLastIndex((row) => row.kind === 'user'), [rows]);
-  const userNavEntries = useMemo(() => buildUserNavEntries(rows, t), [rows, t]);
+  const workspaceId = useSessionsStore((state) => findSession(state, sessionId)?.workspaceId);
+  const snapshot = useOrchestrationStore((state) =>
+    workspaceId ? (state.snapshots[workspaceId]?.view ?? null) : null
+  );
+  const taskTitlesByDispatch = useMemo(() => {
+    if (!snapshot) return undefined;
+    const taskTitleById = new Map<string, string>();
+    for (const task of snapshot.tasks) {
+      if (task.title) taskTitleById.set(task.id, task.title);
+    }
+    const map = new Map<string, string>();
+    for (const dispatch of snapshot.dispatches) {
+      const title = taskTitleById.get(dispatch.taskId);
+      if (title) map.set(dispatch.id, title);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [snapshot]);
+  // 右侧消息导航默认只看用户自己发的消息，可在会话内一键切到含 Worker 视图
+  const [showWorkerNav, setShowWorkerNav] = useState(false);
+  const allUserNavEntries = useMemo(
+    () => buildUserNavEntries(rows, t, undefined, taskTitlesByDispatch),
+    [rows, t, taskTitlesByDispatch]
+  );
+  const workerEntryCount = useMemo(
+    () => allUserNavEntries.filter((entry) => entry.fromWorker).length,
+    [allUserNavEntries]
+  );
+  const ownEntryCount = allUserNavEntries.length - workerEntryCount;
+  const hasWorkerEntries = workerEntryCount > 0;
+  const hasOwnEntries = ownEntryCount > 0;
+  const effectiveShowWorkerNav = showWorkerNav || (!hasOwnEntries && hasWorkerEntries);
+  const userNavEntries = useMemo(
+    () => selectVisibleUserNavEntries(allUserNavEntries, effectiveShowWorkerNav),
+    [allUserNavEntries, effectiveShowWorkerNav]
+  );
 
   const virtuoso = useRef<VirtuosoHandle>(null);
   const follow = useRef(true);
@@ -248,7 +290,12 @@ export function Timeline({ sessionId }: { sessionId: string }) {
         computeItemKey={(_, row) => row.key}
         itemContent={(index, row) => (
           <div className={cn('mx-auto max-w-3xl px-6', row.kind === 'turn' ? 'py-0.5' : 'py-2')}>
-            <TimelineRowView row={row} live={busy && index > liveFrom} onToggleTurn={toggleTurn} />
+            <TimelineRowView
+              row={row}
+              live={busy && index > liveFrom}
+              onToggleTurn={toggleTurn}
+              taskTitlesByDispatch={taskTitlesByDispatch}
+            />
           </div>
         )}
         initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
@@ -266,6 +313,12 @@ export function Timeline({ sessionId }: { sessionId: string }) {
         entries={userNavEntries}
         activeMessageId={activeUserEntry?.messageId}
         onSelect={jumpToUserEntry}
+        showWorkerNav={effectiveShowWorkerNav}
+        onShowWorkerNavChange={setShowWorkerNav}
+        ownCount={ownEntryCount}
+        totalCount={allUserNavEntries.length}
+        hasWorkerEntries={hasWorkerEntries}
+        hasOwnEntries={hasOwnEntries}
       />
       {!atBottom && (
         <Button
@@ -290,14 +343,23 @@ const TimelineRowView = memo(function TimelineRowView({
   row,
   live,
   onToggleTurn,
+  taskTitlesByDispatch,
 }: {
   row: TimelineRow;
   /** 这一行属于正在跑的这一轮 */
   live: boolean;
   onToggleTurn: (questionId: string, opening: boolean) => void;
+  taskTitlesByDispatch?: ReadonlyMap<string, string>;
 }) {
   if (row.kind === 'turn') {
-    return <TurnHeader message={row.message} open={row.open} onToggle={onToggleTurn} />;
+    return (
+      <TurnHeader
+        message={row.message}
+        open={row.open}
+        onToggle={onToggleTurn}
+        taskTitlesByDispatch={taskTitlesByDispatch}
+      />
+    );
   }
   if (row.kind === 'turn-changes') {
     return <TurnChangesSummary changes={row.changes} />;
@@ -311,25 +373,31 @@ const TimelineRowView = memo(function TimelineRowView({
   );
 });
 
-/** 折起来的历史轮次：一行提问 + 时间，点开接着显示整轮；只有图片或附件的提问显示占位 */
+/** 折起来的历史轮次：一行提问 + 时间，点开接着显示整轮；编排通知显示可读摘要，只有图片或附件的提问显示占位 */
 function TurnHeader({
   message,
   open,
   onToggle,
+  taskTitlesByDispatch,
 }: {
   message: TimelineMessage;
   open: boolean;
   onToggle: (questionId: string, opening: boolean) => void;
+  taskTitlesByDispatch?: ReadonlyMap<string, string>;
 }) {
   const t = useT();
+  const noticeSummary = isOrchestrationNoticeText(message.text)
+    ? summarizeOrchestrationNotice(message.text, t, taskTitlesByDispatch)
+    : null;
   const { text, files } = splitChatFiles(message.text);
   const question =
-    text.replace(/\s+/g, ' ').trim() ||
-    (message.images
-      ? t('chat.imageOnly')
-      : files.length > 0
-        ? t('chat.fileOnly', { names: files.map((file) => file.name).join(', ') })
-        : '');
+    noticeSummary?.summaryLine ??
+    (text.replace(/\s+/g, ' ').trim() ||
+      (message.images
+        ? t('chat.imageOnly')
+        : files.length > 0
+          ? t('chat.fileOnly', { names: files.map((file) => file.name).join(', ') })
+          : ''));
   return (
     <button
       type="button"
