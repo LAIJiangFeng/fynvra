@@ -1,6 +1,12 @@
 import { languages } from '@codemirror/language-data';
-import { EditorState } from '@uiw/react-codemirror';
-import { describe, expect, it } from 'vitest';
+import {
+  EditorSelection,
+  EditorState,
+  EditorView,
+  type Extension,
+  Prec,
+} from '@uiw/react-codemirror';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type DotenvToken,
   type DotenvTokenKind,
@@ -10,6 +16,11 @@ import {
   stripBackupOrTemplateSuffix,
   tokenizeDotenvLine,
 } from './dotenvHighlight';
+
+// FileEditor.tsx 依赖 @/i18n/I18nProvider（内部读取 window），Node 测试环境下先置空以免模块加载失败
+vi.mock('@/i18n/I18nProvider', () => ({
+  useT: () => (key: string) => key,
+}));
 
 /** 校验分词结果严格递增、不重叠且区间文本匹配预期 */
 function expectTokens(
@@ -277,5 +288,82 @@ describe('dotenvHighlightExtension', () => {
       extensions: [dotenvHighlightExtension],
     });
     expect(state.doc.lines).toBe(3);
+  });
+});
+
+/** 将主题扩展挂载到 EditorState 并提取编译后的 CSS 规则文本 */
+function collectThemeRules(extension: Extension): string {
+  const state = EditorState.create({
+    doc: 'DB_HOST=localhost\n',
+    extensions: [extension],
+  });
+  return state
+    .facet(EditorView.styleModule)
+    .map((mod) => mod.getRules())
+    .join('\n');
+}
+
+describe('EDITOR_THEME 选区与当前行透明度规则', () => {
+  it('拆分 .cm-activeLine 与 .cm-activeLineGutter，避免不透明实色遮挡选区层', async () => {
+    // tsconfig.node.json 未配置 DOM/JSX 与 @/* 别名，通过 vi.importActual 在运行时加载组件模块
+    const { EDITOR_THEME } = await vi.importActual<{ EDITOR_THEME: Extension }>('./FileEditor');
+    const rules = collectThemeRules(EDITOR_THEME);
+
+    expect(rules).toMatch(/\.cm-activeLineGutter\s*\{[^}]*background-color:\s*var\(--accent\)/);
+    expect(rules).not.toMatch(/\.cm-activeLine(?!Gutter)[^}]*var\(--accent\)/);
+    expect(rules).toMatch(
+      /\.cm-activeLine\s*\{[^}]*background-color:\s*rgba\(113,\s*113,\s*122,\s*0\.08\)/
+    );
+    expect(rules).toMatch(
+      /\.dark\s+\.[^\s]+\s+\.cm-activeLine\s*\{[^}]*background-color:\s*rgba\(161,\s*161,\s*170,\s*0\.10?\)/
+    );
+  });
+
+  it('在明暗主题下均显式配置聚焦/失焦选区背景与同词高亮，且不覆盖原生 ::selection', async () => {
+    const { EDITOR_THEME } = await vi.importActual<{ EDITOR_THEME: Extension }>('./FileEditor');
+    const rules = collectThemeRules(EDITOR_THEME);
+
+    expect(rules).not.toContain('::selection');
+    // 浅色失焦与聚焦选区高亮
+    expect(rules).toMatch(
+      /\.cm-selectionBackground\s*\{[^}]*background-color:\s*rgba\(9,\s*105,\s*218,\s*0\.16\)/
+    );
+    expect(rules).toMatch(
+      /\.cm-focused\s*>\s*\.cm-scroller\s*>\s*\.cm-selectionLayer\s+\.cm-selectionBackground\s*\{[^}]*background-color:\s*rgba\(9,\s*105,\s*218,\s*0\.26\)/
+    );
+    // 深色失焦与聚焦选区高亮
+    expect(rules).toMatch(
+      /\.dark\s+\.[^\s]+\s+\.cm-selectionBackground\s*\{[^}]*background-color:\s*rgba\(56,\s*139,\s*253,\s*0\.22\)/
+    );
+    expect(rules).toMatch(
+      /\.dark\s+\.[^\s]+\.cm-focused\s*>\s*\.cm-scroller\s*>\s*\.cm-selectionLayer\s+\.cm-selectionBackground\s*\{[^}]*background-color:\s*rgba\(56,\s*139,\s*253,\s*0\.36\)/
+    );
+    // 同词自动高亮
+    expect(rules).toMatch(
+      /\.cm-selectionMatch\s*\{[^}]*background-color:\s*rgba\(9,\s*105,\s*218,\s*0\.12\)/
+    );
+    expect(rules).toMatch(
+      /\.dark\s+\.[^\s]+\s+\.cm-selectionMatch\s*\{[^}]*background-color:\s*rgba\(56,\s*139,\s*253,\s*0\.18\)/
+    );
+    expect(rules).toMatch(
+      /\.dark\s+\.[^\s]+\s+\.cm-searchMatch\s+\.cm-selectionMatch[^{]*\{[^}]*background-color:\s*transparent/
+    );
+  });
+
+  it('与 dotenvHighlightExtension 组合挂载到 EditorState 时选区状态正常', async () => {
+    const { EDITOR_THEME } = await vi.importActual<{ EDITOR_THEME: Extension }>('./FileEditor');
+    const doc = 'API_KEY="secret-token"\nPORT=8080\n';
+    const from = doc.indexOf('secret-token');
+    const to = from + 'secret-token'.length;
+
+    const state = EditorState.create({
+      doc,
+      selection: EditorSelection.single(from, to),
+      extensions: [Prec.highest(EDITOR_THEME), dotenvHighlightExtension],
+    });
+
+    expect(state.selection.main.empty).toBe(false);
+    expect(state.sliceDoc(state.selection.main.from, state.selection.main.to)).toBe('secret-token');
+    expect(state.facet(EditorView.styleModule).length).toBeGreaterThanOrEqual(2);
   });
 });
