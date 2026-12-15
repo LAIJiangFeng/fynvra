@@ -695,6 +695,10 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       for (const { sessionId, event } of batch) {
         if (event.type !== 'agent_settled') continue;
         handFailed.delete(sessionId);
+        // 进程意外崩溃等带错误的非主动停止中断后，暂停自动派送队列，避免刚重启即连环重发触发再次崩溃。
+        if (event.aborted && !stops.has(sessionId) && get().runtimeBySession[sessionId]?.error) {
+          pausedQueues.add(sessionId);
+        }
         if (!queueOf(sessionId).some((item) => item.handed !== undefined)) continue;
         setQueue(sessionId, (queue) =>
           event.aborted || stops.has(sessionId)
