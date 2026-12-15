@@ -81,7 +81,13 @@ function getSelectedFindSeed(view: EditorView): string | null {
   return selected;
 }
 
-const EDITOR_THEME = EditorView.theme({
+/**
+ * 编辑器主体与交互高亮主题（导出供单测校验明暗选区及当前行透明度规则）：
+ * - `.cm-activeLine` 位于 `.cm-selectionLayer` 上方，使用低透明度背景以免遮挡底层选区高亮；
+ * - `.cm-activeLineGutter` 下方无选区层，保持不透明 `var(--accent)` 防止横向滚动穿透；
+ * - 显式定制明暗主题聚焦/失焦 `.cm-selectionBackground` 与 `.cm-selectionMatch`，不覆盖原生 `::selection` 隐藏规则。
+ */
+export const EDITOR_THEME: Extension = EditorView.theme({
   '&': {
     height: '100%',
     backgroundColor: 'var(--background)',
@@ -95,7 +101,32 @@ const EDITOR_THEME = EditorView.theme({
     color: 'var(--muted-foreground)',
     borderRight: '1px solid var(--border)',
   },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--accent)' },
+  // 行号栏下方无选区层，保持不透明底色避免滚动穿透
+  '.cm-activeLineGutter': { backgroundColor: 'var(--accent)' },
+  // 当前行位于 .cm-content 内且绘制在 .cm-selectionLayer 上方，低透明度确保底层选区高亮清晰透出
+  '.cm-activeLine': { backgroundColor: 'rgba(113, 113, 122, 0.08)' },
+  '.dark & .cm-activeLine': { backgroundColor: 'rgba(161, 161, 170, 0.10)' },
+  // 显式配置明暗双主题高对比度选区背景（不触碰 drawSelection 用于隐藏原生双影的 .cm-line ::selection）
+  '.cm-selectionBackground': { backgroundColor: 'rgba(9, 105, 218, 0.16)' },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    backgroundColor: 'rgba(9, 105, 218, 0.26)',
+  },
+  '.dark & .cm-selectionBackground': { backgroundColor: 'rgba(56, 139, 253, 0.22)' },
+  '.dark &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    backgroundColor: 'rgba(56, 139, 253, 0.36)',
+  },
+  // 同词自动高亮采用浅蓝半透明，与蓝色选区和琥珀色查找高亮层次分明
+  '.cm-selectionMatch': {
+    backgroundColor: 'rgba(9, 105, 218, 0.12)',
+    borderRadius: '2px',
+  },
+  '.dark & .cm-selectionMatch': {
+    backgroundColor: 'rgba(56, 139, 253, 0.18)',
+  },
+  // 暗色模式下防止 .dark & .cm-selectionMatch 覆盖查找命中词原有的琥珀色高亮
+  '.cm-searchMatch .cm-selectionMatch, .dark & .cm-searchMatch .cm-selectionMatch': {
+    backgroundColor: 'transparent',
+  },
   '.cm-cursor': { borderLeftColor: 'var(--foreground)' },
   '&.cm-focused': { outline: 'none' },
   // 匹配高亮与 globals.css 中 ::highlight(fynvra-find*) 保持统一的明暗琥珀配色
