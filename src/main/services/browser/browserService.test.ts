@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import type { BrowserBounds, BrowserStateView } from '@shared/types/browser';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -8,6 +9,7 @@ import {
   type BrowserViewHandle,
   createBrowserService,
   proxyConfigFor,
+  SNAPSHOT_DOM_SCRIPT,
   sanitizeDomSnapshot,
 } from './browserService';
 
@@ -264,12 +266,65 @@ describe('createBrowserService', () => {
     expect(attachedViews).toEqual([views.get('ws2')?.handle.raw]);
     expect(views.get('ws1')?.visible).toBe(false);
 
-    // Capturing hidden ws1 mounts offscreen with stayHidden: true and detaches afterwards
+    // 后台抓取隐藏中的 ws1 时应在宿主窗口边界内以 stayHidden: true 挂载取帧，并在结束后恢复拆回
     const cap = await service.capture('ws1');
     expect(cap.ok).toBe(true);
     expect(views.get('ws1')?.handle.capturePage).toHaveBeenCalledWith({ stayHidden: true });
+    expect(views.get('ws1')?.bounds).toEqual({ x: 150, y: 75, width: 900, height: 600 });
     expect(attachedViews).toEqual([views.get('ws2')?.handle.raw]);
     expect(views.get('ws1')?.visible).toBe(false);
+  });
+
+  it('优先使用宿主窗口内容区 DIP 尺寸与视口比例换算并钳制子视图边界，后台抓帧复用最近窗口内位置', async () => {
+    const { service, views, attachedViews } = setup();
+    let contentSize: { width: number; height: number } | undefined = { width: 1200, height: 800 };
+    const sizedWindow: BrowserHostWindow = {
+      raw: { id: 'win-sized' },
+      isDestroyed: () => false,
+      getZoomFactor: () => 2,
+      getContentSize: () => contentSize,
+      addChildView: vi.fn((viewRaw) => {
+        if (!attachedViews.includes(viewRaw)) attachedViews.push(viewRaw);
+      }),
+      removeChildView: vi.fn((viewRaw) => {
+        const idx = attachedViews.indexOf(viewRaw);
+        if (idx >= 0) attachedViews.splice(idx, 1);
+      }),
+    };
+
+    await service.navigate('ws1', 'localhost:5173');
+    // 宿主窗口 DIP 为 1200x800、Renderer 视口为 1000x800（真实比例 1.2x1.0），越界右侧/底部应安全钳制到 [0, 1200] x [0, 800]
+    service.setBounds({
+      workspaceId: 'ws1',
+      ownerWindow: sizedWindow,
+      visible: true,
+      bounds: { x: 400, y: 100, width: 700, height: 750 },
+      viewport: { width: 1000, height: 800 },
+    });
+    expect(views.get('ws1')?.bounds).toEqual({ x: 480, y: 100, width: 720, height: 700 });
+
+    // 临时隐藏后再后台抓帧，复用最近一次窗口内 lastBounds，不再移到 (-20000, -20000)
+    service.setBounds({ workspaceId: 'ws1', ownerWindow: sizedWindow, visible: false });
+    await service.capture('ws1');
+    const setBoundsCalls = vi.mocked(views.get('ws1')?.handle.setBounds as ReturnType<typeof vi.fn>)
+      .mock.calls;
+    for (const [calledBounds] of setBoundsCalls) {
+      expect((calledBounds as BrowserBounds).x).toBeGreaterThanOrEqual(0);
+      expect((calledBounds as BrowserBounds).y).toBeGreaterThanOrEqual(0);
+    }
+    expect(views.get('ws1')?.bounds).toEqual({ x: 480, y: 100, width: 720, height: 700 });
+
+    // 当视口外完全不可见时应自动拆下子视图
+    contentSize = { width: 800, height: 600 };
+    service.setBounds({
+      workspaceId: 'ws1',
+      ownerWindow: sizedWindow,
+      visible: true,
+      bounds: { x: 900, y: 0, width: 200, height: 200 },
+      viewport: { width: 800, height: 600 },
+    });
+    expect(views.get('ws1')?.visible).toBe(false);
+    expect(attachedViews).toEqual([]);
   });
 
   it('keeps HiDPI PNG resolution for UI captures, uses tighter JPEG fallback for AI inspect, and rejects empty captures', async () => {
@@ -475,6 +530,90 @@ describe('createBrowserService', () => {
           },
         ],
       },
+    });
+  });
+
+  it('SNAPSHOT_DOM_SCRIPT 优先结合 visualViewport 宽高与偏移校准 DOM 坐标', () => {
+    const makeClone = (outerHTML: string) => {
+      const cloned = {
+        outerHTML,
+        querySelectorAll: () => [],
+        cloneNode: () => cloned,
+      };
+      return cloned;
+    };
+    const button = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      id: 'ok',
+      className: 'btn',
+      children: [],
+      outerHTML: '<button id="ok">OK</button>',
+      innerText: 'OK',
+      parentElement: null,
+      previousElementSibling: null,
+      nextElementSibling: null,
+      getAttribute: () => null,
+      cloneNode: () => makeClone('<button id="ok">OK</button>'),
+      getBoundingClientRect: () => ({
+        left: 160,
+        top: 120,
+        right: 240,
+        bottom: 152,
+        width: 80,
+        height: 32,
+      }),
+    };
+    const body = {
+      nodeType: 1,
+      tagName: 'BODY',
+      id: '',
+      className: '',
+      children: [button],
+      outerHTML: '<body></body>',
+      innerText: '',
+      parentElement: null,
+      previousElementSibling: null,
+      nextElementSibling: null,
+      getAttribute: () => null,
+      cloneNode: () => makeClone('<body></body>'),
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 800,
+        width: 1200,
+        height: 800,
+      }),
+    };
+    const sandbox = {
+      Element: class {},
+      document: {
+        documentElement: { clientWidth: 1200, clientHeight: 800 },
+        body,
+      },
+      window: {
+        innerWidth: 1200,
+        innerHeight: 800,
+        visualViewport: {
+          width: 600,
+          height: 400,
+          offsetLeft: 100,
+          offsetTop: 80,
+        },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      },
+    };
+    const result = vm.runInNewContext(SNAPSHOT_DOM_SCRIPT, sandbox) as {
+      viewportWidth: number;
+      viewportHeight: number;
+      elements: Array<{ tag: string; rect: BrowserBounds }>;
+    };
+    expect(result.viewportWidth).toBe(600);
+    expect(result.viewportHeight).toBe(400);
+    expect(result.elements[1]).toMatchObject({
+      tag: 'button',
+      rect: { x: 60, y: 40, width: 80, height: 32 },
     });
   });
 });

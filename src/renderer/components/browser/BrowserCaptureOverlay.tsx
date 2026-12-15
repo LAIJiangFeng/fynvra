@@ -412,7 +412,10 @@ export function BrowserCaptureOverlay({
   const [promptFocusedByKey, setPromptFocusedByKey] = useState(false);
   const [stagedSignature, setStagedSignature] = useState<string | null>(null);
   const [drag, setDrag] = useState<DragInteraction | null>(null);
-  const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
+  const [stageSize, setStageSize] = useState(() => ({
+    width: Math.max(1, session.dom.viewportWidth),
+    height: Math.max(1, session.dom.viewportHeight),
+  }));
   const [sending, setSending] = useState(false);
 
   const labels = useCaptureLabels();
@@ -441,15 +444,17 @@ export function BrowserCaptureOverlay({
     stageRef.current?.focus();
   }, []);
 
-  useEffect(() => {
+  // 绘制前同步测量画布尺寸，消除首帧 800×600 与实际视口不一致导致的跳变
+  useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const sync = () => {
       const rect = el.getBoundingClientRect();
-      setStageSize({
-        width: Math.max(1, Math.round(rect.width)),
-        height: Math.max(1, Math.round(rect.height)),
-      });
+      const width = Math.max(1, Math.round(rect.width));
+      const height = Math.max(1, Math.round(rect.height));
+      setStageSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
     };
     sync();
     const observer = new ResizeObserver(sync);
@@ -1297,8 +1302,7 @@ export function BrowserCaptureOverlay({
           alt=""
           aria-hidden
           draggable={false}
-          style={{ width: `${stageSize.width}px`, height: `${stageSize.height}px` }}
-          className="pointer-events-none block select-none"
+          className="pointer-events-none block size-full select-none"
         />
 
         {/* Crop dimmed mask & interactive handles */}

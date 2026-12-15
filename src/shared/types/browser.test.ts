@@ -163,5 +163,49 @@ describe('browser IPC parsers', () => {
         bounds: { x: 0, y: 0, width: 40_000, height: 100 },
       })
     ).toBeNull();
+    expect(
+      parseBrowserBoundsInput({
+        workspaceId: 'ws_1',
+        visible: true,
+        bounds: { x: 10.5, y: 20.25, width: 500.75, height: 600 },
+        viewport: { width: 1280, height: 800 },
+      })
+    ).toEqual({
+      workspaceId: 'ws_1',
+      visible: true,
+      bounds: { x: 10.5, y: 20.25, width: 500.75, height: 600 },
+      viewport: { width: 1280, height: 800 },
+    });
+    expect(
+      parseBrowserBoundsInput({
+        workspaceId: 'ws_1',
+        visible: true,
+        bounds: { x: 10, y: 20, width: 500, height: 600 },
+        viewport: { width: 0, height: 800 },
+      })
+    ).toBeNull();
+    expect(
+      parseBrowserBoundsInput({
+        workspaceId: 'ws_1',
+        visible: true,
+        bounds: { x: 10, y: 20, width: 500, height: 600 },
+        viewport: { width: 1280, height: 40_000 },
+      })
+    ).toBeNull();
+    expect(
+      parseBrowserBoundsInput({
+        workspaceId: 'ws_1',
+        visible: true,
+        bounds: { x: 10, y: 20, width: 500, height: 600 },
+        viewport: { width: 1280, height: 800, extra: 1 },
+      })
+    ).toBeNull();
+    expect(
+      parseBrowserBoundsInput({
+        workspaceId: 'ws_1',
+        visible: true,
+        viewport: 'bad',
+      })
+    ).toBeNull();
   });
 });

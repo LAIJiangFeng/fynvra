@@ -13,6 +13,7 @@ import {
   type BrowserDomElement,
   type BrowserDomSnapshot,
   type BrowserStateView,
+  type BrowserViewportSize,
   normalizeBrowserInputUrl,
 } from '@shared/types/browser';
 // 直接引用地址策略模块：经包入口导入会把 pi SDK 与工具定义一起打进 Main
@@ -35,10 +36,38 @@ const ERR_ABORTED = -3;
 const EXTRACT_TEXT_SCRIPT =
   '(() => { const t = document.body?.innerText ?? document.documentElement?.innerText ?? ""; return typeof t === "string" ? t.slice(0, 20000) : ""; })()';
 
-const SNAPSHOT_DOM_SCRIPT = `(() => {
+export const SNAPSHOT_DOM_SCRIPT = `(() => {
   const MAX = ${BROWSER_MAX_DOM_ELEMENTS};
-  const vw = Math.max(1, Math.round(window.innerWidth || document.documentElement?.clientWidth || 1));
-  const vh = Math.max(1, Math.round(window.innerHeight || document.documentElement?.clientHeight || 1));
+  // 优先对齐 visualViewport（偏移与可见宽高），确保与 capturePage() 截图坐标系严格一致
+  const vv = window.visualViewport;
+  const hasVisualViewport =
+    vv &&
+    typeof vv.width === 'number' &&
+    Number.isFinite(vv.width) &&
+    vv.width > 0 &&
+    typeof vv.height === 'number' &&
+    Number.isFinite(vv.height) &&
+    vv.height > 0;
+  const vw = Math.max(
+    1,
+    Math.round(
+      hasVisualViewport ? vv.width : window.innerWidth || document.documentElement?.clientWidth || 1
+    )
+  );
+  const vh = Math.max(
+    1,
+    Math.round(
+      hasVisualViewport ? vv.height : window.innerHeight || document.documentElement?.clientHeight || 1
+    )
+  );
+  const offsetX =
+    hasVisualViewport && typeof vv.offsetLeft === 'number' && Number.isFinite(vv.offsetLeft)
+      ? vv.offsetLeft
+      : 0;
+  const offsetY =
+    hasVisualViewport && typeof vv.offsetTop === 'number' && Number.isFinite(vv.offsetTop)
+      ? vv.offsetTop
+      : 0;
   const root = document.body;
   if (!root) return { viewportWidth: vw, viewportHeight: vh, elements: [] };
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'BR', 'WBR']);
@@ -129,9 +158,13 @@ const SNAPSHOT_DOM_SCRIPT = `(() => {
     const style = window.getComputedStyle(el);
     if (style.display === 'none') continue;
     const rect = el.getBoundingClientRect();
+    const left = rect.left - offsetX;
+    const top = rect.top - offsetY;
+    const right = left + rect.width;
+    const bottom = top + rect.height;
     let nextParentIndex = current.parentIndex;
     const hiddenVisual = style.visibility === 'hidden' || Number.parseFloat(style.opacity || '1') === 0;
-    const inViewport = rect.right > 0 && rect.left < vw && rect.bottom > 0 && rect.top < vh;
+    const inViewport = right > 0 && left < vw && bottom > 0 && top < vh;
     if (!hiddenVisual && inViewport && rect.width >= 2 && rect.height >= 2) {
       const tag = el.tagName.toLowerCase();
       const rawText = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent || '';
@@ -149,8 +182,8 @@ const SNAPSHOT_DOM_SCRIPT = `(() => {
         html: buildHtml(el, tag, text),
         styles: buildStyles(style) || undefined,
         rect: {
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
+          x: Math.round(left),
+          y: Math.round(top),
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         },
@@ -184,6 +217,8 @@ export interface BrowserHostWindow {
   readonly raw: unknown;
   isDestroyed(): boolean;
   getZoomFactor(): number;
+  /** 返回宿主窗口内容区 DIP 宽高，供按真实视口比例校准并钳制子视图边界 */
+  getContentSize?(): { width: number; height: number } | undefined;
   addChildView(viewRaw: unknown): void;
   removeChildView(viewRaw: unknown): void;
 }
@@ -268,6 +303,7 @@ interface WorkspaceBrowserEntry {
   attachedWindow: BrowserHostWindow | null;
   visible: boolean;
   lastSize: { width: number; height: number };
+  lastBounds: BrowserBounds | null;
   loadWaiters: Set<() => void>;
 }
 
@@ -300,6 +336,7 @@ export interface BrowserService {
     ownerWindow: BrowserHostWindow | null;
     visible: boolean;
     bounds?: BrowserBounds;
+    viewport?: BrowserViewportSize;
   }): void;
   capture(workspaceId: string): Promise<BrowserCaptureResult>;
   snapshotDom(workspaceId: string): Promise<BrowserDomSnapshotResult>;
@@ -371,6 +408,7 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
         attachedWindow: null,
         visible: false,
         lastSize: { ...DEFAULT_VIEWPORT },
+        lastBounds: null,
         loadWaiters: new Set(),
       };
       entries.set(workspaceId, entry);
@@ -557,14 +595,17 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
         if (!win || win.isDestroyed()) {
           return { ok: false, error: translate('browser.captureUnavailable') };
         }
-        // 后台或被遮挡时挂到主窗口视口外临时取帧，用完即拆回
+        // 后台或被遮挡时沿用宿主窗口内最近位置临时挂回取帧（不移到窗口外以防多屏/高分屏 DPI 跳变），用完即拆回
+        const tempBounds: BrowserBounds = entry.lastBounds
+          ? { ...entry.lastBounds }
+          : {
+              x: 0,
+              y: 0,
+              width: entry.lastSize.width,
+              height: entry.lastSize.height,
+            };
         win.addChildView(entry.view.raw);
-        entry.view.setBounds({
-          x: -20_000,
-          y: -20_000,
-          width: entry.lastSize.width,
-          height: entry.lastSize.height,
-        });
+        entry.view.setBounds(tempBounds);
         entry.view.setVisible(true);
         try {
           image = await entry.view.capturePage({ stayHidden: true });
@@ -572,12 +613,7 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
           if (!entry.visible) {
             entry.view.setVisible(false);
             if (!win.isDestroyed()) win.removeChildView(entry.view.raw);
-            entry.view.setBounds({
-              x: 0,
-              y: 0,
-              width: entry.lastSize.width,
-              height: entry.lastSize.height,
-            });
+            entry.view.setBounds(tempBounds);
           }
         }
       }
@@ -706,25 +742,28 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
       return { ok: true, state: snapshotOf(entry) };
     },
 
-    setBounds({ workspaceId, ownerWindow, visible, bounds }) {
+    setBounds({ workspaceId, ownerWindow, visible, bounds, viewport }) {
       const entry = getOrCreate(workspaceId);
-      if (!entry.open || !entry.view || !entry.url || !visible || !ownerWindow || !bounds) {
+      if (
+        !entry.open ||
+        !entry.view ||
+        !entry.url ||
+        !ownerWindow ||
+        !bounds ||
+        ownerWindow.isDestroyed()
+      ) {
         detachEntry(entry);
         return;
       }
-      if (ownerWindow.isDestroyed()) {
-        detachEntry(entry);
-        return;
-      }
-      const zoomRaw = ownerWindow.getZoomFactor();
-      const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
-      const dipBounds: BrowserBounds = {
-        x: Math.round(bounds.x * zoom),
-        y: Math.round(bounds.y * zoom),
-        width: Math.round(bounds.width * zoom),
-        height: Math.round(bounds.height * zoom),
-      };
+      const dipBounds = computeDipBounds(ownerWindow, bounds, viewport);
       if (dipBounds.width <= 0 || dipBounds.height <= 0) {
+        detachEntry(entry);
+        return;
+      }
+      entry.lastSize = { width: dipBounds.width, height: dipBounds.height };
+      entry.lastBounds = { ...dipBounds };
+      if (!visible) {
+        entry.view.setBounds(dipBounds);
         detachEntry(entry);
         return;
       }
@@ -738,7 +777,6 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
       entry.view.setVisible(true);
       entry.attachedWindow = ownerWindow;
       entry.visible = true;
-      entry.lastSize = { width: dipBounds.width, height: dipBounds.height };
     },
 
     capture(workspaceId) {
@@ -893,6 +931,49 @@ export function createBrowserService(deps: BrowserServiceDeps): BrowserService {
         this.closeWorkspace(workspaceId);
       }
     },
+  };
+}
+
+function computeDipBounds(
+  ownerWindow: BrowserHostWindow,
+  bounds: BrowserBounds,
+  viewport?: BrowserViewportSize
+): BrowserBounds {
+  const contentSize = ownerWindow.getContentSize?.();
+  if (
+    viewport &&
+    Number.isFinite(viewport.width) &&
+    Number.isFinite(viewport.height) &&
+    viewport.width > 0 &&
+    viewport.height > 0 &&
+    contentSize &&
+    Number.isFinite(contentSize.width) &&
+    Number.isFinite(contentSize.height) &&
+    contentSize.width > 0 &&
+    contentSize.height > 0
+  ) {
+    const cw = contentSize.width;
+    const ch = contentSize.height;
+    const scaleX = cw / viewport.width;
+    const scaleY = ch / viewport.height;
+    const x = Math.min(cw, Math.max(0, Math.round(bounds.x * scaleX)));
+    const y = Math.min(ch, Math.max(0, Math.round(bounds.y * scaleY)));
+    const right = Math.min(cw, Math.max(x, Math.round((bounds.x + bounds.width) * scaleX)));
+    const bottom = Math.min(ch, Math.max(y, Math.round((bounds.y + bounds.height) * scaleY)));
+    return {
+      x,
+      y,
+      width: right - x,
+      height: bottom - y,
+    };
+  }
+  const zoomRaw = ownerWindow.getZoomFactor();
+  const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+  return {
+    x: Math.round(bounds.x * zoom),
+    y: Math.round(bounds.y * zoom),
+    width: Math.round(bounds.width * zoom),
+    height: Math.round(bounds.height * zoom),
   };
 }
 

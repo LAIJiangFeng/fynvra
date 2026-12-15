@@ -16,7 +16,10 @@ const ZOOM_ACTIONS = ['zoom-in', 'zoom-out', 'zoom-reset'] as const satisfies re
 type ZoomAction = (typeof ZOOM_ACTIONS)[number];
 
 /** 默认键的别名：Mod++（Shift+=）、Mod+_、小键盘加减与 0；只在动作仍用默认键时生效 */
-function defaultZoomAlias(input: Input, platform: string): ZoomAction | null {
+export function defaultZoomAlias(
+  input: Input,
+  platform: string = process.platform
+): ZoomAction | null {
   if (input.type !== 'keyDown' || input.alt) return null;
   if (!(platform === 'darwin' ? input.meta : input.control)) return null;
   if (input.key === '=' || input.key === '+' || input.code === 'NumpadAdd') return 'zoom-in';
