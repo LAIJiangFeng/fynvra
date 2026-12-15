@@ -1,3 +1,4 @@
+import type { BrowserBounds, BrowserViewportSize } from '@shared/types/browser';
 import {
   type ChatImage,
   MAX_CHAT_IMAGE_BYTES,
@@ -53,6 +54,73 @@ const QUICK_DEV_URLS = [
 ] as const;
 
 const MiB = 1024 * 1024;
+const MAX_BOUND_PX = 32_768;
+
+/** 保留两位小数并钳制在合法范围，避免先行取整再经缩放比例放大亚像素偏差 */
+function clampBoundPrecision(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(MAX_BOUND_PX, Math.max(0, Math.round(value * 100) / 100));
+}
+
+/** 读取当前 Renderer 视口宽高与 DPR，供 Main 按宿主内容区真实比例换算子视图位置 */
+function readViewportMetrics(): {
+  viewport: BrowserViewportSize;
+  dpr: number;
+} {
+  const viewportWidth = Math.max(
+    1,
+    Math.min(
+      MAX_BOUND_PX,
+      Math.round(document.documentElement.clientWidth || window.innerWidth || 1)
+    )
+  );
+  const viewportHeight = Math.max(
+    1,
+    Math.min(
+      MAX_BOUND_PX,
+      Math.round(document.documentElement.clientHeight || window.innerHeight || 1)
+    )
+  );
+  const dpr =
+    Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  return {
+    viewport: { width: viewportWidth, height: viewportHeight },
+    dpr,
+  };
+}
+
+/** 测量浏览器视口容器在当前视口与 DPR 下的原生视图边界参数 */
+function measureNativeBounds(el: HTMLDivElement): {
+  rect: DOMRect;
+  bounds: BrowserBounds;
+  viewport: BrowserViewportSize;
+  dpr: number;
+} | null {
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 1 || rect.height <= 1) return null;
+  const bounds: BrowserBounds = {
+    x: clampBoundPrecision(rect.left),
+    y: clampBoundPrecision(rect.top),
+    width: clampBoundPrecision(rect.width),
+    height: clampBoundPrecision(rect.height),
+  };
+  if (bounds.width <= 0 || bounds.height <= 0) return null;
+  const { viewport, dpr } = readViewportMetrics();
+  return { rect, bounds, viewport, dpr };
+}
+
+/** 生成用于边界同步去重的签名（含可见性、容器边界、视口宽高与 DPR） */
+function buildBoundsSignature(
+  workspaceId: string,
+  visible: boolean,
+  bounds: BrowserBounds,
+  viewport: BrowserViewportSize,
+  dpr: number
+): string {
+  return `${workspaceId}:${visible ? '1' : '0'}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}:${viewport.width},${viewport.height}:${dpr}`;
+}
 
 function isNodeOccludingViewport(viewportRect: DOMRect): boolean {
   const nodes = document.querySelectorAll(OVERLAY_SELECTOR);
@@ -215,8 +283,8 @@ export function BrowserPane({
 
   const syncBounds = useCallback(() => {
     const el = viewportRef.current;
-
-    if (!shouldShowNative || !el) {
+    const measured = shouldShowNative && el ? measureNativeBounds(el) : null;
+    if (!measured) {
       const sig = `${workspaceId}:0`;
       if (lastSentRef.current !== sig) {
         lastSentRef.current = sig;
@@ -224,27 +292,11 @@ export function BrowserPane({
       }
       return;
     }
-
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) {
-      const sig = `${workspaceId}:0`;
-      if (lastSentRef.current !== sig) {
-        lastSentRef.current = sig;
-        setBounds({ workspaceId, visible: false });
-      }
-      return;
-    }
-
-    const bounds = {
-      x: Math.max(0, Math.round(rect.left)),
-      y: Math.max(0, Math.round(rect.top)),
-      width: Math.max(0, Math.round(rect.width)),
-      height: Math.max(0, Math.round(rect.height)),
-    };
-    const sig = `${workspaceId}:1:${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+    const { bounds, viewport, dpr } = measured;
+    const sig = buildBoundsSignature(workspaceId, true, bounds, viewport, dpr);
     if (lastSentRef.current !== sig) {
       lastSentRef.current = sig;
-      setBounds({ workspaceId, visible: true, bounds });
+      setBounds({ workspaceId, visible: true, bounds, viewport });
     }
   }, [workspaceId, shouldShowNative, setBounds]);
 
@@ -308,9 +360,11 @@ export function BrowserPane({
     const observer = new ResizeObserver(handleResize);
     observer.observe(el);
     window.addEventListener('resize', handleResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
       if (previewTimer) window.clearTimeout(previewTimer);
     };
   }, [checkOcclusion, syncBounds]);
@@ -377,9 +431,45 @@ export function BrowserPane({
       return;
     }
     setStartingCapture(true);
-    setLogsOpen(false);
+    const hadLogsOpen = logsOpen;
+    if (hadLogsOpen) {
+      setLogsOpen(false);
+    }
     try {
       const targetUrl = state.url;
+      // 若日志浮窗刚收起或原生视图未挂载，先等一帧让布局稳定并同步最新视口边界，确保截图与 DOM 快照同帧一致
+      if (hadLogsOpen || !shouldShowNative) {
+        await new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      }
+      const el = viewportRef.current;
+      const measured = el ? measureNativeBounds(el) : null;
+      if (measured) {
+        const { rect, bounds, viewport, dpr } = measured;
+        const visibleNow =
+          state.open &&
+          Boolean(state.url) &&
+          !settingsOpen &&
+          !closing &&
+          !dragging &&
+          !isNodeOccludingViewport(rect);
+        const sig = buildBoundsSignature(workspaceId, visibleNow, bounds, viewport, dpr);
+        if (lastSentRef.current !== sig) {
+          lastSentRef.current = sig;
+          const api = window.fynvra?.browser;
+          if (api?.setBounds) {
+            await api.setBounds({
+              workspaceId,
+              visible: visibleNow,
+              bounds,
+              viewport,
+            });
+          } else {
+            setBounds({ workspaceId, visible: visibleNow, bounds, viewport });
+          }
+        }
+      }
       const [capRes, domRes] = await Promise.all([capture(workspaceId), snapshotDom(workspaceId)]);
       if (!capRes.ok) {
         setFeedback({ kind: 'error', text: capRes.error });
@@ -870,20 +960,6 @@ export function BrowserPane({
         </div>
       )}
 
-      {feedback && (
-        <div
-          role="status"
-          className={cn(
-            'shrink-0 border-b px-3 py-1 text-xs',
-            feedback.kind === 'error'
-              ? 'border-destructive/30 bg-destructive/10 text-destructive'
-              : 'bg-muted/60 text-muted-foreground'
-          )}
-        >
-          {feedback.text}
-        </div>
-      )}
-
       <div
         ref={viewportRef}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -894,7 +970,7 @@ export function BrowserPane({
             alt=""
             aria-hidden
             draggable={false}
-            className="pointer-events-none size-full select-none object-cover object-left-top"
+            className="pointer-events-none size-full select-none"
           />
         )}
         {activeCaptureSession && (
@@ -906,6 +982,19 @@ export function BrowserPane({
             onDirectSendChat={handleDirectSendChat}
             onFeedback={setFeedback}
           />
+        )}
+        {feedback && (
+          <div
+            role="status"
+            className={cn(
+              'pointer-events-none absolute top-2 left-1/2 z-30 max-w-[calc(100%-1.5rem)] -translate-x-1/2 truncate rounded-full border px-3 py-1 text-xs shadow-md backdrop-blur',
+              feedback.kind === 'error'
+                ? 'border-destructive/40 bg-background/95 text-destructive'
+                : 'border-border/80 bg-background/95 text-foreground'
+            )}
+          >
+            {feedback.text}
+          </div>
         )}
         {!state.url && (
           <div className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CharLru, languageFromPath } from './highlighter';
+import { CharLru, languageFromPath, resolveLanguage } from './highlighter';
 
 describe('CharLru', () => {
   it('按 key 总字符数淘汰最久没用的，命中会刷新', () => {
@@ -44,5 +44,19 @@ describe('languageFromPath', () => {
     expect(languageFromPath('.gitignore')).toBeNull();
     expect(languageFromPath('Makefile')).toBeNull();
     expect(languageFromPath('')).toBeNull();
+  });
+
+  it('支持 .env 环境变量文件、env 别名及备份后缀回退识别', () => {
+    expect(resolveLanguage('env')).toBe('dotenv');
+    expect(resolveLanguage('dotenv')).toBe('dotenv');
+    expect(languageFromPath('.env')).toBe('dotenv');
+    expect(languageFromPath('.env.local')).toBe('dotenv');
+    expect(languageFromPath('.env.example')).toBe('dotenv');
+    expect(languageFromPath('cloud.env')).toBe('dotenv');
+    expect(languageFromPath('config/business.env.local')).toBe('dotenv');
+    expect(languageFromPath('cloud.env.bak-20261214')).toBe('dotenv');
+    expect(languageFromPath('cloud.local.yaml.bak-20261214')).toBe('yaml');
+    expect(languageFromPath('Dockerfile.prod.example')).toBe('dockerfile');
+    expect(languageFromPath('.gitignore.bak')).toBeNull();
   });
 });

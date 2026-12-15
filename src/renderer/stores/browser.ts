@@ -4,6 +4,7 @@ import type {
   BrowserConsoleEntry,
   BrowserDomSnapshot,
   BrowserStateView,
+  BrowserViewportSize,
 } from '@shared/types/browser';
 import type { ChatImage } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
@@ -54,7 +55,12 @@ interface BrowserStoreState {
   capture(workspaceId: string): Promise<IpcResult<{ image: ChatImage }>>;
   snapshotDom(workspaceId: string): Promise<IpcResult<{ snapshot: BrowserDomSnapshot }>>;
   refreshPreview(workspaceId: string): Promise<void>;
-  setBounds(input: { workspaceId: string; visible: boolean; bounds?: BrowserBounds }): void;
+  setBounds(input: {
+    workspaceId: string;
+    visible: boolean;
+    bounds?: BrowserBounds;
+    viewport?: BrowserViewportSize;
+  }): void;
   clearError(workspaceId: string): void;
 }
 

@@ -158,4 +158,21 @@ describe('selectTab & forgetWorkspace', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('setBounds 透传可选的 viewport 视口尺寸给 preload API', () => {
+    const setBounds = vi.fn(async () => ({ ok: true as const }));
+    vi.stubGlobal('window', { fynvra: { browser: { setBounds } } });
+    try {
+      const payload = {
+        workspaceId: 'ws-1',
+        visible: true,
+        bounds: { x: 12.5, y: 40, width: 640.25, height: 480 },
+        viewport: { width: 1280, height: 800 },
+      };
+      useBrowserStore.getState().setBounds(payload);
+      expect(setBounds).toHaveBeenCalledWith(payload);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

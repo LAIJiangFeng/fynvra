@@ -106,7 +106,7 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
   const taskId = args.taskId;
   if (
     taskId !== undefined &&
-    (action !== 'add' ||
+    ((action !== 'add' && action !== 'update') ||
       args.quote !== undefined ||
       args.scope !== undefined ||
       typeof taskId !== 'string' ||
@@ -123,9 +123,12 @@ export function parseWriteInput(raw: unknown): Parsed<WriteInput> {
   if (!evidence.ok) return evidence;
   if (
     args.evidence !== undefined &&
-    (action !== 'add' || args.quote !== undefined || args.scope !== undefined || !evidence.value)
+    ((action !== 'add' && action !== 'update') ||
+      args.quote !== undefined ||
+      args.scope !== undefined ||
+      !evidence.value)
   ) {
-    return fail('evidence is only for automatic project candidates');
+    return fail('evidence is only for automatic project writes');
   }
   const files = parseFilesInput(args.files);
   if (!files.ok) return files;

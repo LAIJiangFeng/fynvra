@@ -690,21 +690,21 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
 
 跨会话、多 agent 共用的长期记忆，由 Fynvra 自建：只有 Main 读写本机 SQLite，agent 经工具 → `host-invoke` 调 Main。与 Magic Context（自带 memory 始终关闭，§7.8）和会话压缩策略分开。
 
-- 任务验收和普通对话都不自动发起记忆请求。候选由当前对话的工具调用产生；只有有界定期维护会额外请求当前普通对话所选模型。
+- 任务验收和普通对话都不自动发起记忆请求。记忆由当前对话的 `project_memory_write` 工具调用产生；只有有界定期维护会额外请求当前普通对话所选模型。
 
 #### 存储
 
 - 文件 `userData/memory/memory.db`（`node:sqlite` 的 `DatabaseSync`），只有 Main 打开，agent 进程和 Renderer 都不碰。打开时设 `journal_mode=WAL`、`synchronous=NORMAL`、`secure_delete=ON`、`busy_timeout=2000`。
-- v1 → v2 在事务中一次性删除所有旧记忆（含手工、固定和非活跃条目）、旧任务提炼作业和游标；保留工作区映射，不修改会话、任务或配置历史。成功后截断 WAL，新条目重开不受影响。版本高于代码所知时视为打不开。
+- v1 → v2 在事务中一次性删除所有旧记忆（含手工、固定和非活跃条目）、旧任务提炼作业和游标；保留工作区映射，不修改会话、任务或配置历史。成功后截断 WAL，新条目重开不受影响。v3 → v4 在事务中无损重建 `memories` 表及索引，扩展 `category` CHECK 约束以支持 `profile`，完整保留已有记忆数据与 ID。版本高于代码所知时视为打不开。
 - 库损坏（打开或迁移报 `SQLITE_CORRUPT` / `SQLITE_NOTADB`）：把库文件（连同 `-wal` / `-shm`）改名为 `memory.db.corrupt-<时间戳>`，新建空库并记日志。其他原因打不开：记忆服务进入不可用状态，会话照常启动（不注入、不注册工具），记忆 IPC 返回可读错误，维护跳过。
 - 表 `memories`：
-  - `id INTEGER PRIMARY KEY AUTOINCREMENT`、`project_key TEXT NOT NULL`、`category TEXT NOT NULL`（`rule` / `workflow` / `pitfall` / `architecture` / `reference`，CHECK 约束）、`content TEXT NOT NULL`（≤ 500 字，已去密钥）、`content_hash TEXT NOT NULL`（归一化后的 sha256：NFKC → 转小写 → 合并空白 → 去掉句末标点）。
+  - `id INTEGER PRIMARY KEY AUTOINCREMENT`、`project_key TEXT NOT NULL`、`category TEXT NOT NULL`（`profile` / `rule` / `workflow` / `pitfall` / `architecture` / `reference`，CHECK 约束）、`content TEXT NOT NULL`（≤ 500 字，已去密钥；自动写入 ≤ 360 字）、`content_hash TEXT NOT NULL`（归一化后的 sha256：NFKC → 转小写 → 合并空白 → 去掉句末标点）。
   - `status`（`active` / `disabled` / `expired`）、`pinned INTEGER 0|1`（1 = 永不过期）、`source_kind`（新写入只用 `user` / `agent`）。
   - 出处：`source_session_id`、`source_task_id`、`source_workspace_id`、`source_title`、`evidence`（显示用户原话或已验证的消息 / 任务定位，≤ 300 字）、`files`（≤ 10 个仓库相对路径）。
   - 时间与使用（毫秒）：`created_at`、`updated_at`、`last_used_at`、`use_count`；`flagged_at` / `flag_note` / `flagged_by_session`（worker 报告可能过时）；`disabled_reason`、`status_changed_at`、`promoted_at`（第二期用）。
   - `UNIQUE(project_key, content_hash)`，索引 `(project_key, status)`。
 - 表 `workspace_projects(workspace_id PRIMARY KEY, project_key, resolved_at)`：工作区 → 项目标识缓存。
-- `memory_candidates` 保留经过校验的候选短笔记、第一份证据的定位和指纹，不复制对话或汇报且不可搜索；每项目最多 100 份、整机 2000 份、30 天淘汰。v3 增加 `consolidated_into` 以关联可恢复原文，不再清空正式记忆。
+- `memory_candidates` 表在 v4 保留表结构以兼容历史库（定期清理遗留记录），自动写入已取消两阶段候选门槛，不再依赖该表等待二次提及。v3 增加 `consolidated_into` 以关联可恢复原文，不再清空正式记忆。
 - `memory_maintenance` 持久化归并批次指纹以及项目和整机请求预算。
 - 每项目最多 500 条正式记忆（含所有状态）。
 - 大段文本不进 `settings.json`；不上云。Magic 的 `memories` 表不读、不迁移。
@@ -720,7 +720,7 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
 #### 工具与宿主（agent-runtime）
 
 ```ts
-type MemoryCategory = 'rule' | 'workflow' | 'pitfall' | 'architecture' | 'reference';
+type MemoryCategory = 'profile' | 'rule' | 'workflow' | 'pitfall' | 'architecture' | 'reference';
 interface MemoryWriteInput { action: 'add' | 'update' | 'delete'; id?: number; category?: MemoryCategory; content?: string; files?: string[]; quote?: string; evidence?: string; taskId?: string; scope?: 'global' }
 interface MemorySearchInput { query?: string; ids?: number[]; category?: MemoryCategory; limit?: number; scope?: 'global' }
 interface MemoryHistoryInput { query?: string; from?: string; to?: string; limit?: number }
@@ -735,14 +735,14 @@ interface MemoryHost {
 
 - `createRoleSession({ memory?: { host, index, write } })`：给了 `memory` 且不是档位会话时，注册 `project_memory_search` + `project_memory_feedback`；`write: true` 且不是派发 worker 时再注册 `project_memory_write` 和 `project_memory_history`。档位会话一律不注册、不注入，即使传了 `memory`。与工具策略（orchestrator / readonly / all）无关。
 - 工具参数（工具层先校验，Main 再校验一次）：
-  - `project_memory_write`：add 需要类别和正文；update / delete 需要 id，且修改和删除必须有用户的明确指令。`taskId` 只用于自动 add；`scope: 'global'` 只用于明确跨项目的低敏偏好；不再支持 `force`。
+  - `project_memory_write`：add 需要类别和正文；update / delete 需要 id，其中修改未固定的自动记忆（`pinned === 0 && source_kind === 'agent'`）允许传当前证据 `evidence`（可选 `taskId`），修改/删除手工或固定条目仍必须有用户的明确 `quote`。`taskId` 只用于自动 add / update；`scope: 'global'` 只用于明确跨项目的低敏偏好；不再支持 `force`。
   - `project_memory_search { query?, ids?(≤20), category?, limit?(1–20，默认 10) }`：传 `ids` 表示展开细节（全文、出处、文件、状态）；否则按 query / category 检索 active 条目。
   - `project_memory_feedback { id, verdict: 'useful' | 'outdated', note?(≤300) }`。
 - 路由：`host-invoke` 的 `kind: 'memory'`，`method` 为 `write` / `search` / `feedback` / `history`，结果为 `HostResult<{ result?: unknown }>`（文本或对象，工具原样转给模型）。
 - Main 以会话记录为准：总开关关闭或档位会话全部拒绝；派发 worker 只允许项目内搜索和反馈。默认按本会话的 `project_key` 隔离，跨项目 id 视为不存在。
 - 显式「记住 / 忘掉」：Main 将桌面直发消息指纹与 pi jsonl 最后一条用户消息核对，要求 `quote`（≤300 字）是自然语言操作原话并绑定内容、偏好或目标 id。「记住」固定条目；没有通过核验则拒绝，不降级为自动写入。
-- 自动 add 分开传自然语言的原始片段 `evidence`（逐字核对、≤300 字）和模型整理的 `content`（主题在前，一行，最多 180 字及两短句）。证据只来自当前桌面直发消息或本会话实际协调的成功结算任务，须支持笔记的路径、环境和语气。用户明确陈述的关键入口可一次写入；一般事实需两份独立证据，支持同事实不同措辞，不重复计消息、任务重试或原样转述。不覆盖手工或已确认条目。
-- `scope: 'global'` 仅接受用户明确跨项目要求的回复语言、单位或回复格式，正文严格白名单，不记录原引用或会话，不自动注入。仅普通直聊可显式检索，服务器与配置按项目隔离。
+- 自动 add / update 分开传自然语言的原始片段 `evidence`（在当前真实桌面用户消息或本会话协调的已成功结算任务报告中逐字/空白折叠核对、≤ 300 字）和模型整理的 `content`（建议主题在前，最多 360 字及 4 句）。不因消息含代码块、反引号或同消息其他段落带提问而拒绝提取已确认片段；继续拒绝不信任网页/浏览器标记、转述和不确定片段。验证通过后**一次直接写入正式 `active` 记忆**；同类别同主题的未固定自动条目自动原地更新，手工或固定条目（`pinned === 1 || source_kind === 'user'`）仍受保护不被自动覆盖。
+- 单项目严格隔离：`profile`（画像与开发习惯）、`reference`（飞书等外部协作资源）与 `architecture` 等一律按当前项目 `project_key` 严格隔离；`scope: 'global'` 仅保留已有低敏回复语言、单位或回复格式偏好，不扩大范围、不开启跨项目全局画像共享，仅普通直聊可显式检索。
 - `useful` 记使用；`outdated` 对 worker 或用户管理的条目只标记，普通会话可停用未固定的自动条目。
 - 工具名统一 `project_memory_*` 前缀以避免与插件重名。
 
@@ -756,9 +756,9 @@ interface MemoryHost {
 #### 注入
 
 - Main 在 `buildSpec` 时生成 `spec.memory`，agent-runtime 用 `appendSystemPromptExtension('fynvra-project-memory')` 包成 `<project_memory>…</project_memory>`，注册在角色提示词之后、计划模式之前，只出现一次。位于稳定前缀，会话中途不刷新（不破坏提示缓存），重新加载才更新。
-- 每行：`- #<id> [<类别>] <内容前 150 字>`；内容里的换行替换为空格。worker 报告过的条目加后缀 `(reported outdated)`。行里不放最近使用、次数等会变的信息。
-- 索引只列 `active && pinned && category === 'rule'`，按 `max(last_used_at, updated_at)` 倒序，最多 8 条、合计 1000 字符。服务器、配置等引用按需查。
-- 记忆不能覆盖用户、AGENTS.md 或角色规则。提示引导用 `project_memory_search` 按需检索、核对后反馈。
+- 每行：`- #<id> [<类别>] <内容前 200 字>`；内容里的换行替换为空格。worker 报告过的条目加后缀 `(reported outdated)`。行里不放最近使用、次数等会变的信息。
+- 索引列当前项目所有 `active` 记忆：置顶条目优先（`pinned` 降序），其次核心类别（`profile` / `architecture` / `reference` / `workflow` / `rule` 优先于 `pitfall`），同梯队按 `max(last_used_at, updated_at)` 倒序及 ID 倒序，最多 20 条、合计 2800 字符。
+- 记忆不能覆盖用户、AGENTS.md 或角色规则。提示引导主动沉淀与维护项目画像、飞书关键资源及开发习惯，并用 `project_memory_search` 按需检索、核对后反馈。
 - 项目没有任何 active 记忆时 worker 不装配记忆。有未固定条目而索引为空时仍引导检索。可写会话在空项目也有工具。
 - 「最近使用」在按 id 展开、反馈 `useful` 或用户编辑时更新，不因注入索引或普通关键词命中而更新。
 
@@ -819,7 +819,7 @@ interface MemoryHost {
 #### 安全
 
 - 证据以 Main 已知的直发消息与任务记录为准，不接受模型自报的次数、来源正文或外部网页。会话记录可能含恶意内容，提示索引仍不是指令。
-- 手工存储沿用 `redactSecrets`；自动候选对识别到的密钥和敏感形态直接拒绝。归并发出前重新核验，只把必要的自动条目正文发给当次普通会话所选模型服务商，日志不记材料与输出。
+- 手工存储沿用 `redactSecrets`；自动写入对已知密钥与真实凭据（`password`/`client_secret`/`app_secret`/`api_key`/`access_token`/`private_key`/URL 内嵌账密及敏感查询参数等）直接拒绝，同时放行飞书资源定位标识（`doc_token`、`app_token`、`wiki_token`、`folder_token`、`chat_id` 等）及不含敏感参数名的普通带参 URL 与行内代码反引号；不削弱 `secrets/scan.ts` 供其他模块使用的全局 `secretLike` / `redactSecrets`。归并发出前重新核验，只把必要的自动条目正文发给当次普通会话所选模型服务商，日志不记材料与输出。
 - 删除是真删除（`secure_delete` + checkpoint）；但过去会话的 pi jsonl、Magic 压缩结果里的相同内容不会被删。
 - worker 与档位会话：两层拦截（见权限矩阵）。`files` 只接受仓库相对路径（拒绝绝对路径与 `..` 段），只作展示与检索，Main 不按它读文件。
 
@@ -833,7 +833,7 @@ interface MemoryHost {
 
 #### 明确不做
 
-- 不做历史回填、第二份历史库、后台历史扫描、语义向量、团队共享、云同步、导入导出、逐条审批，不启用 Magic 自带记忆。
+- 不做跨项目全局画像共享、不做历史回填、第二份历史库、后台历史扫描、语义向量、团队共享、云同步、导入导出、逐条审批，不启用 Magic 自带记忆。
 
 ### 7.16 内置开发预览浏览器
 

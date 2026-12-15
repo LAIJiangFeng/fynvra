@@ -24,7 +24,8 @@ describe('parseMemoryListInput / parseMemoryClearInput', () => {
 });
 
 describe('parseMemoryCreateInput', () => {
-  it('合法入参：正文去首尾空白；每个类别都接受', () => {
+  it('合法入参：正文去首尾空白；每个类别（含 profile）都接受', () => {
+    expect(MEMORY_CATEGORIES).toContain('profile');
     for (const category of MEMORY_CATEGORIES) {
       expect(
         parseMemoryCreateInput({ workspaceId: ws, category, content: '  先 pnpm install ' })

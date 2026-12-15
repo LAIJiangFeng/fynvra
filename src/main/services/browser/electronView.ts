@@ -14,6 +14,7 @@ import {
   type WebContents,
   WebContentsView,
 } from 'electron';
+import { defaultZoomAlias, zoomLevelFor } from '../../windows/zoomShortcuts';
 import {
   type BrowserHostWindow,
   type BrowserImageHandle,
@@ -49,6 +50,11 @@ export function wrapElectronWindow(win: BrowserWindow): BrowserHostWindow {
     isDestroyed: () => win.isDestroyed(),
     getZoomFactor: () =>
       win.isDestroyed() || win.webContents.isDestroyed() ? 1 : win.webContents.getZoomFactor(),
+    getContentSize: () => {
+      if (win.isDestroyed() || typeof win.getContentBounds !== 'function') return undefined;
+      const { width, height } = win.getContentBounds();
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    },
     addChildView: (viewRaw) => {
       if (!win.isDestroyed()) win.contentView.addChildView(viewRaw as WebContentsView);
     },
@@ -56,6 +62,15 @@ export function wrapElectronWindow(win: BrowserWindow): BrowserHostWindow {
       if (!win.isDestroyed()) win.contentView.removeChildView(viewRaw as WebContentsView);
     },
   };
+}
+
+/** 将内置浏览器子视图重置为 100% 缩放并锁定双指捏合，避免分区残留或手势缩放导致坐标系错位 */
+export function resetBrowserViewZoom(wc: WebContents): void {
+  if (wc.isDestroyed()) return;
+  if (wc.getZoomLevel() !== 0) {
+    wc.setZoomLevel(0);
+  }
+  void Promise.resolve(wc.setVisualZoomLevelLimits(1, 1)).catch(() => undefined);
 }
 
 export function openExternalHttpUrl(url: string): Promise<void> {
@@ -97,9 +112,24 @@ export function createElectronBrowserView(
   });
 
   const wc = view.webContents;
+  resetBrowserViewZoom(wc);
 
-  // 焦点位于内置浏览器网页内部时，仍需捕获全局截图快捷键并把键盘焦点切回主界面
+  // 焦点位于内置浏览器网页内部时：
+  // 1. 屏蔽默认隐藏菜单对子视图的缩放加速键，并将全局缩放快捷键转发到宿主主窗口；
+  // 2. 捕获全局截图快捷键并把键盘焦点切回主界面。
   wc.on('before-input-event', (event, input) => {
+    wc.setIgnoreMenuShortcuts(defaultZoomAlias(input, process.platform) !== null);
+    const overrides = options?.getKeybindingOverrides?.();
+    const hostWin = findHostWindowForView(wc, view);
+    if (hostWin && !hostWin.webContents.isDestroyed()) {
+      const nextZoom = zoomLevelFor(input, hostWin.webContents.getZoomLevel(), overrides);
+      if (nextZoom !== null) {
+        event.preventDefault();
+        hostWin.webContents.setZoomLevel(nextZoom);
+        resetBrowserViewZoom(wc);
+        return;
+      }
+    }
     if (input.type !== 'keyDown' || input.isAutoRepeat === true) return;
     const chord = chordFromEvent({
       key: input.key,
@@ -111,17 +141,19 @@ export function createElectronBrowserView(
       isComposing: input.isComposing,
     });
     if (chord === null) return;
-    const bindings = resolveKeybindings(
-      options?.getKeybindingOverrides?.(),
-      keyPlatformOf(process.platform)
-    );
+    const bindings = resolveKeybindings(overrides, keyPlatformOf(process.platform));
     if (chord !== bindings['browser-capture']) return;
     event.preventDefault();
-    const hostWin = findHostWindowForView(wc, view);
     if (hostWin && !hostWin.webContents.isDestroyed()) {
       hostWin.webContents.focus();
     }
     events.onCaptureShortcut?.();
+  });
+
+  wc.on('dom-ready', () => resetBrowserViewZoom(wc));
+  wc.on('zoom-changed', (event) => {
+    event.preventDefault();
+    resetBrowserViewZoom(wc);
   });
 
   wc.on('will-navigate', (details) => {
@@ -156,9 +188,15 @@ export function createElectronBrowserView(
       isMainFrame: details.isMainFrame,
     });
   });
-  wc.on('did-navigate', (_event, url) => events.onNavigate(url));
+  wc.on('did-navigate', (_event, url) => {
+    resetBrowserViewZoom(wc);
+    events.onNavigate(url);
+  });
   wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-    if (isMainFrame) events.onNavigate(url);
+    if (isMainFrame) {
+      resetBrowserViewZoom(wc);
+      events.onNavigate(url);
+    }
   });
   wc.on('page-title-updated', (_event, title) => events.onTitleUpdated(title));
   wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -196,7 +234,12 @@ export function createElectronBrowserView(
       if (!wc.isDestroyed()) wc.closeDevTools();
     },
     isDevToolsOpened: () => (!wc.isDestroyed() ? wc.isDevToolsOpened() : false),
-    capturePage: async (opts) => wrapImage(await wc.capturePage(undefined, opts)),
+    capturePage: async (opts) => {
+      resetBrowserViewZoom(wc);
+      return wrapImage(
+        opts === undefined ? await wc.capturePage() : await wc.capturePage(undefined, opts)
+      );
+    },
     executeJavaScript: (code) =>
       wc.isDestroyed() ? Promise.resolve('') : wc.executeJavaScript(code, true),
     setProxy: (proxy) => partSession.setProxy(proxy),

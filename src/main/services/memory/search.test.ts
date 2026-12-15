@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildIndexText } from './indexText';
+import { buildIndexText, INDEX_MAX_CHARS, INDEX_MAX_ENTRIES } from './indexText';
 import { jaccard, rankDocs, tokenize } from './search';
 import type { MemoryRow } from './store';
 
@@ -80,9 +80,9 @@ function row(id: number, extra: Partial<MemoryRow> = {}): MemoryRow {
 }
 
 describe('buildIndexText', () => {
-  it('仅列 active 的固定规则，按最近时间排序，换行转为空格', () => {
+  it('列全部 active 条目：置顶优先、核心类别优先于 pitfall，再按最近时间与 ID 倒序，换行转为空格', () => {
     const text = buildIndexText([
-      row(1, { category: 'pitfall', pinned: 1 }),
+      row(1, { category: 'pitfall', pinned: 1, updated_at: 10 }),
       row(2, { category: 'rule', pinned: 1, updated_at: 5 }),
       row(3, {
         category: 'rule',
@@ -92,26 +92,31 @@ describe('buildIndexText', () => {
         content: 'line1\nline2',
         flagged_at: 7,
       }),
-      row(4, { category: 'reference', pinned: 1 }),
+      row(4, { category: 'reference', pinned: 1, updated_at: 4 }),
       row(5, { status: 'disabled', pinned: 1 }),
-      row(6, { category: 'rule' }),
+      row(6, { category: 'profile', updated_at: 20 }),
+      row(7, { category: 'pitfall', updated_at: 30 }),
     ]);
     expect(text.split('\n')).toEqual([
       '- #3 [rule] line1 line2 (reported outdated)',
       '- #2 [rule] entry 2',
+      '- #4 [reference] entry 4',
+      '- #1 [pitfall] entry 1',
+      '- #6 [profile] entry 6',
+      '- #7 [pitfall] entry 7',
     ]);
   });
 
-  it('每行最多 150 字正文，总索引不超过 8 行、1000 字', () => {
+  it('每行最多 200 字正文，总索引不超过 20 行、2800 字', () => {
     const long = buildIndexText([row(1, { pinned: 1, content: '长'.repeat(300) })]);
-    expect(long).toBe(`- #1 [rule] ${'长'.repeat(150)}`);
+    expect(long).toBe(`- #1 [rule] ${'长'.repeat(200)}`);
 
-    const many = buildIndexText(Array.from({ length: 70 }, (_, i) => row(i + 1, { pinned: 1 })));
-    expect(many.split('\n')).toHaveLength(8);
+    const many = buildIndexText(Array.from({ length: 70 }, (_, i) => row(i + 1)));
+    expect(many.split('\n')).toHaveLength(INDEX_MAX_ENTRIES);
 
     const big = buildIndexText(
-      Array.from({ length: 50 }, (_, i) => row(i + 1, { pinned: 1, content: 'x'.repeat(150) }))
+      Array.from({ length: 50 }, (_, i) => row(i + 1, { pinned: 1, content: 'x'.repeat(200) }))
     );
-    expect(big.length).toBeLessThanOrEqual(1000);
+    expect(big.length).toBeLessThanOrEqual(INDEX_MAX_CHARS);
   });
 });

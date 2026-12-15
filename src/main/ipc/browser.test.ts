@@ -161,6 +161,7 @@ describe('browser IPC handlers', () => {
         workspaceId: 'ws-1',
         visible: true,
         bounds: { x: 10, y: 20, width: 300, height: 400 },
+        viewport: { width: 1280, height: 800 },
       })
     ).toEqual({ ok: true });
     expect(fakeService.setBounds).toHaveBeenCalledWith(
@@ -168,8 +169,17 @@ describe('browser IPC handlers', () => {
         workspaceId: 'ws-1',
         visible: true,
         bounds: { x: 10, y: 20, width: 300, height: 400 },
+        viewport: { width: 1280, height: 800 },
       })
     );
+    expect(
+      await invoke(IPC_CHANNELS.BROWSER_SET_BOUNDS, {
+        workspaceId: 'ws-1',
+        visible: true,
+        bounds: { x: 10, y: 20, width: 300, height: 400 },
+        viewport: { width: 0, height: 800 },
+      })
+    ).toMatchObject({ ok: false });
     expect(await invoke(IPC_CHANNELS.BROWSER_CAPTURE, { workspaceId: 'ws-1' })).toEqual({
       ok: true,
       image: { data: 'abc', mimeType: 'image/png' },

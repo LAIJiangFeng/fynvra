@@ -171,6 +171,7 @@ export function registerBrowserHandlers(browser: () => BrowserService = getBrows
         ownerWindow: win ? wrapElectronWindow(win) : null,
         visible: input.visible,
         ...(input.bounds ? { bounds: input.bounds } : {}),
+        ...(input.viewport ? { viewport: input.viewport } : {}),
       });
       return { ok: true };
     } catch (error) {

@@ -131,6 +131,38 @@ describe('project_memory_write', () => {
     );
   });
 
+  it('accepts profile category and automatic update with evidence / taskId', async () => {
+    const host = memoryHost();
+    const added = await run(host, MEMORY_WRITE_TOOL_NAME, {
+      action: 'add',
+      category: 'profile',
+      content: '本地开发习惯：微服务在 IDEA 直接启动',
+      evidence: '我平时微服务都在 IDEA 直接启动',
+    });
+    expect(added.isError).toBe(false);
+    const updated = await run(host, MEMORY_WRITE_TOOL_NAME, {
+      action: 'update',
+      id: 3,
+      category: 'reference',
+      content: '飞书表格：app_token 为 bascn123',
+      evidence: '飞书表格改成了 bascn123',
+      taskId: 'task_xyz',
+    });
+    expect(updated.isError).toBe(false);
+    expect(host.write).toHaveBeenNthCalledWith(
+      2,
+      {
+        action: 'update',
+        id: 3,
+        category: 'reference',
+        content: '飞书表格：app_token 为 bascn123',
+        evidence: '飞书表格改成了 bascn123',
+        taskId: 'task_xyz',
+      },
+      undefined
+    );
+  });
+
   it('passes update and delete', async () => {
     const host = memoryHost();
     await run(host, MEMORY_WRITE_TOOL_NAME, { action: 'update', id: 3, files: ['a.ts'] });
@@ -161,8 +193,13 @@ describe('project_memory_write', () => {
     [{ action: 'add', category: 'rule', content: 'x', files: ['C:/x'] }, 'repo-relative'],
     [{ action: 'update', content: 'x' }, 'update needs id'],
     [{ action: 'update', id: 1, quote: 'q' }, 'at least one of'],
+    [
+      { action: 'update', id: 1, content: 'x', quote: 'q', evidence: 'e' },
+      'evidence is only for automatic',
+    ],
     [{ action: 'delete' }, 'delete needs id'],
     [{ action: 'add', category: 'rule', content: 'x', taskId: 'fake' }, 'invalid taskId'],
+    [{ action: 'delete', id: 1, taskId: 'task_abc' }, 'invalid taskId'],
     [
       { action: 'add', category: 'rule', content: 'x', taskId: 'task_abc', scope: 'global' },
       'invalid taskId',

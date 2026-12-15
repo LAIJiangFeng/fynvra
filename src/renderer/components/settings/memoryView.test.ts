@@ -23,8 +23,10 @@ describe('groupMemories', () => {
       memory({ id: 3, updatedAt: 1 }),
       memory({ id: 4, status: 'disabled', updatedAt: 5 }),
       memory({ id: 5, updatedAt: 2 }),
+      memory({ id: 6, category: 'profile', updatedAt: 3 }),
     ]);
-    expect(groups.map((group) => group.category)).toEqual(['rule', 'reference']);
-    expect(groups[0]?.items.map((item) => item.id)).toEqual([5, 3, 4, 2]);
+    expect(groups.map((group) => group.category)).toEqual(['profile', 'rule', 'reference']);
+    expect(groups[0]?.items.map((item) => item.id)).toEqual([6]);
+    expect(groups[1]?.items.map((item) => item.id)).toEqual([5, 3, 4, 2]);
   });
 });

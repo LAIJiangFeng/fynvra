@@ -249,7 +249,13 @@ export interface ConfigHost {
 }
 
 /** 项目记忆的类别 */
-export type MemoryCategory = 'rule' | 'workflow' | 'pitfall' | 'architecture' | 'reference';
+export type MemoryCategory =
+  | 'profile'
+  | 'rule'
+  | 'workflow'
+  | 'pitfall'
+  | 'architecture'
+  | 'reference';
 
 /** project_memory_write 的入参（已按 action 校验并规范化） */
 export interface MemoryWriteInput {

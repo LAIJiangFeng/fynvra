@@ -559,7 +559,7 @@ export function FileWorkspace({
           ))}
           {diffTabs.map((tab) => (
             <div key={tab.id} {...paneProps(diffId === tab.id)}>
-              <DiffTabPane tab={tab} />
+              <DiffTabPane tab={tab} active={diffId === tab.id} />
             </div>
           ))}
           {terminals.map((tab) => (

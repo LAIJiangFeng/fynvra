@@ -3,6 +3,7 @@ import type {
   BrowserBounds,
   BrowserDomSnapshot,
   BrowserStateView,
+  BrowserViewportSize,
 } from '@shared/types/browser';
 import type { ChatImage } from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
@@ -19,6 +20,7 @@ export interface BrowserApi {
     workspaceId: string;
     visible: boolean;
     bounds?: BrowserBounds;
+    viewport?: BrowserViewportSize;
   }): Promise<IpcResult>;
   capture(workspaceId: string): Promise<IpcResult<{ image: ChatImage }>>;
   snapshotDom(workspaceId: string): Promise<IpcResult<{ snapshot: BrowserDomSnapshot }>>;

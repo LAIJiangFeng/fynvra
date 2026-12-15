@@ -2,20 +2,29 @@ import { lastTouched, type MemoryRow } from './store';
 
 // 注入用的索引文本（ARCHITECTURE §7.15「注入」）：纯函数，行里不放会变的信息，保住提示缓存。
 
-export const INDEX_MAX_ENTRIES = 8;
-export const INDEX_MAX_CHARS = 1000;
-const LINE_CONTENT_CHARS = 150;
+export const INDEX_MAX_ENTRIES = 20;
+export const INDEX_MAX_CHARS = 2800;
+const LINE_CONTENT_CHARS = 200;
 
 type IndexRow = Pick<
   MemoryRow,
   'id' | 'category' | 'content' | 'status' | 'pinned' | 'flagged_at' | 'last_used_at' | 'updated_at'
 >;
 
-/** 只注入少量仍有效的固定约定，其余内容按需检索。 */
+/** 类别梯队：画像、架构、外部资源、流程与约定优先于细节踩坑 */
+const categoryRank = (category: MemoryRow['category']): number => (category === 'pitfall' ? 1 : 0);
+
+/** 注入当前项目的高优先级有效记忆（置顶优先，核心类别优先，按最近触达与 ID 倒序）。 */
 export function buildIndexText(rows: readonly IndexRow[]): string {
   const active = rows
-    .filter((row) => row.status === 'active' && row.pinned === 1 && row.category === 'rule')
-    .sort((a, b) => lastTouched(b) - lastTouched(a) || b.id - a.id);
+    .filter((row) => row.status === 'active')
+    .sort(
+      (a, b) =>
+        b.pinned - a.pinned ||
+        categoryRank(a.category) - categoryRank(b.category) ||
+        lastTouched(b) - lastTouched(a) ||
+        b.id - a.id
+    );
   const lines: string[] = [];
   let chars = 0;
   for (const row of active) {

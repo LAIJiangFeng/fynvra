@@ -1,8 +1,15 @@
-import { appendChatFiles } from '@shared/types/chat';
+import type { Message } from '@fynvra/core';
+import {
+  appendChatFiles,
+  ORCHESTRATION_NOTICE_PREFIX,
+  type SessionSummary,
+} from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
+import { wakePrompt } from '../../../main/services/agentHost/coordinatorWake';
 import { translatorOf } from '../../i18n';
 import type { TimelineMessage } from '../../stores/sessions/reducer';
 import { buildTimelineRows, type TimelineRow } from '../../stores/sessions/timeline';
+import { buildWorkerIdentityIndex } from './orchestrationNotice';
 import {
   buildNavTicks,
   buildUserNavEntries,
@@ -10,6 +17,7 @@ import {
   formatNavTime,
   MAX_NAV_TICKS,
   resolveActiveUserEntry,
+  selectVisibleUserNavEntries,
   summarizeUserMessage,
 } from './userMessageNav';
 
@@ -103,6 +111,7 @@ describe('buildUserNavEntries', () => {
       turnStartIndex: 1,
       targetRowIndex: 1,
       folded: false,
+      fromWorker: false,
     });
     expect(entries[1]).toMatchObject({
       ordinal: 2,
@@ -111,6 +120,184 @@ describe('buildUserNavEntries', () => {
       turnStartIndex: 3,
       targetRowIndex: 3,
       folded: false,
+      fromWorker: false,
+    });
+  });
+
+  it('编排唤醒通知标记为 fromWorker 且显示本地化摘要，过滤后重排用户序号并保持原行索引', () => {
+    const workerMsg: Message = {
+      id: 'm_w1',
+      runId: 'run_1',
+      dispatchId: 'd_1',
+      from: 'session_w1',
+      to: 'session_coord',
+      type: 'worker_done',
+      subject: 'succeeded',
+      body: '已实现开关并补充测试。',
+      createdAt: 1,
+    };
+    const wakeText = wakePrompt([workerMsg]);
+    expect(wakeText.startsWith(ORCHESTRATION_NOTICE_PREFIX)).toBe(true);
+
+    const messages: TimelineMessage[] = [
+      userMsg('u1', '第一项需求'),
+      assistantMsg('a1', '收到，已派发'),
+      userMsg('w1', wakeText),
+      assistantMsg('a2', '已验收合并'),
+      userMsg('u2', '第二项需求'),
+      assistantMsg('a3', '完成'),
+    ];
+    const rows = buildTimelineRows(messages, {
+      compactReadonlyTools: true,
+      foldHistoryTurns: true,
+      openTurns: new Set(['u1']),
+      lastTurnActive: false,
+    });
+    const titles = new Map([['d_1', '实现导航过滤']]);
+    const allEntries = buildUserNavEntries(rows, t, new Date(2026, 11, 9, 10, 0).getTime(), titles);
+
+    expect(allEntries).toHaveLength(3);
+    expect(allEntries[1]).toMatchObject({
+      ordinal: 2,
+      messageId: 'w1',
+      fromWorker: true,
+      folded: true,
+    });
+    expect(allEntries[1]?.preview).toBe('Worker 完成汇报 · 实现导航过滤：已实现开关并补充测试。');
+    expect(allEntries[1]?.preview).not.toContain('Fynvra orchestration');
+
+    // 默认隐藏 Worker：仅保留用户消息并重新编号为 1..2，原跳转行索引与折叠态不变
+    const ownOnly = selectVisibleUserNavEntries(allEntries, false);
+    expect(ownOnly.map((entry) => [entry.ordinal, entry.messageId, entry.targetRowIndex])).toEqual([
+      [1, 'u1', 1],
+      [2, 'u2', 4],
+    ]);
+
+    // 切换开启「含 Worker」：原样返回全部条目并保留准确的跳转行索引
+    const withWorker = selectVisibleUserNavEntries(allEntries, true);
+    expect(
+      withWorker.map((entry) => [
+        entry.ordinal,
+        entry.messageId,
+        entry.targetRowIndex,
+        entry.fromWorker,
+      ])
+    ).toEqual([
+      [1, 'u1', 1, false],
+      [2, 'w1', 3, true],
+      [3, 'u2', 4, false],
+    ]);
+  });
+
+  it('传入多源 WorkerIdentityIndex 时生成 workerLabel、detailPreview 与工作流标记', () => {
+    const roles = [
+      { id: 'dev', name: '开发工程师' },
+      { id: 'tester', name: '测试工程师' },
+    ];
+    const archivedSessions: SessionSummary[] = [
+      {
+        id: 'session_dev_1',
+        workspaceId: 'ws_1',
+        roleId: 'dev',
+        title: '实现导航过滤',
+        cwd: '/repo',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 2,
+        approvalMode: 'auto-edits',
+        archivedAt: 10,
+      },
+    ];
+    const dispatchMsg = assistantMsg('a1', '已派发');
+    dispatchMsg.toolCalls = [
+      {
+        id: 'tc_wf',
+        name: 'dispatch_task',
+        args: { title: '回归验证', workflow: '标准开发' },
+        status: 'done',
+        output: [
+          '## Task dispatched',
+          '- task_id: `task_wf`',
+          '- dispatch_id: `d_wf_n1`',
+          '- title: 回归验证',
+          '- role: tester',
+          '- workflow 标准开发 · 测试 [tester] · rounds 0/2',
+          '- nodes:',
+          '  - running · 测试 · role: tester · dispatch_id: `d_wf_n1`',
+        ].join('\n'),
+      },
+    ];
+    const index = buildWorkerIdentityIndex({
+      archivedSessions,
+      messages: [dispatchMsg],
+      roles,
+    });
+
+    const doneWake = wakePrompt([
+      {
+        id: 'm1',
+        runId: 'run_1',
+        dispatchId: 'd_retry',
+        from: 'session_dev_1',
+        to: 's_coord',
+        type: 'worker_done',
+        subject: 'succeeded',
+        body: '已实现开关并补充测试。',
+        createdAt: 1,
+      },
+    ]);
+    const questionWake = wakePrompt([
+      {
+        id: 'm2',
+        runId: 'run_1',
+        dispatchId: 'd_wf_n1',
+        from: 'session_gone',
+        to: 's_coord',
+        type: 'question',
+        body: '[Workflow "标准开发" · node "测试"] 是否需要跑全量？',
+        createdAt: 2,
+      },
+    ]);
+
+    const rows = buildTimelineRows(
+      [
+        userMsg('u1', '开始'),
+        dispatchMsg,
+        userMsg('w_done', doneWake),
+        assistantMsg('a2', '已合并'),
+        userMsg('w_q', questionWake),
+      ],
+      {
+        compactReadonlyTools: true,
+        foldHistoryTurns: false,
+        openTurns: new Set(),
+        lastTurnActive: false,
+      }
+    );
+
+    const entries = buildUserNavEntries(
+      rows,
+      t,
+      new Date(2026, 11, 9, 10, 0).getTime(),
+      index,
+      roles
+    );
+    expect(entries).toHaveLength(3);
+    expect(entries[1]).toMatchObject({
+      messageId: 'w_done',
+      fromWorker: true,
+      workerLabel: '开发工程师 · 实现导航过滤',
+      detailPreview: '完成汇报 · 成功：已实现开关并补充测试。',
+      preview: '【开发工程师 · 实现导航过滤】完成汇报：已实现开关并补充测试。',
+    });
+    expect(entries[1]?.isWorkflow).toBeUndefined();
+    expect(entries[2]).toMatchObject({
+      messageId: 'w_q',
+      fromWorker: true,
+      isWorkflow: true,
+      workerLabel: '标准开发 · 测试 · 回归验证',
+      detailPreview: '提问 · 等待答复：是否需要跑全量？',
+      preview: '【标准开发 · 测试 · 回归验证】提问：是否需要跑全量？',
     });
   });
 
@@ -152,6 +339,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 1,
       targetRowIndex: 1,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 2,
@@ -161,6 +349,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 4,
       targetRowIndex: 4,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 3,
@@ -170,6 +359,7 @@ describe('resolveActiveUserEntry', () => {
       turnStartIndex: 8,
       targetRowIndex: 8,
       folded: false,
+      fromWorker: false,
     },
   ];
 
@@ -204,6 +394,7 @@ describe('filterUserNavEntries', () => {
       turnStartIndex: 0,
       targetRowIndex: 0,
       folded: false,
+      fromWorker: false,
     },
     {
       ordinal: 2,
@@ -213,13 +404,28 @@ describe('filterUserNavEntries', () => {
       turnStartIndex: 2,
       targetRowIndex: 2,
       folded: false,
+      fromWorker: false,
+    },
+    {
+      ordinal: 3,
+      messageId: 'w1',
+      preview: '【开发工程师 · 端口对齐】完成汇报：已更新配置',
+      workerLabel: '开发工程师 · 端口对齐',
+      detailPreview: '完成汇报 · 成功：已更新配置',
+      timeText: '1:08',
+      turnStartIndex: 4,
+      targetRowIndex: 4,
+      folded: false,
+      fromWorker: true,
     },
   ];
 
-  it('支持关键词大小写无关匹配和序号精确匹配', () => {
-    expect(filterUserNavEntries(entries, '  ')).toHaveLength(2);
+  it('支持关键词大小写无关匹配、Worker 身份匹配和序号精确匹配', () => {
+    expect(filterUserNavEntries(entries, '  ')).toHaveLength(3);
     expect(filterUserNavEntries(entries, 'settings').map((e) => e.messageId)).toEqual(['u1']);
     expect(filterUserNavEntries(entries, '2').map((e) => e.messageId)).toEqual(['u2']);
+    expect(filterUserNavEntries(entries, '开发工程师').map((e) => e.messageId)).toEqual(['w1']);
+    expect(filterUserNavEntries(entries, '端口对齐').map((e) => e.messageId)).toEqual(['w1']);
   });
 });
 
@@ -233,6 +439,7 @@ describe('buildNavTicks', () => {
       turnStartIndex: idx * 2,
       targetRowIndex: idx * 2,
       folded: false,
+      fromWorker: false,
     }));
   }
 

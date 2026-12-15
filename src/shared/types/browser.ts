@@ -64,6 +64,11 @@ export interface BrowserBounds {
   height: number;
 }
 
+export interface BrowserViewportSize {
+  width: number;
+  height: number;
+}
+
 export type BrowserAction =
   | 'back'
   | 'forward'
@@ -104,6 +109,10 @@ function onlyKeys(record: Record<string, unknown>, allowed: readonly string[]): 
 
 function isBoundNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_BOUND_PX;
+}
+
+function isPositiveBoundNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_BOUND_PX;
 }
 
 /**
@@ -216,19 +225,43 @@ export function parseBrowserActionInput(
   return { workspaceId, action: record.action as BrowserAction };
 }
 
-export function parseBrowserBoundsInput(
-  raw: unknown
-): { workspaceId: string; visible: boolean; bounds?: BrowserBounds } | null {
+export function parseBrowserBoundsInput(raw: unknown): {
+  workspaceId: string;
+  visible: boolean;
+  bounds?: BrowserBounds;
+  viewport?: BrowserViewportSize;
+} | null {
   const record = asRecord(raw);
-  if (!record || !onlyKeys(record, ['workspaceId', 'visible', 'bounds'])) return null;
+  if (!record || !onlyKeys(record, ['workspaceId', 'visible', 'bounds', 'viewport'])) return null;
   const workspaceId = parseWorkspaceId(record.workspaceId);
   if (!workspaceId || typeof record.visible !== 'boolean') return null;
-  if (record.bounds === undefined) return { workspaceId, visible: record.visible };
-  const boundsRecord = asRecord(record.bounds);
-  if (!boundsRecord || !onlyKeys(boundsRecord, ['x', 'y', 'width', 'height'])) return null;
-  const { x, y, width, height } = boundsRecord;
-  if (!isBoundNumber(x) || !isBoundNumber(y) || !isBoundNumber(width) || !isBoundNumber(height)) {
-    return null;
+
+  let bounds: BrowserBounds | undefined;
+  if (record.bounds !== undefined) {
+    const boundsRecord = asRecord(record.bounds);
+    if (!boundsRecord || !onlyKeys(boundsRecord, ['x', 'y', 'width', 'height'])) return null;
+    const { x, y, width, height } = boundsRecord;
+    if (!isBoundNumber(x) || !isBoundNumber(y) || !isBoundNumber(width) || !isBoundNumber(height)) {
+      return null;
+    }
+    bounds = { x, y, width, height };
   }
-  return { workspaceId, visible: record.visible, bounds: { x, y, width, height } };
+
+  let viewport: BrowserViewportSize | undefined;
+  if (record.viewport !== undefined) {
+    const viewportRecord = asRecord(record.viewport);
+    if (!viewportRecord || !onlyKeys(viewportRecord, ['width', 'height'])) return null;
+    const { width, height } = viewportRecord;
+    if (!isPositiveBoundNumber(width) || !isPositiveBoundNumber(height)) {
+      return null;
+    }
+    viewport = { width, height };
+  }
+
+  return {
+    workspaceId,
+    visible: record.visible,
+    ...(bounds ? { bounds } : {}),
+    ...(viewport ? { viewport } : {}),
+  };
 }

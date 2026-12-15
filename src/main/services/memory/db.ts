@@ -84,6 +84,43 @@ const MIGRATIONS: readonly string[] = [
   ALTER TABLE memories ADD COLUMN consolidated_into INTEGER;
   CREATE INDEX memories_consolidated_into ON memories (project_key, consolidated_into);
   `,
+  // v3 -> v4：无损重建 memories 表，放宽 category CHECK 约束以支持 profile 类别，并完整保留已有记忆数据与 ID。
+  `
+  CREATE TABLE memories_v4 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_key TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('profile', 'rule', 'workflow', 'pitfall', 'architecture', 'reference')),
+    content TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled', 'expired')),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('user', 'agent', 'extraction')),
+    source_session_id TEXT,
+    source_task_id TEXT,
+    source_workspace_id TEXT,
+    source_title TEXT,
+    evidence TEXT,
+    files TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    flagged_at INTEGER,
+    flag_note TEXT,
+    flagged_by_session TEXT,
+    disabled_reason TEXT,
+    status_changed_at INTEGER,
+    promoted_at INTEGER,
+    consolidated_into INTEGER,
+    UNIQUE (project_key, content_hash)
+  );
+  INSERT INTO memories_v4 (id, project_key, category, content, content_hash, status, pinned, source_kind, source_session_id, source_task_id, source_workspace_id, source_title, evidence, files, created_at, updated_at, last_used_at, use_count, flagged_at, flag_note, flagged_by_session, disabled_reason, status_changed_at, promoted_at, consolidated_into)
+  SELECT id, project_key, category, content, content_hash, status, pinned, source_kind, source_session_id, source_task_id, source_workspace_id, source_title, evidence, files, created_at, updated_at, last_used_at, use_count, flagged_at, flag_note, flagged_by_session, disabled_reason, status_changed_at, promoted_at, consolidated_into FROM memories;
+  DROP TABLE memories;
+  ALTER TABLE memories_v4 RENAME TO memories;
+  CREATE INDEX memories_project_status ON memories (project_key, status);
+  CREATE INDEX memories_consolidated_into ON memories (project_key, consolidated_into);
+  `,
 ];
 
 export const MEMORY_DB_VERSION = MIGRATIONS.length;

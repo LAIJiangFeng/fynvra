@@ -2,9 +2,7 @@ import type { SessionProfile } from '@fynvra/core';
 import {
   admissibleExcerpt,
   admissibleFact,
-  candidateEvidence,
   compatibleFacts,
-  criticalFact,
   directiveBody,
   factParts,
   GLOBAL_KEY,
@@ -90,6 +88,12 @@ const detail = (row: MemoryRow) => ({
 });
 
 const notFound = (id: number) => `memory #${id} not found in this project`;
+
+/** 构造证据出处定位标识 */
+const witnessLocator = (caller: MemoryCaller, witness: MemoryWitness): string =>
+  witness.sourceTaskId
+    ? `task:${witness.sourceTaskId}/${witness.id}`
+    : `message:${witness.sourceSessionId ?? caller.sessionId}:${witness.id}`;
 
 function storeError(error: unknown, id?: number): string {
   if (!(error instanceof MemoryStoreError)) {
@@ -214,7 +218,51 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
     }
 
     const category = input.category;
-    if (input.action !== 'add' || global) return reject('an explicit user quote is required');
+    if (global || (input.action !== 'add' && input.action !== 'update')) {
+      return reject('an explicit user quote is required');
+    }
+
+    // 自动更新仅限本项目内未固定的自动条目（pinned === 0 && source_kind === 'agent'），且须提供当前会话证据
+    if (input.action === 'update') {
+      const existing = input.id === undefined ? undefined : store.get(projectKey, input.id);
+      if (!existing) return reject(notFound(input.id ?? 0));
+      if (existing.pinned !== 0 || existing.source_kind !== 'agent') {
+        return reject('an explicit user quote is required');
+      }
+      const nextContent = content ?? existing.content;
+      const nextFiles = input.files ?? parseFiles(existing.files);
+      const excerpt =
+        witness && input.evidence
+          ? verifiedExcerpt(witness, nextContent, input.evidence)
+          : undefined;
+      if (
+        !witness ||
+        !excerpt ||
+        !admissibleFact(nextContent, nextFiles, store) ||
+        !admissibleExcerpt(excerpt, store) ||
+        files.some((file) => !excerpt.replace(/\\/gu, '/').includes(file))
+      ) {
+        return reject(
+          'no verifiable, concise project fact in the current user message or settled task report'
+        );
+      }
+      const updated = store.transaction(() => {
+        const next = store.update(projectKey, existing.id, {
+          ...(content !== undefined ? { content } : {}),
+          ...(category !== undefined ? { category } : {}),
+          ...(input.files !== undefined ? { files: input.files } : {}),
+          sourceKind: 'agent',
+          sourceSessionId: witness.sourceSessionId ?? caller.sessionId,
+          sourceTaskId: witness.sourceTaskId,
+          sourceWorkspaceId: caller.workspaceId,
+          evidence: witnessLocator(caller, witness),
+          clearFlag: true,
+        });
+        return store.setStatus(projectKey, next.id, 'active');
+      });
+      return { ok: true, result: { status: 'updated', memory: detail(updated) } };
+    }
+
     const excerpt =
       witness && content ? verifiedExcerpt(witness, content, input.evidence) : undefined;
     if (
@@ -238,12 +286,14 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       const topic = factParts(content)?.topic;
       if (
         existing ||
-        store
-          .all(projectKey)
-          .some(
-            (row) =>
-              (row.pinned || row.source_kind === 'user') && factParts(row.content)?.topic === topic
-          )
+        (topic !== undefined &&
+          store
+            .all(projectKey)
+            .some(
+              (row) =>
+                (row.pinned === 1 || row.source_kind === 'user') &&
+                factParts(row.content)?.topic === topic
+            ))
       )
         return reject(
           'an existing user-confirmed or inactive entry must not be replaced automatically'
@@ -257,23 +307,46 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
             jaccard(row.content, content) >= 0.75
         );
       if (equivalent) return { ok: true, result: { status: 'exists', memory: brief(equivalent) } };
-      const promotion = criticalFact(category, content, witness, excerpt)
-        ? { evidence: `message:${caller.sessionId}:${witness.id}`, key: hash }
-        : candidateEvidence(store, projectKey, category, content, witness, excerpt, ctx.now());
-      if (!promotion) return { ok: true, result: { status: 'candidate' } };
+      const evidenceLocator = witnessLocator(caller, witness);
+      // 同类别同主题的未固定自动条目直接原地更新，不新增重复条目
+      if (topic !== undefined) {
+        const sameTopic = store
+          .byStatus(projectKey, 'active')
+          .find(
+            (row) =>
+              row.pinned === 0 &&
+              row.source_kind === 'agent' &&
+              row.category === category &&
+              factParts(row.content)?.topic === topic
+          );
+        if (sameTopic) {
+          const updated = store.update(projectKey, sameTopic.id, {
+            content,
+            files,
+            evidence: evidenceLocator,
+            sourceKind: 'agent',
+            sourceSessionId: witness.sourceSessionId ?? caller.sessionId,
+            sourceTaskId: witness.sourceTaskId,
+            sourceWorkspaceId: caller.workspaceId,
+            clearFlag: true,
+          });
+          return { ok: true, result: { status: 'updated', memory: detail(updated) } };
+        }
+      }
+      // 经当前会话或已结算任务核验通过后，一次直接写入正式记忆库
       const row = store.insert(projectKey, {
         category,
         content,
         files,
-        evidence: promotion.evidence,
+        evidence: evidenceLocator,
         sourceKind: 'agent',
-        sourceSessionId: witness.sourceSessionId,
+        sourceSessionId: witness.sourceSessionId ?? caller.sessionId,
         sourceTaskId: witness.sourceTaskId,
         sourceWorkspaceId: caller.workspaceId,
       });
       store.db
         .prepare('DELETE FROM memory_candidates WHERE project_key = ? AND fact_key = ?')
-        .run(projectKey, promotion.key);
+        .run(projectKey, hash);
       return { ok: true, result: { status: 'added', memory: detail(row) } };
     });
   }

@@ -5,10 +5,13 @@ import {
   GitCompareArrows,
   Loader2,
   RefreshCw,
+  Search,
 } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { PreviewFindBar } from '@/components/files/PreviewFindBar';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
+import { matchAction } from '@/lib/keybindings';
 import { cn } from '@/lib/utils';
 import type { DiffTab } from '@/stores/diffTabs';
 import { loadSourceDiff, useSourceDiff } from '@/stores/sessionChanges';
@@ -18,21 +21,53 @@ import { LazyDiffBody, LineCounts, PathText, STATUS_MARK } from './diffView';
 import { shortSha } from './format';
 
 /** 已打开的 diff 与文件编辑器一样，切换标签时保持挂载和滚动位置。 */
-export function DiffTabPane({ tab }: { tab: DiffTab }) {
+export function DiffTabPane({ tab, active }: { tab: DiffTab; active: boolean }) {
   const entry = useSourceDiff(tab.source);
   const t = useT();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findSignal, setFindSignal] = useState(0);
+
   const data = entry?.status === 'ready' ? entry.data : undefined;
-  const section = tab.section === 'uncommitted' ? data?.uncommitted : data;
+  const availableData =
+    data && (!('availability' in data) || data.availability === 'available') ? data : undefined;
+  const section = tab.section === 'uncommitted' ? availableData?.uncommitted : availableData;
   const patch = section?.diff ?? '';
   // 类型变更可能为同一路径生成删除 + 新增两段 patch，两段都要显示。
   const files = useMemo(
     () => parseUnifiedDiff(patch).filter((file) => file.path === tab.path),
     [patch, tab.path]
   );
+  const unavailable =
+    !availableData || (tab.section === 'uncommitted' && !availableData.uncommitted.available);
+  const canFind = !unavailable && files.length > 0;
+
+  const openFind = useEffectEvent((event: KeyboardEvent) => {
+    if (!canFind) return;
+    event.preventDefault();
+    setFindOpen(true);
+    setFindSignal((signal) => signal + 1);
+  });
 
   useEffect(() => {
     if (!entry) void loadSourceDiff(tab.source);
   }, [entry, tab.source]);
+
+  // 标签失活或无可查找内容时自动关闭查找条并清理高亮
+  useEffect(() => {
+    if (!active || !canFind) setFindOpen(false);
+  }, [active, canFind]);
+
+  useEffect(() => {
+    if (!active || !canFind) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!matchAction(event, 'find-in-file')) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      openFind(event);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [active, canFind]);
 
   if (!entry || entry.status === 'loading') {
     return <PanelMessage icon={Loader2} spin title={t('orchestration.loadingDiff')} />;
@@ -75,7 +110,7 @@ export function DiffTabPane({ tab }: { tab: DiffTab }) {
   const status = summary?.status ?? tab.status;
   const mark = STATUS_MARK[status];
   const oldPath = file ? file.oldPath : tab.oldPath;
-  const unavailable = tab.section === 'uncommitted' && !entry.data.uncommitted.available;
+  const uncommittedUnavailable = tab.section === 'uncommitted' && !entry.data.uncommitted.available;
 
   return (
     <section aria-label={tab.path} className="flex min-h-0 flex-1 flex-col">
@@ -98,6 +133,20 @@ export function DiffTabPane({ tab }: { tab: DiffTab }) {
             <PathText path={tab.path} />
           </span>
           {summary && <LineCounts file={summary} />}
+          {canFind && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t('files.find.button')}
+              title={t('files.find.buttonHint')}
+              onClick={() => {
+                setFindOpen(true);
+                setFindSignal((signal) => signal + 1);
+              }}
+            >
+              <Search />
+            </Button>
+          )}
           <Button
             size="icon-xs"
             variant="ghost"
@@ -140,25 +189,35 @@ export function DiffTabPane({ tab }: { tab: DiffTab }) {
           </span>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">
-        {unavailable || files.length === 0 ? (
-          <PanelMessage
-            icon={GitCompareArrows}
-            title={t(
-              unavailable
-                ? 'orchestration.worktreeRemoved'
-                : section?.files.includes(tab.path)
-                  ? 'orchestration.noTextChanges'
-                  : 'orchestration.diffFileGone'
-            )}
-          />
-        ) : (
-          files.map((part) => (
-            <LazyDiffBody
-              key={`${part.status}:${part.oldPath ?? ''}:${part.path}:${part.binary}:${part.hunks.length === 0}`}
-              file={part}
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollRef} tabIndex={-1} className="h-full overflow-auto outline-none">
+          {uncommittedUnavailable || files.length === 0 ? (
+            <PanelMessage
+              icon={GitCompareArrows}
+              title={t(
+                uncommittedUnavailable
+                  ? 'orchestration.worktreeRemoved'
+                  : section?.files.includes(tab.path)
+                    ? 'orchestration.noTextChanges'
+                    : 'orchestration.diffFileGone'
+              )}
             />
-          ))
+          ) : (
+            files.map((part) => (
+              <LazyDiffBody
+                key={`${part.status}:${part.oldPath ?? ''}:${part.path}:${part.binary}:${part.hunks.length === 0}`}
+                file={part}
+              />
+            ))
+          )}
+        </div>
+        {canFind && (
+          <PreviewFindBar
+            containerRef={scrollRef}
+            open={findOpen}
+            focusSignal={findSignal}
+            onClose={() => setFindOpen(false)}
+          />
         )}
       </div>
     </section>

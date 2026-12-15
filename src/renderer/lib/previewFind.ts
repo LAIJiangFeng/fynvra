@@ -1,7 +1,9 @@
 /**
- * 预览区查找：收集容器内可见文本，按不区分大小写的纯文本匹配映射回 DOM Range。
+ * 预览区查找：收集容器内可见文本，复用统一匹配引擎计算偏移并映射回 DOM Range。
  * 只读 DOM，不修改 React 管理的节点；匹配可跨越多个文本节点（如代码高亮拆出的 span）。
  */
+
+import { type FindMatchOptions, findTextMatches } from './editorFind';
 
 /** 单次查找的最大匹配数，避免超长文档里生成过多 Range */
 export const MAX_FIND_MATCHES = 5000;
@@ -58,33 +60,22 @@ export function collectText(container: HTMLElement): { text: string; segments: T
   return { text: parts.join(''), segments };
 }
 
-/** 小写化且保持长度不变（少数字符小写后长度会变，此时保留原字符），保证偏移一一对应 */
-function lowerSameLength(value: string): string {
-  const lowered = value.toLocaleLowerCase();
-  if (lowered.length === value.length) return lowered;
-  let result = '';
-  for (const ch of value) {
-    const lower = ch.toLocaleLowerCase();
-    result += lower.length === ch.length ? lower : ch;
-  }
-  return result;
-}
-
-/** 在容器内查找 query（不区分大小写，纯文本匹配），返回按文档顺序排列的 Range */
-export function findRanges(container: HTMLElement, query: string): Range[] {
-  if (!query) return [];
+/** 在容器内按指定匹配选项查找 query，返回按文档顺序排列的 Range 与正则有效性状态 */
+export function findRanges(
+  container: HTMLElement,
+  query: string,
+  options?: FindMatchOptions
+): { ranges: Range[]; invalidRegexp?: boolean } {
+  if (!query) return { ranges: [] };
   const { text, segments } = collectText(container);
-  if (!text || segments.length === 0) return [];
-  const haystack = lowerSameLength(text);
-  const needle = lowerSameLength(query);
+  const { matches, invalidRegexp } = findTextMatches(text, query, options, MAX_FIND_MATCHES);
+  if (invalidRegexp) return { ranges: [], invalidRegexp: true };
+  if (segments.length === 0 || matches.length === 0) return { ranges: [] };
   const ranges: Range[] = [];
   let segIndex = 0;
-  let from = 0;
-  while (ranges.length < MAX_FIND_MATCHES) {
-    const start = haystack.indexOf(needle, from);
-    if (start < 0) break;
-    const end = start + needle.length;
-    from = end;
+  for (const match of matches) {
+    const start = match.from;
+    const end = match.to;
     // 匹配按顺序出现，节点指针只前进
     while (segIndex < segments.length - 1 && segEnd(segments, segIndex) <= start) segIndex++;
     let endIndex = segIndex;
@@ -97,7 +88,7 @@ export function findRanges(container: HTMLElement, query: string): Range[] {
     range.setEnd(endSeg.node, end - endSeg.start);
     ranges.push(range);
   }
-  return ranges;
+  return { ranges };
 }
 
 function segEnd(segments: TextSegment[], index: number): number {

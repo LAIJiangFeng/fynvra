@@ -1,4 +1,5 @@
 import type { HighlighterCore, LanguageRegistration, ThemedToken } from 'shiki/core';
+import { isDotenvFileName, stripBackupOrTemplateSuffix } from '../../lib/fileTypeIcon';
 
 // 代码块高亮：shiki core + JavaScript 正则引擎（CSP 不允许 WASM，oniguruma 用不了），
 // 语法与主题都按需懒加载，只打包下面这些语言。
@@ -13,6 +14,7 @@ const LANGUAGES: Record<string, () => LanguageModule> = {
   css: () => import('shiki/langs/css.mjs'),
   diff: () => import('shiki/langs/diff.mjs'),
   dockerfile: () => import('shiki/langs/dockerfile.mjs'),
+  dotenv: () => import('shiki/langs/dotenv.mjs'),
   go: () => import('shiki/langs/go.mjs'),
   html: () => import('shiki/langs/html.mjs'),
   java: () => import('shiki/langs/java.mjs'),
@@ -46,6 +48,7 @@ const ALIASES: Record<string, string> = {
   cs: 'csharp',
   'c#': 'csharp',
   docker: 'dockerfile',
+  env: 'dotenv',
   golang: 'go',
   htm: 'html',
   js: 'javascript',
@@ -127,15 +130,24 @@ const FILENAME_LANGUAGES: Record<string, string> = {
   '.profile': 'bash',
 };
 
-/** 从文件路径推断 Shiki 支持的语言 ID；不支持则返回 null */
-export function languageFromPath(filePath: string): string | null {
-  const base = filePath.split(/[/\\]/).pop()?.trim().toLowerCase() ?? '';
+function resolveLanguageForBaseName(base: string): string | null {
   if (!base) return null;
+  if (isDotenvFileName(base)) return 'dotenv';
   if (base in FILENAME_LANGUAGES) return FILENAME_LANGUAGES[base];
   if (base.startsWith('dockerfile.')) return 'dockerfile';
   const dot = base.lastIndexOf('.');
   if (dot <= 0 || dot === base.length - 1) return null;
   return resolveLanguage(base.slice(dot + 1));
+}
+
+/** 从文件路径推断 Shiki 支持的语言 ID；不支持则返回 null */
+export function languageFromPath(filePath: string): string | null {
+  const base = filePath.split(/[/\\]/).pop()?.trim().toLowerCase() ?? '';
+  if (!base) return null;
+  const direct = resolveLanguageForBaseName(base);
+  if (direct) return direct;
+  const stripped = stripBackupOrTemplateSuffix(base).toLowerCase();
+  return stripped && stripped !== base ? resolveLanguageForBaseName(stripped) : null;
 }
 
 function cacheKey(code: string, language: string): string {
