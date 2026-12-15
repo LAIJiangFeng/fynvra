@@ -2,6 +2,7 @@ import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
+import { sameBytes } from '@/stores/files';
 
 const ALLOWED_TAGS = [
   'a',
@@ -97,21 +98,46 @@ async function convert(data: Uint8Array): Promise<DocumentFragment> {
 export default function DocxPreview({ data }: { data: Uint8Array }) {
   const t = useT();
   const contentRef = useRef<HTMLDivElement>(null);
+  // 记录当前已成功渲染的文档字节，字节未变时跳过重复解析与 DOM 更新。
+  const renderedDataRef = useRef<Uint8Array | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | { error: string }>('loading');
 
   useEffect(() => {
+    if (renderedDataRef.current && sameBytes(renderedDataRef.current, data)) return;
+
     let cancelled = false;
-    setState('loading');
-    contentRef.current?.replaceChildren();
+    const hasRendered = renderedDataRef.current !== null;
+    // 仅在首次尚未渲染出正文时展示居中加载态并清空容器；已有正文时保留旧内容，避免滚动容器高度塌缩归零。
+    if (!hasRendered) {
+      setState('loading');
+      contentRef.current?.replaceChildren();
+    }
+
     convert(data)
       .then((fragment) => {
         if (cancelled) return;
-        contentRef.current?.replaceChildren(fragment);
+        const container = contentRef.current;
+        const scrollContainer = container?.parentElement;
+        const prevScrollTop = scrollContainer?.scrollTop ?? 0;
+
+        container?.replaceChildren(fragment);
+        renderedDataRef.current = data;
         setState('ready');
+
+        // 替换节点后恢复先前的滚动位置，并钳制到新文档的最大可滚动高度。
+        if (scrollContainer && prevScrollTop > 0) {
+          const maxScrollTop = Math.max(
+            0,
+            scrollContainer.scrollHeight - scrollContainer.clientHeight
+          );
+          scrollContainer.scrollTop = Math.min(prevScrollTop, maxScrollTop);
+        }
       })
       .catch((reason: unknown) => {
-        if (!cancelled)
-          setState({ error: reason instanceof Error ? reason.message : String(reason) });
+        if (cancelled) return;
+        renderedDataRef.current = null;
+        contentRef.current?.replaceChildren();
+        setState({ error: reason instanceof Error ? reason.message : String(reason) });
       });
     return () => {
       cancelled = true;
