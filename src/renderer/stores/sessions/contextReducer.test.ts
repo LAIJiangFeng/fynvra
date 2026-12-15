@@ -222,4 +222,55 @@ describe('context metadata projection', () => {
       compaction: { operationId: 'op-2', phase: 'running' },
     });
   });
+
+  it('clears unlocked pendingPromptCount on aborted settlement, unload and status sync, while keeping locked ones', () => {
+    // 无恢复锁时：aborted 结算同步清除 runtime 与快照里的 pendingPromptCount
+    let unlocked = apply(emptyProjection(), 1, {
+      type: 'context_runtime',
+      snapshot: { ...snapshot, recoveryRequired: false, pendingPromptCount: 2 },
+    });
+    unlocked = apply(unlocked, 2, { type: 'error', source: 'host', message: 'worker crashed' });
+    unlocked = apply(unlocked, 3, { type: 'agent_settled', aborted: true });
+    expect(unlocked.runtimeBySession.s.pendingPromptCount).toBeUndefined();
+    expect(unlocked.runtimeBySession.s.contextRuntime?.pendingPromptCount).toBe(0);
+
+    // 无恢复锁时：即使没有 contextRuntime/retry/compaction，unload 也不早退，照常清零残留计数
+    const staleUnlocked: ChatProjection = {
+      ...emptyProjection(),
+      runtimeBySession: {
+        s: {
+          lastSeq: 3,
+          status: 'error',
+          error: 'worker crashed',
+          usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+          toolStartedAt: {},
+          recoveryRequired: false,
+          pendingPromptCount: 2,
+        },
+      },
+    };
+    const unloaded = applyContextRuntime(staleUnlocked, 's', undefined);
+    expect(unloaded.runtimeBySession.s.pendingPromptCount).toBeUndefined();
+    expect(applyContextRuntime(unloaded, 's', undefined)).toBe(unloaded);
+
+    // 无恢复锁且已卸载的会话经 syncSessionStatuses 同步为 error/idle 时，清除残留 pendingPromptCount
+    const synced = syncSessionStatuses(staleUnlocked, [{ id: 's', status: 'error' }], new Set());
+    expect(synced.runtimeBySession.s.pendingPromptCount).toBeUndefined();
+
+    // 有持久恢复锁时：aborted 结算、unload 与列表同步都必须完整保留 pendingPromptCount
+    let locked = apply(emptyProjection(), 1, {
+      type: 'context_runtime',
+      snapshot: { ...snapshot, recoveryRequired: true, pendingPromptCount: 1 },
+    });
+    locked = apply(locked, 2, { type: 'agent_settled', aborted: true });
+    expect(locked.runtimeBySession.s.pendingPromptCount).toBe(1);
+    locked = applyContextRuntime(locked, 's', undefined);
+    expect(locked.runtimeBySession.s.pendingPromptCount).toBe(1);
+    locked = syncSessionStatuses(locked, [{ id: 's', status: 'idle' }], new Set());
+    expect(locked.runtimeBySession.s.pendingPromptCount).toBe(1);
+    // 冷历史明确告知恢复锁已解除时，再随卸载清零残留计数
+    locked = applyContextRuntime(locked, 's', undefined, 5, false);
+    expect(locked.runtimeBySession.s.recoveryRequired).toBe(false);
+    expect(locked.runtimeBySession.s.pendingPromptCount).toBeUndefined();
+  });
 });

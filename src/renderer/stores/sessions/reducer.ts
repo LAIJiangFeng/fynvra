@@ -258,6 +258,25 @@ function endProgress(runtime: SessionRuntime, now: number, aborted = false): Ses
   };
 }
 
+/** 无持久恢复锁时清零未上锁的待提交输入计数；有恢复锁时原样保留供显式恢复使用。 */
+function clearUnlockedPending(
+  runtime: SessionRuntime,
+  keepRecovery = Boolean(runtime.recoveryRequired)
+): SessionRuntime {
+  if (keepRecovery) return runtime;
+  const hasCount = runtime.pendingPromptCount !== undefined;
+  const hasSnapshotCount =
+    runtime.contextRuntime !== undefined && runtime.contextRuntime.pendingPromptCount > 0;
+  if (!hasCount && !hasSnapshotCount) return runtime;
+  return {
+    ...runtime,
+    ...(hasCount ? { pendingPromptCount: undefined } : {}),
+    ...(hasSnapshotCount && runtime.contextRuntime
+      ? { contextRuntime: { ...runtime.contextRuntime, pendingPromptCount: 0 } }
+      : {}),
+  };
+}
+
 /** Snapshot metadata does not start a new turn or invalidate a reply suggestion. */
 export function applyContextRuntime<S extends ChatProjection>(
   state: S,
@@ -267,13 +286,16 @@ export function applyContextRuntime<S extends ChatProjection>(
   recoveryRequired?: boolean
 ): S {
   const existing = state.runtimeBySession[sessionId];
-  // Nothing to apply and nothing to clear: list summaries without runtime data stay O(1) per session.
+  // 没有需要写入或清理的运行时状态时直接 O(1) 返回，避免无运行态列表刷新产生冗余拷贝。
   if (
     snapshot === undefined &&
     seq === undefined &&
     recoveryRequired === undefined &&
     (!existing ||
-      (!existing.contextRuntime && !existing.retry && !compactionActive(existing.compaction)))
+      (!existing.contextRuntime &&
+        !existing.retry &&
+        !compactionActive(existing.compaction) &&
+        !(existing.pendingPromptCount && !existing.recoveryRequired)))
   )
     return state;
   const before = sliceOf(state, sessionId);
@@ -287,7 +309,7 @@ export function applyContextRuntime<S extends ChatProjection>(
   return commit(state, sessionId, before, {
     ...before,
     runtime: {
-      ...runtimeWithContext(before.runtime, snapshot),
+      ...runtimeWithContext(before.runtime, snapshot, recoveryRequired),
       // A persisted checkpoint is a recovery hint, never evidence of a loaded engine or context.
       ...(!snapshot && recoveryRequired !== undefined ? { recoveryRequired } : {}),
       ...(seq === undefined ? {} : { contextSeq: seq }),
@@ -297,9 +319,16 @@ export function applyContextRuntime<S extends ChatProjection>(
 
 function runtimeWithContext(
   previous: SessionRuntime,
-  snapshot: ContextRuntimeSnapshot | undefined
+  snapshot: ContextRuntimeSnapshot | undefined,
+  recoveryRequired?: boolean
 ): SessionRuntime {
-  if (!snapshot) return { ...endProgress(previous, Date.now()), contextRuntime: undefined };
+  if (!snapshot) {
+    // worker 卸载或冷历史无运行态快照时，若无有效恢复锁则一并清除残留的待提交输入计数。
+    return clearUnlockedPending(
+      { ...endProgress(previous, Date.now()), contextRuntime: undefined },
+      Boolean(recoveryRequired ?? previous.recoveryRequired)
+    );
+  }
   if (
     snapshot.compaction &&
     compactionActive(snapshot.compaction) &&
@@ -491,6 +520,13 @@ function applyEvent(
           ? slice.runtime.pendingAssistantFailure.message
           : undefined);
       const settled = settleMessages(slice.messages);
+      const runtime = {
+        ...endProgress(slice.runtime, now, event.aborted),
+        error,
+        status: error === undefined ? ('idle' as const) : ('error' as const),
+        toolStartedAt: {},
+        ...(event.aborted ? {} : { settledSeq: event.seq }),
+      };
       return {
         // 中断时宿主丢弃尚未写入 pi 历史的输入：这些回显不会再被确认
         messages: event.aborted
@@ -498,13 +534,8 @@ function applyEvent(
               message.optimistic && !message.failed ? { ...message, failed: true } : message
             )
           : settled,
-        runtime: {
-          ...endProgress(slice.runtime, now, event.aborted),
-          error,
-          status: error === undefined ? 'idle' : 'error',
-          toolStartedAt: {},
-          ...(event.aborted ? {} : { settledSeq: event.seq }),
-        },
+        // 无持久恢复锁的中断结算后宿主不再持有未消费输入，同步清零 pendingPromptCount。
+        runtime: event.aborted ? clearUnlockedPending(runtime) : runtime,
         approvals: EMPTY_APPROVALS,
       };
     }
@@ -918,12 +949,21 @@ export function syncSessionStatuses<S extends ChatProjection>(
   let runtimeBySession: Record<string, SessionRuntime> | undefined;
   for (const session of sessions) {
     const runtime = state.runtimeBySession[session.id];
-    if (!runtime || runtime.status === session.status || skip.has(session.id)) continue;
+    if (!runtime || skip.has(session.id)) continue;
+    const terminal = session.status === 'idle' || session.status === 'error';
+    const shouldClearPending =
+      terminal &&
+      !runtime.recoveryRequired &&
+      !runtime.contextRuntime &&
+      runtime.pendingPromptCount !== undefined;
+    if (runtime.status === session.status && !shouldClearPending) continue;
     runtimeBySession ??= { ...state.runtimeBySession };
+    const nextRuntime = terminal ? endProgress(runtime, Date.now()) : runtime;
+    // 无恢复锁且 worker 已卸载的会话同步为终态时，一并清理残留的待提交输入计数。
+    const cleaned =
+      terminal && !runtime.contextRuntime ? clearUnlockedPending(nextRuntime) : nextRuntime;
     runtimeBySession[session.id] = {
-      ...(session.status === 'idle' || session.status === 'error'
-        ? endProgress(runtime, Date.now())
-        : runtime),
+      ...cleaned,
       status: session.status,
     };
   }

@@ -506,6 +506,57 @@ describe('compaction failures end the turn without locking the session', () => {
     expect(restored.latest().pendingPromptCount).toBe(0);
   });
 
+  it('无恢复锁时进程未调 abort 崩溃重启后清零残留 pending 且不重复投递 steer', async () => {
+    const env = await setup(false);
+    const late = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();
+    const requests: string[] = [];
+    env.faux.setResponses([
+      (context) => {
+        requests.push(JSON.stringify(context.messages));
+        return late.promise;
+      },
+      (context) => {
+        requests.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage('重启后回复');
+      },
+    ]);
+    const run = env.recovery.prompt('first-crash');
+    await flush();
+    const steered = env.recovery.prompt('steered-crash', undefined, true);
+    const follow = env.recovery.prompt('follow-crash');
+    await flush();
+    expect(env.latest()).toMatchObject({ recoveryRequired: false, pendingPromptCount: 2 });
+
+    // 模拟进程意外崩溃：未调用 abort()，仅触发宿主清理前的持久化状态后直接重启会话。
+    env.recovery.dispose();
+    late.resolve(fauxAssistantMessage('崩溃前中断'));
+    await Promise.all([run, steered, follow]);
+
+    const lastCheckpoint = env.manager
+      .getEntries()
+      .findLast((e) => e.type === 'custom' && e.customType === 'fynvra-context-recovery');
+    expect(lastCheckpoint).toMatchObject({
+      data: {
+        blocked: false,
+        pending: [{ text: 'steered-crash' }, { text: 'follow-crash' }],
+      },
+    });
+
+    const restored = await env.reopen();
+    expect(restored.latest()).toMatchObject({
+      recoveryRequired: false,
+      pendingPromptCount: 0,
+    });
+
+    await restored.recovery.prompt('崩溃后新消息');
+    expect(usersIn(restored.manager, '崩溃后新消息')).toHaveLength(1);
+    expect(usersIn(restored.manager, 'steered-crash')).toHaveLength(0);
+    expect(usersIn(restored.manager, 'follow-crash')).toHaveLength(0);
+    expect(requests.some((r) => r.includes('steered-crash') || r.includes('follow-crash'))).toBe(
+      false
+    );
+  });
+
   it('停止到达 SDK 输入钩子时，等预处理退出且不启动请求、不重试', async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

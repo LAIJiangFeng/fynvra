@@ -3,7 +3,7 @@ import type { IpcResult } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockSessionsApi, type SessionsApi } from '../../lib/api/sessions';
 import { createSessionsStore } from './createSessionsStore';
-import { selectReplySuggestionOf } from './selectors';
+import { selectQueueHeldOf, selectRecoveryBlockedOf, selectReplySuggestionOf } from './selectors';
 
 const operation = (patch: Partial<CompactionState> = {}): CompactionState => ({
   operationId: 'compact-1',
@@ -810,5 +810,94 @@ describe('context recovery and renderer queue ownership', () => {
     });
     expect(store.getState().runtimeBySession[id].status).toBe('idle');
     expect(selectReplySuggestionOf(id)(store.getState())?.text).toBe('next');
+  });
+
+  it('worker 崩溃中断后清零未上锁的 pendingPromptCount、暂停自动派送，并恢复立即发送与新建发送', async () => {
+    const { store, id, emit, prompt, steer, queue } = await setup();
+    steer.mockResolvedValue({ ok: true });
+
+    await store.getState().send('original');
+    emit({ type: 'message_end', role: 'user', text: 'original' });
+    await store.getState().send('queued-1');
+    await store.getState().send('queued-2');
+    expect(store.getState().queuedBySession[id]?.map((item) => item.handed)).toEqual([
+      'queued-1',
+      'queued-2',
+    ]);
+
+    emit({
+      type: 'context_runtime',
+      snapshot: snapshot({ recoveryRequired: false, pendingPromptCount: 2 }),
+    });
+    expect(selectRecoveryBlockedOf(id)(store.getState())).toBe(true);
+    expect(selectQueueHeldOf(id)(store.getState())).toBe(false);
+
+    // 模拟 Main handleCrash：推送宿主错误与 aborted 结算，然后重启 worker 推送零 pending 快照
+    emit({
+      type: 'error',
+      source: 'host',
+      message: 'agent worker 进程意外退出（code 4294930435），正在重启；这一轮已中断，可以重新发送',
+    });
+    emit({ type: 'agent_settled', aborted: true });
+    expect(store.getState().runtimeBySession[id]).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('4294930435'),
+      recoveryRequired: false,
+      pendingPromptCount: undefined,
+    });
+    expect(selectQueueHeldOf(id)(store.getState())).toBe(false);
+    expect(selectRecoveryBlockedOf(id)(store.getState())).toBe(false);
+    expect(store.getState().queuedBySession[id]?.map((item) => item.handed)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(queue()).toEqual(['queued-1', 'queued-2']);
+    expect(prompt).toHaveBeenCalledTimes(1);
+
+    // 重启后的零计数快照到达与列表刷新，都不再把队列锁在等待恢复，也不在崩溃瞬间自动重发
+    emit({
+      type: 'context_runtime',
+      snapshot: snapshot({ recoveryRequired: false, pendingPromptCount: 0 }),
+    });
+    await store.getState().loadSessions('ws');
+    expect(selectQueueHeldOf(id)(store.getState())).toBe(false);
+    expect(selectRecoveryBlockedOf(id)(store.getState())).toBe(false);
+    expect(prompt).toHaveBeenCalledTimes(1);
+
+    // 点击「立即发送」可直接发出队首消息
+    expect(await store.getState().steer(id)).toBe(true);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt).toHaveBeenLastCalledWith({ sessionId: id, text: 'queued-1' });
+    expect(queue()).toEqual(['queued-2']);
+  });
+
+  it('worker 崩溃中断后删除全部排队消息再发送，可直接作为 prompt 发出而不卡在排队状态', async () => {
+    const { store, id, emit, prompt, steer, queue } = await setup();
+    steer.mockResolvedValue({ ok: true });
+
+    await store.getState().send('original');
+    emit({ type: 'message_end', role: 'user', text: 'original' });
+    await store.getState().send('queued-1');
+    emit({
+      type: 'context_runtime',
+      snapshot: snapshot({ recoveryRequired: false, pendingPromptCount: 1 }),
+    });
+    emit({
+      type: 'error',
+      source: 'host',
+      message: 'agent worker 进程意外退出（code 4294930435）',
+    });
+    emit({ type: 'agent_settled', aborted: true });
+
+    const [first] = store.getState().queuedBySession[id] ?? [];
+    await store.getState().removeQueued(id, first?.id ?? '');
+    expect(queue()).toEqual([]);
+    expect(selectQueueHeldOf(id)(store.getState())).toBe(false);
+    expect(selectRecoveryBlockedOf(id)(store.getState())).toBe(false);
+
+    expect(await store.getState().send('继续')).toBe(true);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt).toHaveBeenLastCalledWith({ sessionId: id, text: '继续' });
+    expect(queue()).toEqual([]);
   });
 });
