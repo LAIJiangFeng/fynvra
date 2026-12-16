@@ -54,6 +54,70 @@ export function isHtmlFile(name: string): boolean {
   return /\.html?$/i.test(name);
 }
 
+/** 比较两个字节数组的内容是否完全一致；先检查引用与长度，对齐后按 32 位块高效比对。 */
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a === b) return true;
+  const len = a.byteLength;
+  if (len !== b.byteLength) return false;
+  if (len === 0) return true;
+
+  // 若两者相对底层缓冲区的 4 字节对齐偏差一致，先比对头部对齐字节，再按 Uint32 块批量比对。
+  if ((a.byteOffset & 3) === (b.byteOffset & 3)) {
+    const head = Math.min(len, (4 - (a.byteOffset & 3)) & 3);
+    for (let i = 0; i < head; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    const blocks = (len - head) >>> 2;
+    if (blocks > 0) {
+      const viewA = new Uint32Array(a.buffer, a.byteOffset + head, blocks);
+      const viewB = new Uint32Array(b.buffer, b.byteOffset + head, blocks);
+      for (let i = 0; i < blocks; i++) {
+        if (viewA[i] !== viewB[i]) return false;
+      }
+    }
+    for (let i = head + blocks * 4; i < len; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/** 判断两次文件读取返回的预览数据是否完全一致，用于复用原引用并跳过无意义重渲染。 */
+export function isSameFilePreview(a: FilePreview | null, b: FilePreview): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.size !== b.size) return false;
+  switch (a.kind) {
+    case 'text':
+      return (
+        b.kind === 'text' &&
+        a.version === b.version &&
+        a.readOnly === b.readOnly &&
+        a.text === b.text
+      );
+    case 'image':
+      return b.kind === 'image' && a.dataUrl === b.dataUrl;
+    case 'pdf':
+      return b.kind === 'pdf' && sameBytes(a.data, b.data);
+    case 'docx':
+      return b.kind === 'docx' && a.convertedFrom === b.convertedFrom && sameBytes(a.data, b.data);
+    case 'document-text':
+      return (
+        b.kind === 'document-text' &&
+        a.format === b.format &&
+        a.conversion === b.conversion &&
+        a.text === b.text
+      );
+    case 'unsupported':
+      return b.kind === 'unsupported' && a.reason === b.reason;
+  }
+}
+
 export interface FilesState {
   readonly workspaceId: string;
   directories: Record<string, DirectoryState>;
@@ -133,18 +197,23 @@ export function createFilesStore(api: FilesApi | undefined, workspaceId: string)
         const latest = get().previews[fileId] ?? base;
         // 读取途中用户开始编辑：保留草稿，不让后台刷新吞掉输入
         if (result.ok && isFileDirty(latest)) return update({ ...latest, loading: false });
-        update(
-          result.ok
-            ? {
-                ...latest,
-                preview: result.preview,
-                draft: result.preview.kind === 'text' ? result.preview.text : '',
-                loading: false,
-                error: null,
-                saveError: null,
-              }
-            : { ...latest, preview: null, draft: '', loading: false, error: result.error }
-        );
+        if (result.ok) {
+          // 磁盘内容未变更时直接复用原 preview 与字节引用，防止只读文档重复解析与滚动复位。
+          const preview =
+            latest.preview && isSameFilePreview(latest.preview, result.preview)
+              ? latest.preview
+              : result.preview;
+          update({
+            ...latest,
+            preview,
+            draft: preview.kind === 'text' ? preview.text : '',
+            loading: false,
+            error: null,
+            saveError: null,
+          });
+        } else {
+          update({ ...latest, preview: null, draft: '', loading: false, error: result.error });
+        }
       } catch {
         if (fileRequests.get(fileId) === request)
           update({

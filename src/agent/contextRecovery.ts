@@ -244,6 +244,12 @@ export function createContextRecovery({
       pending.push({ text: input.text, ...(images ? { images } : {}), submitted: false });
     }
   }
+  // 无持久恢复锁时，未消费的排队输入由渲染端保留；进程异常退出重启后不在宿主恢复或重新投递。
+  if (!blocked) {
+    pending.length = 0;
+    resume = false;
+    resumeCompactionId = undefined;
+  }
   function checkpoint() {
     if (disposed) return;
     session.sessionManager.appendCustomEntry(CHECKPOINT, {

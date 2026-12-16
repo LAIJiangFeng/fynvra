@@ -2,6 +2,7 @@ import type { SessionEventEnvelope } from '@shared/types/chat';
 import type {
   DirectoryResult,
   EntryResult,
+  FilePreview,
   FileResult,
   FileWriteResult,
   MutationResult,
@@ -17,7 +18,9 @@ import {
   filesStoreFor,
   isFileDirty,
   isHtmlFile,
+  isSameFilePreview,
   ROOT_DIRECTORY_ID,
+  sameBytes,
 } from './files';
 
 const file = (id: string): WorkspaceFileEntry => ({
@@ -39,7 +42,9 @@ const fakeApi = () => ({
   gitStatus: vi.fn(
     async (): Promise<WorkspaceGitStatusResult> => ({ ok: true, files: {}, untrackedDirs: [] })
   ),
-  read: vi.fn(async (): Promise<FileResult> => ready('内容')),
+  read: vi.fn(
+    async (_request?: { workspaceId: string; fileId: string }): Promise<FileResult> => ready('内容')
+  ),
   write: vi.fn(
     async ({ text }: { text: string }): Promise<FileWriteResult> => ({
       ok: true,
@@ -508,5 +513,197 @@ describe('connectFilesAutoRefresh', () => {
       ok: false,
       error: 'restartRequired',
     });
+  });
+
+  it('sameBytes 高效比对字节序列并兼容任意对齐子视图', () => {
+    const emptyA = new Uint8Array(0);
+    const emptyB = new Uint8Array(0);
+    expect(sameBytes(emptyA, emptyA)).toBe(true);
+    expect(sameBytes(emptyA, emptyB)).toBe(true);
+
+    const a = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    const b = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(sameBytes(a, b)).toBe(true);
+
+    // 长度不同或头部、32 位块、尾部任意一处差异均返回 false
+    expect(sameBytes(a, new Uint8Array([1, 2, 3]))).toBe(false);
+    expect(sameBytes(a, new Uint8Array([99, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]))).toBe(false);
+    expect(sameBytes(a, new Uint8Array([1, 2, 3, 4, 5, 99, 7, 8, 9, 10, 11]))).toBe(false);
+    expect(sameBytes(a, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99]))).toBe(false);
+
+    // 相同非零偏移子视图与不同对齐偏移子视图均可正常比对
+    const bufA = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const bufB = new Uint8Array([0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(sameBytes(bufA.subarray(1, 10), new Uint8Array(bufA).subarray(1, 10))).toBe(true);
+    expect(sameBytes(bufA.subarray(1, 10), bufB.subarray(2, 11))).toBe(true);
+    expect(sameBytes(bufA.subarray(1, 4), bufB.subarray(2, 5))).toBe(true);
+    expect(sameBytes(bufA.subarray(1, 10), bufB.subarray(1, 10))).toBe(false);
+  });
+
+  it('isSameFilePreview 覆盖全部六种文件预览分支', () => {
+    const docxA: FilePreview = {
+      kind: 'docx',
+      size: 7,
+      data: new Uint8Array([80, 75, 3, 4, 1, 2, 3]),
+    };
+    const docxB: FilePreview = {
+      kind: 'docx',
+      size: 7,
+      data: new Uint8Array([80, 75, 3, 4, 1, 2, 3]),
+    };
+    const pdfA: FilePreview = {
+      kind: 'pdf',
+      size: 7,
+      data: new Uint8Array([37, 80, 68, 70, 45, 49, 46]),
+    };
+    const textA: FilePreview = {
+      kind: 'text',
+      size: 4,
+      text: 'abcd',
+      version: 'a'.repeat(64),
+    };
+    const imageA: FilePreview = {
+      kind: 'image',
+      size: 10,
+      dataUrl: 'data:image/png;base64,AAA=',
+    };
+    const docTextA: FilePreview = {
+      kind: 'document-text',
+      size: 6,
+      format: 'doc',
+      text: '正文内容',
+      conversion: 'unavailable',
+    };
+    const unsupportedA: FilePreview = {
+      kind: 'unsupported',
+      size: 100,
+      reason: 'binary',
+    };
+
+    expect(isSameFilePreview(null, docxA)).toBe(false);
+    expect(isSameFilePreview(docxA, docxA)).toBe(true);
+    expect(isSameFilePreview(docxA, docxB)).toBe(true);
+    expect(isSameFilePreview(docxA, { ...docxB, convertedFrom: 'doc' })).toBe(false);
+    expect(
+      isSameFilePreview(docxA, {
+        kind: 'docx',
+        size: 7,
+        data: new Uint8Array([80, 75, 3, 4, 1, 2, 9]),
+      })
+    ).toBe(false);
+    expect(isSameFilePreview(docxA, pdfA)).toBe(false);
+
+    expect(
+      isSameFilePreview(pdfA, {
+        kind: 'pdf',
+        size: 7,
+        data: new Uint8Array([37, 80, 68, 70, 45, 49, 46]),
+      })
+    ).toBe(true);
+    expect(
+      isSameFilePreview(pdfA, {
+        kind: 'pdf',
+        size: 7,
+        data: new Uint8Array([37, 80, 68, 70, 45, 49, 99]),
+      })
+    ).toBe(false);
+
+    expect(isSameFilePreview(textA, { ...textA })).toBe(true);
+    expect(isSameFilePreview(textA, { ...textA, text: 'abce' })).toBe(false);
+    expect(isSameFilePreview(textA, { ...textA, version: 'b'.repeat(64) })).toBe(false);
+    expect(isSameFilePreview(textA, { ...textA, readOnly: true })).toBe(false);
+
+    expect(isSameFilePreview(imageA, { ...imageA })).toBe(true);
+    expect(isSameFilePreview(imageA, { ...imageA, dataUrl: 'data:image/png;base64,BBB=' })).toBe(
+      false
+    );
+
+    expect(isSameFilePreview(docTextA, { ...docTextA })).toBe(true);
+    expect(isSameFilePreview(docTextA, { ...docTextA, text: '新正文' })).toBe(false);
+    expect(isSameFilePreview(docTextA, { ...docTextA, conversion: 'failed' })).toBe(false);
+
+    expect(isSameFilePreview(unsupportedA, { ...unsupportedA })).toBe(true);
+    expect(isSameFilePreview(unsupportedA, { ...unsupportedA, reason: 'tooLarge' })).toBe(false);
+  });
+
+  it('刷新未改动的 docx / pdf 标签时保持 preview 与 data 引用不变，内容变化时正常更新', async () => {
+    const api = fakeApi();
+    const docxEntry: WorkspaceFileEntry = {
+      id: 'docx-1',
+      name: 'report.docx',
+      relativePath: 'docs/report.docx',
+      kind: 'file',
+    };
+    const pdfEntry: WorkspaceFileEntry = {
+      id: 'pdf-1',
+      name: 'manual.pdf',
+      relativePath: 'docs/manual.pdf',
+      kind: 'file',
+    };
+    const docxBytes = new Uint8Array([80, 75, 3, 4, 10, 20, 30, 40]);
+    const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+
+    api.read.mockImplementation(async (request?: { fileId: string }) => ({
+      ok: true,
+      preview:
+        request?.fileId === 'docx-1'
+          ? { kind: 'docx', size: docxBytes.byteLength, data: docxBytes.slice() }
+          : { kind: 'pdf', size: pdfBytes.byteLength, data: pdfBytes.slice() },
+    }));
+
+    const store = createFilesStore(api, 'ws');
+    await store.getState().openFile(docxEntry);
+    await store.getState().openFile(pdfEntry);
+
+    const initialDocxPreview = store.getState().previews['docx-1']?.preview;
+    const initialPdfPreview = store.getState().previews['pdf-1']?.preview;
+    expect(initialDocxPreview?.kind).toBe('docx');
+    expect(initialPdfPreview?.kind).toBe('pdf');
+    if (initialDocxPreview?.kind !== 'docx' || initialPdfPreview?.kind !== 'pdf') {
+      throw new Error('预期初始预览为 docx 与 pdf');
+    }
+    const initialDocxData = initialDocxPreview.data;
+    const initialPdfData = initialPdfPreview.data;
+
+    // 后台刷新返回内容完全相同的新 Uint8Array 实例：应严格复用原 preview 与 data 引用
+    await store.getState().refresh();
+    const afterRefreshDocx = store.getState().previews['docx-1'];
+    const afterRefreshPdf = store.getState().previews['pdf-1'];
+    expect(afterRefreshDocx?.loading).toBe(false);
+    expect(afterRefreshDocx?.error).toBeNull();
+    expect(afterRefreshDocx?.preview).toBe(initialDocxPreview);
+    expect(
+      afterRefreshDocx?.preview?.kind === 'docx' ? afterRefreshDocx.preview.data : undefined
+    ).toBe(initialDocxData);
+    expect(afterRefreshPdf?.preview).toBe(initialPdfPreview);
+    expect(
+      afterRefreshPdf?.preview?.kind === 'pdf' ? afterRefreshPdf.preview.data : undefined
+    ).toBe(initialPdfData);
+
+    // 单独 reloadFile 未变更文件也应保持引用不变
+    await store.getState().reloadFile('docx-1');
+    await store.getState().reloadFile('pdf-1');
+    expect(store.getState().previews['docx-1']?.preview).toBe(initialDocxPreview);
+    expect(store.getState().previews['pdf-1']?.preview).toBe(initialPdfPreview);
+
+    // 磁盘内容变更后再次刷新：应更新为新的 preview 与 data
+    const nextDocxPreview: FilePreview = {
+      kind: 'docx',
+      size: docxBytes.byteLength,
+      data: new Uint8Array([80, 75, 3, 4, 10, 20, 30, 99]),
+    };
+    const nextPdfPreview: FilePreview = {
+      kind: 'pdf',
+      size: pdfBytes.byteLength,
+      data: new Uint8Array([37, 80, 68, 70, 45, 50, 46, 48]),
+    };
+    api.read.mockImplementation(async (request?: { fileId: string }) => ({
+      ok: true,
+      preview: request?.fileId === 'docx-1' ? nextDocxPreview : nextPdfPreview,
+    }));
+
+    await store.getState().refresh();
+    expect(store.getState().previews['docx-1']?.preview).toBe(nextDocxPreview);
+    expect(store.getState().previews['pdf-1']?.preview).toBe(nextPdfPreview);
   });
 });

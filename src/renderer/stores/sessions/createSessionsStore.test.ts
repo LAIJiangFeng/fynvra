@@ -22,7 +22,9 @@ import {
   selectDraftFilesOf,
   selectDraftImagesOf,
   selectMessagesOf,
+  selectQueueHeldOf,
   selectQueueOf,
+  selectRecoveryBlockedOf,
   selectSessionsOf,
   selectStatusOf,
 } from './selectors';
@@ -2425,6 +2427,49 @@ describe('createSessionsStore · queue while running', () => {
     expect(texts(store)).toEqual(['third']);
     expect(api.steer).toHaveBeenLastCalledWith({ sessionId: 's1', text: 'third' });
     expect(isHanded(store)).toEqual([true]);
+  });
+
+  it('worker 意外崩溃中断后解除恢复阻塞并暂停自动重发，立即发送或清空后重发均可正常发出', async () => {
+    const { store, api, emitEvent } = await running();
+    await store.getState().send('second');
+    await store.getState().send('third');
+    expect(isHanded(store)).toEqual([true, true]);
+
+    emitEvent(2, {
+      type: 'context_runtime',
+      snapshot: {
+        configuredStrategy: 'native',
+        effectiveStrategy: 'native',
+        compactionTimeoutMs: 600_000,
+        context: { tokens: 1000, contextWindow: 100_000, source: 'sdk' },
+        recoveryRequired: false,
+        pendingPromptCount: 2,
+      },
+    });
+    emitEvent(3, {
+      type: 'error',
+      source: 'host',
+      message: 'agent worker 进程意外退出（code 4294930435），正在重启；这一轮已中断，可以重新发送',
+    });
+    emitEvent(4, { type: 'agent_settled', aborted: true });
+    await settle();
+
+    expect(selectStatusOf('s1')(store.getState())).toBe('error');
+    expect(store.getState().runtimeBySession.s1?.pendingPromptCount).toBeUndefined();
+    expect(selectQueueHeldOf('s1')(store.getState())).toBe(false);
+    expect(selectRecoveryBlockedOf('s1')(store.getState())).toBe(false);
+    expect(isHanded(store)).toEqual([false, false]);
+    expect(texts(store)).toEqual(['second', 'third']);
+    expect(api.prompt).toHaveBeenCalledTimes(1);
+
+    // 撤回全部排队消息到草稿后清空草稿，再发送新消息应直接作为 prompt 发出
+    expect(await store.getState().recallAllQueued('s1')).toBe('recalled');
+    expect(store.getState().drafts.s1).toBe('second\nthird');
+    store.getState().setDraft('s1', '');
+    expect(await store.getState().send('继续')).toBe(true);
+    expect(api.prompt).toHaveBeenCalledTimes(2);
+    expect(api.prompt).toHaveBeenLastCalledWith({ sessionId: 's1', text: '继续' });
+    expect(texts(store)).toEqual([]);
   });
 });
 
