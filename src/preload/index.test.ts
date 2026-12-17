@@ -45,6 +45,7 @@ describe('preload bridge', () => {
       'settings',
       'skills',
       'terminals',
+      'tts',
       'updates',
       'usage',
       'window',
@@ -318,5 +319,69 @@ describe('preload bridge', () => {
     expect(callback).toHaveBeenCalledWith();
     unsubscribe();
     expect(mocks.removeListener).toHaveBeenCalledWith(IPC_CHANNELS.PI_ULTRA_CHANGED, listener);
+  });
+
+  it('语音播报出口映射到对应通道并安全透传音频与控制推送', async () => {
+    expect(Object.keys(api.tts).sort()).toEqual([
+      'get',
+      'onAudio',
+      'onChanged',
+      'onStopped',
+      'stop',
+      'test',
+      'update',
+    ]);
+
+    await api.tts.get();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.TTS_GET);
+    await api.tts.update({ enabled: true, model: 's3-pro-free' });
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.TTS_UPDATE, {
+      enabled: true,
+      model: 's3-pro-free',
+    });
+    await api.tts.test();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.TTS_TEST);
+    await api.tts.stop();
+    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.TTS_STOP);
+
+    const onAudio = vi.fn();
+    const unsubAudio = api.tts.onAudio(onAudio);
+    const [audioChannel, audioListener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(audioChannel).toBe(IPC_CHANNELS.TTS_AUDIO);
+    audioListener({ sender: {} }, { id: '', audio: new Uint8Array([1]), mimeType: 'audio/mpeg' });
+    audioListener({ sender: {} }, { id: 'a-1', audio: 'bad', mimeType: 'audio/mpeg' });
+    expect(onAudio).not.toHaveBeenCalled();
+
+    const audioBytes = new Uint8Array([1, 2, 3]);
+    audioListener(
+      { sender: { send: vi.fn() } },
+      { id: 'a-1', sessionId: 's-1', audio: audioBytes, mimeType: 'audio/mpeg', extra: 'ignored' }
+    );
+    expect(onAudio).toHaveBeenCalledExactlyOnceWith({
+      id: 'a-1',
+      sessionId: 's-1',
+      audio: audioBytes,
+      mimeType: 'audio/mpeg',
+    });
+    unsubAudio();
+    expect(mocks.removeListener).toHaveBeenLastCalledWith(audioChannel, audioListener);
+
+    const onStopped = vi.fn();
+    const unsubStopped = api.tts.onStopped(onStopped);
+    const [stoppedChannel, stoppedListener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(stoppedChannel).toBe(IPC_CHANNELS.TTS_STOPPED);
+    stoppedListener({ sender: {} }, { extra: 1 });
+    expect(onStopped).toHaveBeenCalledExactlyOnceWith();
+    unsubStopped();
+    expect(mocks.removeListener).toHaveBeenLastCalledWith(stoppedChannel, stoppedListener);
+
+    const onChanged = vi.fn();
+    const unsubChanged = api.tts.onChanged(onChanged);
+    const [changedChannel, changedListener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(changedChannel).toBe(IPC_CHANNELS.TTS_CHANGED);
+    changedListener({ sender: {} }, { extra: 1 });
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith();
+    unsubChanged();
+    expect(mocks.removeListener).toHaveBeenLastCalledWith(changedChannel, changedListener);
   });
 });

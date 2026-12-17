@@ -19,6 +19,7 @@ import { createSessionsApi } from './domains/sessions';
 import { createSettingsApi } from './domains/settings';
 import { createSkillsApi } from './domains/skills';
 import { createTerminalsApi } from './domains/terminals';
+import { createTtsApi } from './domains/tts';
 import { createUpdatesApi } from './domains/updates';
 import { createUsageApi } from './domains/usage';
 import { createWorkflowsApi } from './domains/workflows';
@@ -74,6 +75,7 @@ const api: FynvraApi = {
   plugins: createPluginsApi(ipcRenderer, subscribe),
   appPlugins: createAppPluginsApi(ipcRenderer, subscribe),
   notifications: createNotificationsApi(ipcRenderer, subscribe),
+  tts: createTtsApi(ipcRenderer, subscribe),
   usage: createUsageApi(ipcRenderer),
 };
 

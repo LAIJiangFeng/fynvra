@@ -375,6 +375,22 @@ export const IPC_CHANNELS = {
   BROWSER_CHANGED: 'browser:changed',
   /** Main → Renderer：内置浏览器内按下截图抓取快捷键（`{ workspaceId }`） */
   BROWSER_CAPTURE_SHORTCUT: 'browser:capture-shortcut',
+
+  // --- 语音播报（tts）---
+  /** 无参：获取语音播报脱敏设置（TtsSettingsView） */
+  TTS_GET: 'tts:get',
+  /** 更新语音播报设置；apiKey 明文只在这一跳进入 Main */
+  TTS_UPDATE: 'tts:update',
+  /** 无参：用已保存的 apiKey 试听短句合成音频 */
+  TTS_TEST: 'tts:test',
+  /** 无参：停止当前播报并取消在途合成 */
+  TTS_STOP: 'tts:stop',
+  /** Main → 单个窗口：推送自动语音播报音频（TtsAudioPayload） */
+  TTS_AUDIO: 'tts:audio',
+  /** Main → Renderer：广播停止播报 */
+  TTS_STOPPED: 'tts:stopped',
+  /** Main → Renderer：语音播报设置已变更 */
+  TTS_CHANGED: 'tts:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

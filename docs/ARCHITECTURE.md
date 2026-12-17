@@ -866,6 +866,26 @@ interface MemoryHost {
   - Renderer：`stores/browser.ts`、`stores/files.ts`、`stores/createSettingsStore.ts`、`stores/workspaceTabs.ts`、`lib/openHtmlPreview.ts`、`lib/chatFileLinks.ts`、`components/browser/browserHelpers.ts`、`components/browser/captureHelpers.ts`、`components/browser/BrowserCaptureOverlay.tsx`、`components/browser/BrowserPane.tsx`、`components/files/FilesView.tsx`、`components/files/FileTreeContextMenu.tsx`、`components/files/FilePane.tsx`、`components/files/WorkspaceTabStrip.tsx`、`components/files/FileWorkspace.tsx`、`components/chat/ChatMarkdown.tsx`、`components/chat/toolDisplay.ts`、`i18n/*`。
 - **明确不做**：不做多标签浏览器、书签与历史管理、密码填充、插件扩展、文件下载、Cookie 持久化，不做 AI 自动点击/填表交互，不向内置浏览器放行 `file://` 或在编辑器内另起 `<iframe srcdoc>` 预览器。
 
+### 7.17 自动语音播报（Fish Audio TTS）
+
+为普通直接对话提供回复完成后的自动人声播报与试听停止能力。
+
+- **持久化与密钥边界（`userData/tts.json`）**：
+  - 由 `src/main/services/tts/ttsStore.ts` 原子读写（默认 `{ enabled: false, model: 's3-pro-free' }`，文件权限 `0o600`），不写入 `settings.json`。
+  - `apiKey` 明文只在 `tts:update` 这一跳进入 Main，绝不发回 Renderer，并通过 `registerSecretSource('tts', ...)` 注册进已知密钥集；`toTtsSettingsView()` 仅返回 `hasApiKey` 与脱敏 `apiKeyHint`（长度 ≥ 8 时前 3 + `…` + 后 2，否则 `…`）。
+- **Main 自动播报与合成流程**：
+  - `src/main/services/tts/autoAnnouncer.ts` 订阅 `agentHost.observe` 的会话事件（`message_end` / `error` / `agent_settled`），仅当普通直接会话（`session.dispatchId === undefined && session.profile === undefined`）一轮正常结束（`!event.aborted && !turn.failed`）且 `enabled && apiKey` 时，对本轮最后一条非空 assistant 正文执行 `extractSpeechText`（去围栏代码块、HTML、表格分隔行、URL 与 Markdown 标记，合并空白并按 `Array.from` 截断到 1500 字符），非空则发起合成。
+  - `src/main/services/tts/fishTtsClient.ts` 固定通过注入的 `net.fetch` 向 `https://api.fish.audio/v1/tts` 发起 POST（Header 带 `Authorization`、`Content-Type: application/json`、`model`，Body 为 `{ text, format: 'mp3', reference_id? }`，`redirect: 'error'`，默认 30 秒超时与 25 MiB 音频上限，所有错误信息将 `apiKey` 替换为 `***`）。
+  - 采用最新优先（latest-wins）取消策略：新一轮合成、试听、`tts:stop`、关闭 `enabled`、清空 `apiKey` 或 `app` `before-quit` 均立即中止上一次在途请求。自动播报合成成功后仅向单个存活窗口推送 `tts:audio`（优先 `BrowserWindow.getFocusedWindow()`，否则首个未销毁窗口），避免多窗口重音。
+- **IPC 契约（`window.fynvra.tts`）**：
+  - `tts:get` → `IpcResult<{ settings: TtsSettingsView }>`；
+  - `tts:update`（入参经 `parseTtsUpdateInput` 严格收窄，拒绝多余键）→ 更新后向所有窗口广播 `tts:changed`，关闭开关或清空密钥时同时取消在途合成并广播 `tts:stopped`；
+  - `tts:test` → 先取消在途自动播报并广播 `tts:stopped`，再以当前语言试听短句合成音频并返回 `IpcResult<{ audio: TtsAudioPayload }>`；
+  - `tts:stop` → 取消在途合成并向所有窗口广播 `tts:stopped`；
+  - 推送：`tts:audio`（`TtsAudioPayload`）、`tts:stopped`、`tts:changed`。
+- **Renderer 播放生命周期**：
+  - `src/renderer/stores/tts.ts` 管理 `settings` / `playing` / `testing` / `error`，`App.tsx` 挂载 `bindTtsAudioLifecycle()`，使用单例 `HTMLAudioElement` + `Blob` + `URL.createObjectURL` 播放 MP3，并在播放结束、出错、切换音频、停止或卸载时调用 `URL.revokeObjectURL` 释放内存。
+
 ## 8. 分阶段
 
 - **Wave 1（并行三张卡）**：`app-shell`（Electron 骨架 + settings + IPC 约定 + 布局壳）、`core-domain`（packages/core）、`agent-runtime`（packages/agent-runtime）。

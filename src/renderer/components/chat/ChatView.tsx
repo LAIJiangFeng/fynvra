@@ -1,4 +1,5 @@
-import { GitBranch, X } from 'lucide-react';
+import { GitBranch, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
@@ -10,6 +11,7 @@ import {
   useSessionsStore,
 } from '@/stores/sessions';
 import { useGeneralPreferencesStore } from '@/stores/settings';
+import { useTtsStore } from '@/stores/tts';
 import { ApprovalBar } from './ApprovalBar';
 import { Composer } from './Composer';
 import { strategyLabel, strategyNotice } from './contextDisplay';
@@ -23,7 +25,19 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const session = useSessionsStore(selectSessionOf(sessionId));
   const status = useSessionsStore(selectStatusOf(sessionId));
   const branch = useSessionBranch(sessionId);
+  const ttsSettings = useTtsStore((state) => state.settings);
+  const ttsPlaying = useTtsStore((state) => state.playing);
+  const updateTts = useTtsStore((state) => state.update);
+  const stopTts = useTtsStore((state) => state.stop);
   const t = useT();
+
+  const ttsConfigured = ttsSettings?.hasApiKey === true;
+  const ttsEnabled = ttsSettings?.enabled === true;
+  const ttsActionLabel = !ttsConfigured
+    ? t('tts.configureTitle')
+    : ttsEnabled
+      ? t('tts.disableAuto')
+      : t('tts.enableAuto');
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -32,9 +46,39 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         <h1 className="min-w-0 truncate font-medium">{session?.title ?? t('sessions.title')}</h1>
         {session && <RoleBadge roleId={session.roleId} profile={session.profile} />}
         {branch && <BranchBadge branch={branch.branch} cwd={branch.cwd} />}
-        <span className="ml-auto shrink-0 text-muted-foreground text-xs">
-          {t(`sessions.status.${status}`)}
-        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {ttsPlaying && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              onClick={() => void stopTts()}
+            >
+              <Square className="size-3" />
+              {t('tts.stopPlayback')}
+            </Button>
+          )}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={ttsActionLabel}
+            title={ttsActionLabel}
+            aria-pressed={ttsConfigured && ttsEnabled}
+            className={ttsConfigured && ttsEnabled ? 'text-primary' : 'text-muted-foreground'}
+            onClick={() => {
+              if (!ttsConfigured) {
+                useSettingsViewStore.getState().show('chat');
+              } else {
+                void updateTts({ enabled: !ttsEnabled });
+              }
+            }}
+          >
+            {ttsConfigured && ttsEnabled ? <Volume2 /> : <VolumeX />}
+          </Button>
+          <span className="shrink-0 text-muted-foreground text-xs">
+            {t(`sessions.status.${status}`)}
+          </span>
+        </div>
       </header>
       <ChatNotice />
       <ChatWarning sessionId={sessionId} />

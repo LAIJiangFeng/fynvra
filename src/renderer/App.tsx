@@ -13,6 +13,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { useSessionsWorkspaceSync } from '@/hooks/useSessionsWorkspaceSync';
 import { KeybindingProvider } from '@/lib/keybindings';
 import { useSettingsStore } from '@/stores/settings';
+import { bindTtsAudioLifecycle } from '@/stores/tts';
 import { useUpdatesStore } from '@/stores/useUpdates';
 import { bindWorkspaceUiLifecycle, useWorkspaceTabsStore } from '@/stores/workspaceTabs';
 
@@ -25,6 +26,7 @@ export function App() {
   useSessionsWorkspaceSync();
   useEffect(() => bindWorkspaceUiLifecycle(), []);
   useEffect(() => useUpdatesStore.getState().bind(), []);
+  useEffect(() => bindTtsAudioLifecycle(), []);
 
   return (
     <TooltipProvider>

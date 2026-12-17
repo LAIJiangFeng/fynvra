@@ -1881,6 +1881,35 @@ export const en: MessagesShape<typeof zhCN> = {
       loadFailed: 'Failed to load: {error}',
       test: 'Send test notification',
     },
+    tts: {
+      title: 'Voice playback (Fish Audio)',
+      enabled: 'Auto voice playback',
+      enabledHint:
+        'Reads the final reply aloud after each normal direct chat turn finishes (excludes dispatched workers and channel sessions)',
+      model: 'Voice model',
+      modelHint: 'Defaults to the free s3-pro-free model',
+      models: {
+        's3-pro-free': 's3-pro-free (Free · Recommended)',
+        's2.1-pro-free': 's2.1-pro-free (Free)',
+        's3-pro': 's3-pro',
+        's2.1-pro': 's2.1-pro',
+      },
+      apiKey: 'API Key',
+      apiKeyHint: 'Used for Fish Audio TTS requests; stored locally on this device only',
+      apiKeyConfigured: 'Configured ({hint}); leave empty to keep',
+      apiKeyPlaceholder: 'Paste Fish Audio API key',
+      apiKeyPlaceholderConfigured: 'Saved {hint}; leave empty to keep',
+      apiKeyInvalid: 'API key must be 1–256 characters without control characters',
+      clearKey: 'Clear',
+      referenceId: 'Reference voice ID (optional)',
+      referenceIdHint:
+        'Saves on blur or Enter; leave empty for default voice (letters, digits, _ or -)',
+      referenceIdPlaceholder: 'Leave empty for default voice',
+      referenceIdInvalid: 'Reference ID must be 1–128 letters, digits, underscores or hyphens',
+      test: 'Preview',
+      testing: 'Testing…',
+      stop: 'Stop',
+    },
   },
   keys: {
     actions: {
@@ -1993,5 +2022,13 @@ export const en: MessagesShape<typeof zhCN> = {
       dockBottom: 'Move toolbar to bottom',
       dragToolbar: 'Drag to move toolbar (double-click to reset)',
     },
+  },
+  tts: {
+    stopPlayback: 'Stop playback',
+    enableAuto: 'Turn on auto voice playback',
+    disableAuto: 'Turn off auto voice playback',
+    configureTitle: 'Configure Fish Audio API key in Settings',
+    playbackFailed: 'Audio playback failed',
+    unavailable: 'Voice playback API is unavailable',
   },
 };
