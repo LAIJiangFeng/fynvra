@@ -304,4 +304,53 @@ describe('tts IPC', () => {
     mocks.appListeners.get('before-quit')?.();
     expect(signals[2]?.aborted).toBe(true);
   });
+
+  it('自动播报非取消类失败时仅向单个存活窗口发送脱敏 TTS_ERROR，取消时不发送', async () => {
+    const apiKey = 'fish_key_12345678';
+    let callIndex = 0;
+    await setup(async (_url, init) => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return {
+          ok: false,
+          status: 401,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => JSON.stringify({ message: `invalid token ${apiKey}` }),
+        };
+      }
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    });
+
+    await invoke(IPC_CHANNELS.TTS_UPDATE, { enabled: true, apiKey });
+    vi.clearAllMocks();
+
+    finishDirectTurn('触发合成失败');
+    await vi.waitFor(() =>
+      expect(mocks.windows[1]?.webContents.send).toHaveBeenCalledWith(
+        IPC_CHANNELS.TTS_ERROR,
+        expect.stringContaining('401')
+      )
+    );
+    const errorArg = mocks.windows[1]?.webContents.send.mock.calls.find(
+      ([channel]) => channel === IPC_CHANNELS.TTS_ERROR
+    )?.[1] as string;
+    expect(errorArg).not.toContain(apiKey);
+    expect(errorArg).toContain('***');
+    expect(mocks.windows[0]?.webContents.send).not.toHaveBeenCalledWith(
+      IPC_CHANNELS.TTS_ERROR,
+      expect.anything()
+    );
+
+    // 被 tts:stop 中止的自动播报不得推送 TTS_ERROR
+    vi.clearAllMocks();
+    finishDirectTurn('将被中止');
+    await invoke(IPC_CHANNELS.TTS_STOP);
+    await Promise.resolve();
+    expect(mocks.windows[1]?.webContents.send).not.toHaveBeenCalledWith(
+      IPC_CHANNELS.TTS_ERROR,
+      expect.anything()
+    );
+  });
 });

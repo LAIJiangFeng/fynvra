@@ -15,6 +15,8 @@ export interface TtsApi {
   stop(): Promise<IpcResult>;
   /** 订阅 Main 推送的自动播报音频 */
   onAudio(callback: (payload: TtsAudioPayload) => void): Unsubscribe;
+  /** 订阅 Main 推送的自动播报错误 */
+  onError(callback: (error: string) => void): Unsubscribe;
   /** 订阅 Main 广播的停止播报信号 */
   onStopped(callback: () => void): Unsubscribe;
   /** 订阅 Main 广播的设置变更通知 */
@@ -55,6 +57,10 @@ export function createTtsApi(ipc: Invoker, subscribe: Subscribe): TtsApi {
           audio,
           mimeType: 'audio/mpeg',
         });
+      }),
+    onError: (callback) =>
+      subscribe(IPC_CHANNELS.TTS_ERROR, (error) => {
+        if (isNonEmptyString(error)) callback(error);
       }),
     onStopped: (callback) => subscribe(IPC_CHANNELS.TTS_STOPPED, () => callback()),
     onChanged: (callback) => subscribe(IPC_CHANNELS.TTS_CHANGED, () => callback()),

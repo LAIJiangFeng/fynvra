@@ -81,6 +81,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         </div>
       </header>
       <ChatNotice />
+      <TtsNotice />
       <ChatWarning sessionId={sessionId} />
       <RuntimeStrategyNotice sessionId={sessionId} />
       <Timeline sessionId={sessionId} />
@@ -117,29 +118,43 @@ function RuntimeStrategyNotice({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** 读记录、停止、审批答复等操作失败的提示，可关闭。 */
-function ChatNotice() {
-  const notice = useSessionsStore(selectNotice);
-  const dismiss = useSessionsStore((state) => state.dismissNotice);
+/** 顶部可关闭的错误提示横幅，供会话操作错误与语音播报错误复用 */
+function ErrorNoticeBanner({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   const t = useT();
-  if (!notice) return null;
   return (
     <div
       role="alert"
       className="flex shrink-0 items-center gap-2 border-destructive/30 border-b bg-destructive/5 py-1.5 pr-2 pl-4 text-destructive text-sm"
     >
-      <span className="min-w-0 flex-1 truncate" title={notice}>
-        {notice}
+      <span className="min-w-0 flex-1 truncate" title={message}>
+        {message}
       </span>
       <Button
         variant="ghost"
         size="icon-xs"
         aria-label={t('sessions.dismissNotice')}
-        onClick={dismiss}
+        onClick={onDismiss}
       >
         <X />
       </Button>
     </div>
+  );
+}
+
+/** 读记录、停止、审批答复等操作失败的提示，可关闭。 */
+function ChatNotice() {
+  const notice = useSessionsStore(selectNotice);
+  const dismiss = useSessionsStore((state) => state.dismissNotice);
+  if (!notice) return null;
+  return <ErrorNoticeBanner message={notice} onDismiss={dismiss} />;
+}
+
+/** 自动语音播报合成或播放失败的可关闭错误横幅。 */
+export function TtsNotice() {
+  const error = useTtsStore((state) => state.error);
+  if (!error) return null;
+  return (
+    <ErrorNoticeBanner message={error} onDismiss={() => useTtsStore.getState().clearError()} />
   );
 }
 

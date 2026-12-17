@@ -382,4 +382,92 @@ describe('createAutoAnnouncer', () => {
 
     announcer.dispose();
   });
+
+  it('非取消类合成失败或异常时记录告警并脱敏回调 onError，中止与关闭后不误报', async () => {
+    const onAudio = vi.fn();
+    const onError = vi.fn();
+    const log = vi.fn();
+    let enabled = true;
+    const secret = 'key-secret-123456';
+    const synthesize = vi.fn();
+
+    const announcer = createAutoAnnouncer({
+      settings: () => ({ enabled, model: 's3-pro-free', apiKey: secret }),
+      session: () => directSession,
+      synthesize,
+      onAudio,
+      onError,
+      log,
+    });
+
+    const triggerTurn = (text: string, seqBase: number) => {
+      announcer.sessionEvent({
+        sessionId: directSession.id,
+        event: { type: 'message_end', role: 'assistant', text, seq: seqBase },
+      });
+      announcer.sessionEvent({
+        sessionId: directSession.id,
+        event: { type: 'agent_settled', aborted: false, seq: seqBase + 1 },
+      });
+    };
+
+    // 非取消类失败：记录日志并脱敏后触发 onError
+    synthesize.mockResolvedValueOnce({
+      ok: false,
+      error: `HTTP 401 bad ${secret}`,
+    });
+    triggerTurn('第一轮', 1);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenLastCalledWith('HTTP 401 bad ***');
+    expect(log).toHaveBeenCalledWith('自动播报合成失败：HTTP 401 bad ***');
+
+    // aborted 失败不得触发 onError
+    synthesize.mockResolvedValueOnce({
+      ok: false,
+      aborted: true,
+      error: '语音合成已取消',
+    });
+    triggerTurn('第二轮', 10);
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // 合成抛异常：脱敏 API Key 后回调 onError
+    synthesize.mockRejectedValueOnce(new Error(`network fail with ${secret}`));
+    triggerTurn('第三轮', 20);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(onError).toHaveBeenLastCalledWith('network fail with ***');
+    expect(log).toHaveBeenCalledWith('自动播报异常：network fail with ***');
+
+    // stop 后才 reject 的迟到异常不得触发 onError
+    let rejectPending!: (err: Error) => void;
+    synthesize.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectPending = reject;
+        })
+    );
+    triggerTurn('第四轮', 30);
+    announcer.stop();
+    rejectPending(new Error('late error'));
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(2);
+
+    // 已关闭播报开关后才到达的异常不得触发 onError
+    let rejectDisabled!: (err: Error) => void;
+    synthesize.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDisabled = reject;
+        })
+    );
+    triggerTurn('第五轮', 40);
+    enabled = false;
+    rejectDisabled(new Error('after disabled'));
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(2);
+
+    expect(onAudio).not.toHaveBeenCalled();
+    announcer.dispose();
+  });
 });
