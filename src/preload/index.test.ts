@@ -326,6 +326,7 @@ describe('preload bridge', () => {
       'get',
       'onAudio',
       'onChanged',
+      'onError',
       'onStopped',
       'stop',
       'test',
@@ -365,6 +366,20 @@ describe('preload bridge', () => {
     });
     unsubAudio();
     expect(mocks.removeListener).toHaveBeenLastCalledWith(audioChannel, audioListener);
+
+    const onError = vi.fn();
+    const unsubError = api.tts.onError(onError);
+    const [errorChannel, errorListener] = mocks.on.mock.calls.at(-1) ?? [];
+    expect(errorChannel).toBe(IPC_CHANNELS.TTS_ERROR);
+    errorListener({ sender: {} }, null);
+    errorListener({ sender: {} }, 123);
+    errorListener({ sender: {} }, '');
+    expect(onError).not.toHaveBeenCalled();
+
+    errorListener({ sender: { send: vi.fn() } }, 'Fish Audio 请求超时（30 秒）');
+    expect(onError).toHaveBeenCalledExactlyOnceWith('Fish Audio 请求超时（30 秒）');
+    unsubError();
+    expect(mocks.removeListener).toHaveBeenLastCalledWith(errorChannel, errorListener);
 
     const onStopped = vi.fn();
     const unsubStopped = api.tts.onStopped(onStopped);

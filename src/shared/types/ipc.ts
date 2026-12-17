@@ -387,6 +387,8 @@ export const IPC_CHANNELS = {
   TTS_STOP: 'tts:stop',
   /** Main → 单个窗口：推送自动语音播报音频（TtsAudioPayload） */
   TTS_AUDIO: 'tts:audio',
+  /** Main → 单个窗口：推送自动语音播报非取消类合成错误 */
+  TTS_ERROR: 'tts:error',
   /** Main → Renderer：广播停止播报 */
   TTS_STOPPED: 'tts:stopped',
   /** Main → Renderer：语音播报设置已变更 */

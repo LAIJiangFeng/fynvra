@@ -20,6 +20,8 @@ export interface AutoAnnouncerDeps {
   }): Promise<SynthesizeFishSpeechResult>;
   /** 合成成功后推送音频给单窗口 */
   onAudio(payload: TtsAudioPayload): void;
+  /** 非取消类合成失败或异常时推送脱敏错误给单窗口 */
+  onError?(error: string): void;
   /** 生成唯一载荷 ID */
   createId?: () => string;
   /** 记录非致命合成告警 */
@@ -47,6 +49,18 @@ function isDirectConversation(
   session: Pick<SessionSummary, 'id' | 'dispatchId' | 'profile'> | undefined
 ): session is Pick<SessionSummary, 'id' | 'dispatchId' | 'profile'> {
   return Boolean(session && session.dispatchId === undefined && session.profile === undefined);
+}
+
+/** 替换错误文本中可能出现的 API Key 明文 */
+function redactApiKey(text: string, apiKey: string): string {
+  const candidates = [...new Set([apiKey, apiKey.trim()])]
+    .filter((item) => item.length > 0)
+    .sort((a, b) => b.length - a.length);
+  let output = text;
+  for (const secret of candidates) {
+    output = output.split(secret).join('***');
+  }
+  return output;
 }
 
 /**
@@ -113,14 +127,22 @@ export function createAutoAnnouncer(deps: AutoAnnouncerDeps): AutoAnnouncer {
             mimeType: 'audio/mpeg',
           });
         } else if (!result.aborted) {
-          log(`自动播报合成失败：${result.error}`);
+          const message = redactApiKey(result.error, apiKey);
+          log(`自动播报合成失败：${message}`);
+          if (message) deps.onError?.(message);
         }
       })
       .catch((error: unknown) => {
         if (activeController === controller) activeController = null;
-        if (gen === generation && !controller.signal.aborted) {
-          log(`自动播报异常：${errorMessage(error)}`);
-        }
+        if (gen !== generation || controller.signal.aborted) return;
+
+        // 异常推送前再次确认开关与密钥仍有效，避免关闭后误报错误
+        const latest = deps.settings();
+        if (!latest.enabled || !latest.apiKey) return;
+
+        const message = redactApiKey(errorMessage(error), apiKey);
+        log(`自动播报异常：${message}`);
+        if (message) deps.onError?.(message);
       });
   };
 

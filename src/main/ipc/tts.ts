@@ -52,6 +52,10 @@ export function registerTtsHandlers(
       const target = pickSingleWindow();
       if (target) sendToWindow(target, IPC_CHANNELS.TTS_AUDIO, payload);
     },
+    onError: (error) => {
+      const target = pickSingleWindow();
+      if (target) sendToWindow(target, IPC_CHANNELS.TTS_ERROR, error);
+    },
   });
 
   const unsubscribe = deps.host().observe({
