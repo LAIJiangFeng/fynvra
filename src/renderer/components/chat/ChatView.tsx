@@ -1,5 +1,4 @@
-import { GitBranch, Square, Volume2, VolumeX, X } from 'lucide-react';
-import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
+import { GitBranch, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
@@ -11,7 +10,6 @@ import {
   useSessionsStore,
 } from '@/stores/sessions';
 import { useGeneralPreferencesStore } from '@/stores/settings';
-import { useTtsStore } from '@/stores/tts';
 import { ApprovalBar } from './ApprovalBar';
 import { Composer } from './Composer';
 import { strategyLabel, strategyNotice } from './contextDisplay';
@@ -25,19 +23,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const session = useSessionsStore(selectSessionOf(sessionId));
   const status = useSessionsStore(selectStatusOf(sessionId));
   const branch = useSessionBranch(sessionId);
-  const ttsSettings = useTtsStore((state) => state.settings);
-  const ttsPlaying = useTtsStore((state) => state.playing);
-  const updateTts = useTtsStore((state) => state.update);
-  const stopTts = useTtsStore((state) => state.stop);
   const t = useT();
-
-  const ttsConfigured = ttsSettings?.hasApiKey === true;
-  const ttsEnabled = ttsSettings?.enabled === true;
-  const ttsActionLabel = !ttsConfigured
-    ? t('tts.configureTitle')
-    : ttsEnabled
-      ? t('tts.disableAuto')
-      : t('tts.enableAuto');
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -46,42 +32,11 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         <h1 className="min-w-0 truncate font-medium">{session?.title ?? t('sessions.title')}</h1>
         {session && <RoleBadge roleId={session.roleId} profile={session.profile} />}
         {branch && <BranchBadge branch={branch.branch} cwd={branch.cwd} />}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {ttsPlaying && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 px-2 text-xs"
-              onClick={() => void stopTts()}
-            >
-              <Square className="size-3" />
-              {t('tts.stopPlayback')}
-            </Button>
-          )}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={ttsActionLabel}
-            title={ttsActionLabel}
-            aria-pressed={ttsConfigured && ttsEnabled}
-            className={ttsConfigured && ttsEnabled ? 'text-primary' : 'text-muted-foreground'}
-            onClick={() => {
-              if (!ttsConfigured) {
-                useSettingsViewStore.getState().show('chat');
-              } else {
-                void updateTts({ enabled: !ttsEnabled });
-              }
-            }}
-          >
-            {ttsConfigured && ttsEnabled ? <Volume2 /> : <VolumeX />}
-          </Button>
-          <span className="shrink-0 text-muted-foreground text-xs">
-            {t(`sessions.status.${status}`)}
-          </span>
-        </div>
+        <span className="ml-auto shrink-0 text-muted-foreground text-xs">
+          {t(`sessions.status.${status}`)}
+        </span>
       </header>
       <ChatNotice />
-      <TtsNotice />
       <ChatWarning sessionId={sessionId} />
       <RuntimeStrategyNotice sessionId={sessionId} />
       <Timeline sessionId={sessionId} />
@@ -118,43 +73,29 @@ function RuntimeStrategyNotice({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** 顶部可关闭的错误提示横幅，供会话操作错误与语音播报错误复用 */
-function ErrorNoticeBanner({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+/** 读记录、停止、审批答复等操作失败的提示，可关闭。 */
+function ChatNotice() {
+  const notice = useSessionsStore(selectNotice);
+  const dismiss = useSessionsStore((state) => state.dismissNotice);
   const t = useT();
+  if (!notice) return null;
   return (
     <div
       role="alert"
       className="flex shrink-0 items-center gap-2 border-destructive/30 border-b bg-destructive/5 py-1.5 pr-2 pl-4 text-destructive text-sm"
     >
-      <span className="min-w-0 flex-1 truncate" title={message}>
-        {message}
+      <span className="min-w-0 flex-1 truncate" title={notice}>
+        {notice}
       </span>
       <Button
         variant="ghost"
         size="icon-xs"
         aria-label={t('sessions.dismissNotice')}
-        onClick={onDismiss}
+        onClick={dismiss}
       >
         <X />
       </Button>
     </div>
-  );
-}
-
-/** 读记录、停止、审批答复等操作失败的提示，可关闭。 */
-function ChatNotice() {
-  const notice = useSessionsStore(selectNotice);
-  const dismiss = useSessionsStore((state) => state.dismissNotice);
-  if (!notice) return null;
-  return <ErrorNoticeBanner message={notice} onDismiss={dismiss} />;
-}
-
-/** 自动语音播报合成或播放失败的可关闭错误横幅。 */
-export function TtsNotice() {
-  const error = useTtsStore((state) => state.error);
-  if (!error) return null;
-  return (
-    <ErrorNoticeBanner message={error} onDismiss={() => useTtsStore.getState().clearError()} />
   );
 }
 

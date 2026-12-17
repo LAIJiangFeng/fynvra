@@ -12,16 +12,8 @@ import {
   type TimelinePreferences,
   type WatchdogPreferences,
 } from '@shared/types/settings';
-import {
-  DEFAULT_TTS_MODEL,
-  hasControlChars,
-  isTtsModelId,
-  TTS_API_KEY_MAX_CHARS,
-  TTS_MODELS,
-  TTS_REFERENCE_ID_PATTERN,
-} from '@shared/types/tts';
-import { Save, Square, Volume2 } from 'lucide-react';
-import { type FormEvent, useEffect, useId, useState } from 'react';
+import { Save } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -35,15 +27,13 @@ import { Switch } from '@/components/ui/switch';
 import type { MessageId, T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { useGeneralPreferencesStore } from '@/stores/settings';
-import { useTtsStore } from '@/stores/tts';
 import { InlineMessage, SettingsCard, SettingsRow, SettingsSection } from './common';
 
-/** 对话：时间线显示、语音播报、会话归档与清理、上下文压缩、会话守护、安全。都是立即保存 */
+/** 对话：时间线显示、会话归档与清理、上下文压缩、会话守护、安全。都是立即保存 */
 export function ChatSettings() {
   return (
     <div className="grid gap-8">
       <TimelineSection />
-      <TtsSection />
       <SessionsSection />
       <CompactionSection />
       <WatchdogSection />
@@ -110,245 +100,6 @@ function TimelineSection() {
           />
         ))}
       </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-// --- 语音播报 ---
-/** 语音播报（Fish Audio）：配置总开关、模型、API Key、可选参考音色 ID 与试听/停止 */
-function TtsSection() {
-  const settings = useTtsStore((state) => state.settings);
-  const playing = useTtsStore((state) => state.playing);
-  const testing = useTtsStore((state) => state.testing);
-  const error = useTtsStore((state) => state.error);
-  const refresh = useTtsStore((state) => state.refresh);
-  const update = useTtsStore((state) => state.update);
-  const test = useTtsStore((state) => state.test);
-  const stop = useTtsStore((state) => state.stop);
-
-  const [apiKeyDraft, setApiKeyDraft] = useState('');
-  const [savingKey, setSavingKey] = useState(false);
-  const [refDraft, setRefDraft] = useState(settings?.referenceId ?? '');
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const t = useT();
-  const id = useId();
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  useEffect(() => {
-    setRefDraft(settings?.referenceId ?? '');
-  }, [settings?.referenceId]);
-
-  const modelItems = TTS_MODELS.map((model) => ({
-    value: model,
-    label: t(`settings.tts.models.${model}`),
-  }));
-
-  const submitApiKey = async (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = apiKeyDraft.trim();
-    if (trimmed.length < 1 || trimmed.length > TTS_API_KEY_MAX_CHARS || hasControlChars(trimmed)) {
-      setValidationError(t('settings.tts.apiKeyInvalid'));
-      return;
-    }
-    setValidationError(null);
-    setSavingKey(true);
-    const result = await update({ apiKey: trimmed });
-    setSavingKey(false);
-    if (result.ok) setApiKeyDraft('');
-  };
-
-  const clearApiKey = async () => {
-    setValidationError(null);
-    setSavingKey(true);
-    const result = await update({ apiKey: null });
-    setSavingKey(false);
-    if (result.ok) setApiKeyDraft('');
-  };
-
-  const trimmedRef = refDraft.trim();
-  const refValid = trimmedRef === '' || TTS_REFERENCE_ID_PATTERN.test(trimmedRef);
-
-  const commitReferenceId = (fromEnter: boolean) => {
-    if (!settings) return;
-    if (!refValid) {
-      if (fromEnter) {
-        setValidationError(t('settings.tts.referenceIdInvalid'));
-      } else {
-        setValidationError(null);
-        setRefDraft(settings.referenceId ?? '');
-      }
-      return;
-    }
-    setValidationError(null);
-    const nextRef = trimmedRef === '' ? null : trimmedRef;
-    const currentRef = settings.referenceId ?? null;
-    if (nextRef !== currentRef) {
-      void update({ referenceId: nextRef });
-    }
-  };
-
-  const shownError = validationError ?? error;
-
-  return (
-    <SettingsSection
-      title={t('settings.tts.title')}
-      actions={
-        playing ? (
-          <Button size="sm" variant="outline" onClick={() => void stop()}>
-            <Square />
-            {t('settings.tts.stop')}
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!settings?.hasApiKey || testing}
-            onClick={() => {
-              setValidationError(null);
-              void test();
-            }}
-          >
-            <Volume2 />
-            {t(testing ? 'settings.tts.testing' : 'settings.tts.test')}
-          </Button>
-        )
-      }
-    >
-      <SettingsCard>
-        <SettingsRow
-          label={t('settings.tts.enabled')}
-          description={t('settings.tts.enabledHint')}
-          htmlFor={`${id}-enabled`}
-          control={
-            <Switch
-              id={`${id}-enabled`}
-              checked={settings?.enabled ?? false}
-              disabled={settings === null}
-              onCheckedChange={(checked) => {
-                setValidationError(null);
-                void update({ enabled: checked });
-              }}
-            />
-          }
-        />
-        <SettingsRow
-          label={t('settings.tts.model')}
-          description={t('settings.tts.modelHint')}
-          htmlFor={`${id}-model`}
-          control={
-            <Select
-              items={modelItems}
-              value={settings?.model ?? DEFAULT_TTS_MODEL}
-              disabled={settings === null}
-              onValueChange={(next) => {
-                if (isTtsModelId(next)) {
-                  setValidationError(null);
-                  void update({ model: next });
-                }
-              }}
-            >
-              <SelectTrigger id={`${id}-model`} size="sm" className="w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {modelItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-        />
-        <SettingsRow
-          label={t('settings.tts.apiKey')}
-          description={
-            settings?.hasApiKey
-              ? t('settings.tts.apiKeyConfigured', { hint: settings.apiKeyHint ?? '…' })
-              : t('settings.tts.apiKeyHint')
-          }
-          htmlFor={`${id}-api-key`}
-          control={
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(event) => void submitApiKey(event)}
-            >
-              <Input
-                id={`${id}-api-key`}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-52"
-                placeholder={
-                  settings?.hasApiKey
-                    ? t('settings.tts.apiKeyPlaceholderConfigured', {
-                        hint: settings.apiKeyHint ?? '…',
-                      })
-                    : t('settings.tts.apiKeyPlaceholder')
-                }
-                value={apiKeyDraft}
-                onChange={(event) => {
-                  setValidationError(null);
-                  setApiKeyDraft(event.target.value);
-                }}
-                disabled={settings === null || savingKey}
-              />
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={settings === null || savingKey || apiKeyDraft.trim() === ''}
-              >
-                <Save />
-                {t('common.save')}
-              </Button>
-              {settings?.hasApiKey && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={savingKey}
-                  onClick={() => void clearApiKey()}
-                >
-                  {t('settings.tts.clearKey')}
-                </Button>
-              )}
-            </form>
-          }
-        />
-        <SettingsRow
-          label={t('settings.tts.referenceId')}
-          description={t('settings.tts.referenceIdHint')}
-          htmlFor={`${id}-reference-id`}
-          control={
-            <Input
-              id={`${id}-reference-id`}
-              aria-invalid={!refValid}
-              className="w-56 font-mono text-xs"
-              spellCheck={false}
-              placeholder={t('settings.tts.referenceIdPlaceholder')}
-              value={refDraft}
-              onChange={(event) => {
-                setValidationError(null);
-                setRefDraft(event.target.value);
-              }}
-              onBlur={() => commitReferenceId(false)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') commitReferenceId(true);
-              }}
-              disabled={settings === null}
-            />
-          }
-        />
-      </SettingsCard>
-      {shownError && (
-        <InlineMessage tone="error" className="mt-2">
-          {shownError}
-        </InlineMessage>
-      )}
     </SettingsSection>
   );
 }

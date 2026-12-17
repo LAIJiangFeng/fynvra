@@ -79,7 +79,6 @@ export interface FynvraApi {
   plugins: import('./domains/plugins').PluginsApi;
   appPlugins: import('./domains/appPlugins').AppPluginsApi;
   notifications: import('./domains/notifications').NotificationsApi;
-  tts: import('./domains/tts').TtsApi;
   usage: import('./domains/usage').UsageApi;
 }
 

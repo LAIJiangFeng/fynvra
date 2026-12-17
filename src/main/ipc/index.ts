@@ -17,7 +17,6 @@ import { registerSessionHandlers } from './sessions';
 import { registerSettingsHandlers } from './settings';
 import { registerSkillHandlers } from './skills';
 import { registerTerminalHandlers } from './terminals';
-import { registerTtsHandlers } from './tts';
 import { registerUpdateHandlers } from './updates';
 import { registerUsageHandlers } from './usage';
 import { registerWindowHandlers } from './window';
@@ -50,7 +49,6 @@ export function registerIpcHandlers(): void {
   registerPluginHandlers();
   registerAppPluginHandlers();
   registerNotificationHandlers();
-  registerTtsHandlers();
   registerUsageHandlers();
   registerBrowserHandlers();
 }
