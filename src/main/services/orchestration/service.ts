@@ -249,6 +249,7 @@ function deferredHost(resolve: () => HostLookup): OrchestrationHost {
     openPullRequest: (input, signal) => call((host) => host.openPullRequest(input, signal)),
     rejectWork: (input, signal) => call((host) => host.rejectWork(input, signal)),
     cleanupWorktree: (input, signal) => call((host) => host.cleanupWorktree(input, signal)),
+    assignWorkflowNode: (input, signal) => call((host) => host.assignWorkflowNode(input, signal)),
   };
 }
 

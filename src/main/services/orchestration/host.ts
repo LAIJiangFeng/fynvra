@@ -1284,7 +1284,14 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     });
     if (!started.ok) return fail(`could not restart the workflow: ${started.error}`);
     const first = started.dispatches[0];
-    if (first === undefined) return fail('the workflow restarted but no node could be started');
+    // 起点节点等待编排者分配：还没有 worker，反馈已写进节点，会随分配通知与任务书送达
+    if (first === undefined) {
+      const waiting = store.tasks
+        .get(task.id)
+        ?.workflow?.nodes.some((node) => node.status === 'assigning');
+      if (!waiting) return fail('the workflow restarted but no node could be started');
+      return { ok: true, workflowRestarted: {} };
+    }
     // 反馈已写进起点节点的任务书；这条 instruction 只是留档，立即确认
     const instruction = unwrap(
       inbox.post({
@@ -1330,13 +1337,73 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     }
   }
 
+  /**
+   * cleanup_worktree { task_id, abandon: true }：只用于还没有任何 dispatch 的工作流任务（如起点节点还在等待分配）。
+   * 放弃任务、确认分配通知，删掉集成 worktree 与分支。
+   */
+  async function abandonUndispatchedWorkflow(
+    taskId: string
+  ): Promise<HostResult<CleanupWorktreeOutput>> {
+    const run = findRun();
+    const task = store.tasks.get(taskId);
+    if (run === undefined || task === undefined || task.runId !== run.id) {
+      return fail(`unknown task_id "${taskId}" in this run; list_workers shows the current ones`);
+    }
+    if (
+      task.workflow === undefined ||
+      store.dispatches.list((d) => d.taskId === taskId).length > 0
+    ) {
+      return fail(
+        `task_id only abandons a workflow task that has no dispatch yet; use cleanup_worktree with a dispatch_id of task ${taskId} from list_workers`
+      );
+    }
+    if (task.status === 'completed') return fail(`task ${taskId} is completed`);
+    abandon(task);
+    await deps.workflowEngine?.discardNodes(taskId);
+    const integrationId = store.tasks.get(taskId)?.workflow?.worktreeId;
+    const worktree = integrationId === undefined ? undefined : store.worktrees.get(integrationId);
+    if (inPlace || worktree === undefined) {
+      return {
+        ok: true,
+        removedWorktree: false,
+        deletedBranch: false,
+        ...(inPlace ? { mode: 'in-place' as const } : {}),
+      };
+    }
+    const removed = await removeWorktree(worktree);
+    if (!removed.ok) {
+      return fail(`could not remove the worktree ${worktree.path}: ${removed.error}`);
+    }
+    store.worktrees.delete(worktree.id);
+    const deleted = await git.deleteBranch({ repoPath, branch: worktree.branch, force: true });
+    return { ok: true, removedWorktree: true, deletedBranch: deleted.ok };
+  }
+
   async function cleanupWorktree(
     input: CleanupWorktreeInput
   ): Promise<HostResult<CleanupWorktreeOutput>> {
     if (input.abandon !== undefined && typeof input.abandon !== 'boolean') {
       return fail('abandon must be a boolean');
     }
-    const found = resolveCurrent(input.dispatchId);
+    const byTask = typeof input.taskId === 'string' ? input.taskId.trim() : undefined;
+    const byDispatch = typeof input.dispatchId === 'string' ? input.dispatchId.trim() : undefined;
+    if (
+      (input.taskId !== undefined) === (input.dispatchId !== undefined) ||
+      byTask === '' ||
+      byDispatch === ''
+    ) {
+      return fail('pass exactly one of dispatch_id or task_id');
+    }
+    if (byTask !== undefined) {
+      if (input.abandon !== true) {
+        return fail(
+          'task_id only abandons a workflow task that has no dispatch yet and requires abandon: true'
+        );
+      }
+      return abandonUndispatchedWorkflow(byTask);
+    }
+    if (byDispatch === undefined) return fail('dispatch_id must be a string');
+    const found = resolveCurrent(byDispatch);
     if (!found.ok) return found;
     const { task, dispatch } = found;
     let { worktree } = found;
@@ -1412,6 +1479,32 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     return { ok: true, removedWorktree: true, deletedBranch: deleted.ok };
   }
 
+  /**
+   * assign_workflow_node：入参按 unknown 收窄（拒绝多余键），只认本编排者会话的 Run 里的任务，
+   * 然后交给引擎：等待分配的节点按分工进入运行。
+   */
+  async function assignWorkflowNode(
+    raw: AssignWorkflowNodeInput
+  ): Promise<HostResult<{ task: Task }>> {
+    const input = parseAssignInput(raw);
+    if (!input.ok) return input;
+    const engine = deps.workflowEngine;
+    if (engine === undefined) return fail('workflow nodes cannot be assigned here');
+    const run = findRun();
+    let taskId = input.taskId;
+    if (input.dispatchId !== undefined) {
+      const found = resolve(input.dispatchId);
+      if (!found.ok) return found;
+      taskId = found.task.id;
+    }
+    const task = taskId === undefined ? undefined : store.tasks.get(taskId);
+    if (run === undefined || task === undefined || task.runId !== run.id) {
+      return fail(`unknown task_id "${taskId}" in this run; list_workers shows the current ones`);
+    }
+    if (task.workflow === undefined) return fail(`task ${task.id} is not a workflow task`);
+    return engine.assign(task.id, input.nodeId, input.parts);
+  }
+
   return {
     dispatchTask: (input) => guard(() => dispatchTask(input)),
     listWorkers: () => guard(listWorkers),
@@ -1424,5 +1517,62 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     openPullRequest: (input) => guard(() => openPullRequest(input)),
     rejectWork: (input, signal) => guard(() => rejectWork(input, signal)),
     cleanupWorktree: (input) => guard(() => cleanupWorktree(input)),
+    assignWorkflowNode: (input) => guard(() => assignWorkflowNode(input)),
+  };
+}
+
+type AssignWorkflowNodeInput = Parameters<OrchestrationHost['assignWorkflowNode']>[0];
+
+/** 份标题的最大字数（同 dispatch_task 工具的 title） */
+const PART_TITLE_MAX_CHARS = 120;
+
+const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).every((key) => keys.includes(key));
+
+/** assign_workflow_node 入参收窄：类型、二选一、至少一份、每份标题与说明非空、没有多余键。 */
+export function parseAssignInput(raw: unknown): HostResult<AssignWorkflowNodeInput> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return fail('assign_workflow_node expects an object');
+  }
+  const input = raw as Record<string, unknown>;
+  if (!hasOnlyKeys(input, ['taskId', 'dispatchId', 'nodeId', 'parts'])) {
+    return fail('assign_workflow_node got unknown arguments');
+  }
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : undefined);
+  const taskId = text(input.taskId);
+  const dispatchId = text(input.dispatchId);
+  if ((input.taskId === undefined) === (input.dispatchId === undefined)) {
+    return fail('pass exactly one of task_id or dispatch_id');
+  }
+  if (taskId === '' || dispatchId === '' || (taskId ?? dispatchId) === undefined) {
+    return fail('task_id / dispatch_id must be a non-empty string');
+  }
+  const nodeId = text(input.nodeId);
+  if (!nodeId) return fail('node_id must be a non-empty string');
+  if (!Array.isArray(input.parts) || input.parts.length === 0) {
+    return fail('parts must be a non-empty array of { title, spec }');
+  }
+  const parts: AssignWorkflowNodeInput['parts'] = [];
+  for (const [index, entry] of input.parts.entries()) {
+    const where = `parts[${index}]`;
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      return fail(`${where} must be an object { title, spec }`);
+    }
+    const part = entry as Record<string, unknown>;
+    if (!hasOnlyKeys(part, ['title', 'spec'])) return fail(`${where} has unknown keys`);
+    const title = text(part.title);
+    const spec = text(part.spec);
+    if (!title) return fail(`${where}.title must not be empty`);
+    if (title.length > PART_TITLE_MAX_CHARS) {
+      return fail(`${where}.title must be at most ${PART_TITLE_MAX_CHARS} characters`);
+    }
+    if (!spec) return fail(`${where}.spec must not be empty`);
+    parts.push({ title: title.replace(/\s+/g, ' '), spec });
+  }
+  return {
+    ok: true,
+    ...(taskId !== undefined ? { taskId } : { dispatchId: dispatchId as string }),
+    nodeId,
+    parts,
   };
 }

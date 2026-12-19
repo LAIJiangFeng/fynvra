@@ -335,16 +335,25 @@ describe('createOrchestrationService', () => {
           ],
         },
       });
+      const host = service.hostFor('session_coord');
+      const dispatched = await host.dispatchTask({ ...TASK, workflowId: 'review', roleId: '' });
+      if (!dispatched.ok) throw new Error(dispatched.error);
+      // 节点就绪先等编排者分配
+      expect(await escalations(service)).toEqual([
+        expect.objectContaining({ subject: 'workflow node awaiting assignment' }),
+      ]);
       expect(
-        await service
-          .hostFor('session_coord')
-          .dispatchTask({ ...TASK, workflowId: 'review', roleId: '' })
+        await host.assignWorkflowNode({
+          taskId: dispatched.task.id,
+          nodeId: 'dev',
+          parts: [{ title: 'All', spec: 'Do it all.' }],
+        })
       ).toMatchObject({ ok: true });
       await vi.waitFor(async () => expect((await service.snapshot()).dispatches).toHaveLength(1));
       const node = (await service.snapshot()).dispatches[0];
       if (!node) throw new Error('no workflow node');
       service.workerErrored(node.workerSessionId, 'Service temporarily unavailable');
-      expect(await escalations(service)).toEqual([
+      expect((await escalations(service)).filter((message) => message.dispatchId)).toEqual([
         expect.objectContaining({ dispatchId: node.id }),
       ]);
       const after = await service.snapshot();

@@ -14,7 +14,14 @@ export type Launched = { worktree: Worktree | undefined; dispatch: Dispatch };
 export async function startAttemptSession(
   deps: { workspace: Workspace; launcher: WorkerSessionLauncher; now: () => number },
   task: Task,
-  input: { dispatchId: string; worktree: Worktree | undefined; brief: string; nodeId?: string }
+  input: {
+    dispatchId: string;
+    worktree: Worktree | undefined;
+    brief: string;
+    nodeId?: string;
+    /** 多份分工时节点里的第几份 */
+    part?: number;
+  }
 ): Promise<HostResult<{ dispatch: Dispatch }>> {
   const { worktree, dispatchId } = input;
   let started: Awaited<ReturnType<WorkerSessionLauncher['createWorkerSession']>>;
@@ -44,6 +51,7 @@ export async function startAttemptSession(
     branch: worktree?.branch ?? '',
     ...(worktree ? {} : { mode: 'in-place' as const }),
     ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+    ...(input.part !== undefined ? { part: input.part } : {}),
     startedAt: deps.now(),
   };
   return { ok: true, dispatch };
