@@ -70,6 +70,19 @@ describe('checkSessionWorktree（任务还在进行时删已停的会话）', ()
       'handed-off'
     );
   });
+
+  it('工作流没有运行中的份（如节点等待分配）：已结算的份会话是 handed-off', async () => {
+    const idle = {
+      ...task,
+      workflow: {
+        nodes: [{ status: 'assigning', parts: [{ status: 'passed', dispatchId: 'd_1' }] }],
+      },
+    };
+    const settled = attempt('d_1', 's_1', true);
+    expect(await checkSessionWorktree(fakeStore(idle, [settled]), settled as never)).toBe(
+      'handed-off'
+    );
+  });
 });
 
 const clean = { dirty: false, ahead: 0, behind: 3 };

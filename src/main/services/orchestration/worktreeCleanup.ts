@@ -183,8 +183,9 @@ function activeTaskCheck(
 ): 'handed-off' | 'stopped' | 'busy' {
   if (task.workflow !== undefined) {
     const running = workflowRunningDispatchIds(task.workflow);
-    if (running.every((id) => id === dispatch.id)) return 'stopped';
-    return running.includes(dispatch.id) ? 'busy' : 'handed-off';
+    // 不在运行中的份里：工作流由引擎推进（含无份运行的间隙），不靠这个会话
+    if (!running.includes(dispatch.id)) return 'handed-off';
+    return running.length === 1 ? 'stopped' : 'busy';
   }
   const current =
     store.activeDispatch(task.id) ??
