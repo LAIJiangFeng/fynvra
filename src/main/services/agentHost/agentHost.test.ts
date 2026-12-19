@@ -1944,9 +1944,11 @@ describe('createAgentHost sessions', () => {
     expect(removeWorktree).not.toHaveBeenCalled();
 
     env.store.update(worker.id, { status: 'running' });
+    expect(env.host.isSessionBusy(worker.id)).toBe(true);
     expect(await env.host.remove(worker.id, true)).toMatchObject({ ok: false });
     expect(removeWorktree).not.toHaveBeenCalled();
     env.store.update(worker.id, { status: 'idle' });
+    expect(env.host.isSessionBusy(worker.id)).toBe(false);
 
     expect(await env.host.remove(worker.id)).toEqual({ ok: false, error: 'blocked: not-merged' });
     expect(removeWorktree).toHaveBeenLastCalledWith(

@@ -958,15 +958,50 @@ describe('createOrchestrationService', () => {
       expect(existsSync(path)).toBe(false);
     });
 
-    it('任务还在进行：即使 force 也拒绝', async () => {
+    it('任务进行中、worker 已停的当前尝试：不确认被挡；确认后放弃任务、删 worktree', async () => {
       const service = make();
       const dispatch = await dispatchOn(service);
-      expect(await service.removeSessionWorktree(dispatch.workerSessionId, true)).toEqual({
+      expect(await service.sessionWorktreeBlocker(dispatch.workerSessionId)).toBe('stopped');
+      expect(await service.removeSessionWorktree(dispatch.workerSessionId, false)).toEqual({
         ok: false,
-        reason: 'busy',
+        reason: 'stopped',
       });
       expect((await service.snapshot()).worktrees).toHaveLength(1);
       expect((await service.snapshot()).tasks[0]?.status).toBe('in-progress');
+
+      expect(await service.removeSessionWorktree(dispatch.workerSessionId, true)).toEqual({
+        ok: true,
+      });
+      const snapshot = await service.snapshot();
+      expect(snapshot.tasks[0]?.status).toBe('abandoned');
+      expect(snapshot.worktrees).toEqual([]);
+    });
+
+    it('旧尝试、任务已由别的会话接手：不弹确认直接通过，worktree 与任务状态不动', async () => {
+      const dispatch = await dispatchOn(make());
+      await Promise.all(services.map((entry) => entry.flush()));
+      const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+      saved.dispatches[0] = { ...saved.dispatches[0], outcome: 'failed', settledAt: 5 };
+      saved.dispatches.push({ ...dispatch, id: 'dispatch_new', workerSessionId: 'session_new' });
+      writeFileSync(statePath, JSON.stringify(saved));
+      const service = make();
+      const before = (await service.snapshot()).tasks[0]?.status;
+      const calls = fake.calls.length;
+
+      expect(await service.sessionWorktreeBlocker(dispatch.workerSessionId)).toBeNull();
+      expect(await service.removeSessionWorktree(dispatch.workerSessionId, false)).toEqual({
+        ok: true,
+      });
+      const snapshot = await service.snapshot();
+      expect(snapshot.worktrees).toHaveLength(1);
+      expect(snapshot.tasks[0]?.status).toBe(before);
+      expect(
+        fake
+          .commands()
+          .slice(calls)
+          .filter((line) => line.includes('remove'))
+      ).toEqual([]);
+      expect(launcher.disposeSession).not.toHaveBeenCalled();
     });
 
     it('不是 worker 的会话：没有 worktree，直接通过', async () => {

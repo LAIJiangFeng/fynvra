@@ -292,9 +292,10 @@ export const zhCN = {
       removeHint:
         '此操作无法撤销。会话从 Fynvra 的会话列表中移除，它们的 worktree 与分支一并删除；底层 pi 记录文件保留。运行中的会话不会被删除',
       checkingWorktrees: '正在检查 worktree…',
-      unmergedCount: '{count} 个会话的 worktree 有未合并或未提交的改动，不勾选下项时会跳过它们',
-      forceUnmerged: '也删除未合并的改动',
-      unmergedSkipped: '有未合并的改动，已跳过',
+      unmergedCount:
+        '{count} 个会话的 worktree 有未合并或未提交的改动，或任务还没结束但 worker 已经停了（删除会放弃这个任务并丢弃 worktree 里的改动），不勾选下项时会跳过它们',
+      forceUnmerged: '也删除这些改动（任务没结束的一并放弃）',
+      unmergedSkipped: '有未合并的改动或任务未结束，已跳过',
       awaitingWorkersSkipped: '{count} 个主 agent 仍有 worker 在运行，已跳过',
       archiving: '正在归档 {done}/{total}…',
       removing: '正在删除 {done}/{total}…',

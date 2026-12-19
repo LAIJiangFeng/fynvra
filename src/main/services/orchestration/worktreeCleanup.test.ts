@@ -11,7 +11,66 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mergedCleanupBlocker, removeTree, unlinkLinksIn } from './worktreeCleanup';
+import {
+  checkSessionWorktree,
+  mergedCleanupBlocker,
+  removeTree,
+  unlinkLinksIn,
+} from './worktreeCleanup';
+
+/** 只带 checkSessionWorktree 用到的表；任务进行中时不读 git */
+function fakeStore(task: object, dispatches: Array<Record<string, unknown>>) {
+  return {
+    store: {
+      worktrees: { get: () => ({ id: 'wt_1', path: '/wt', branch: 'b' }) },
+      tasks: { get: () => task },
+      dispatches: { list: (filter: (d: unknown) => boolean) => dispatches.filter(filter) },
+      activeDispatch: () => dispatches.find((d) => d.settledAt === undefined),
+    },
+    git: {},
+  } as never;
+}
+
+const attempt = (id: string, session: string, settled = false) => ({
+  id,
+  taskId: 't_1',
+  worktreeId: 'wt_1',
+  workerSessionId: session,
+  ...(settled ? { settledAt: 1, outcome: 'failed' } : {}),
+});
+
+describe('checkSessionWorktree（任务还在进行时删已停的会话）', () => {
+  const task = { id: 't_1', status: 'in-progress' };
+
+  it('旧尝试已结算、任务由别的会话在做：handed-off', async () => {
+    const old = attempt('d_1', 's_old', true);
+    const deps = fakeStore(task, [old, attempt('d_2', 's_new')]);
+    expect(await checkSessionWorktree(deps, old as never)).toBe('handed-off');
+  });
+
+  it('当前尝试的 worker 已停，或没有别的会话在做：stopped', async () => {
+    const current = attempt('d_1', 's_1');
+    expect(await checkSessionWorktree(fakeStore(task, [current]), current as never)).toBe(
+      'stopped'
+    );
+    const old = attempt('d_1', 's_1', true);
+    expect(await checkSessionWorktree(fakeStore(task, [old]), old as never)).toBe('stopped');
+  });
+
+  it('工作流：同任务还有其他份在跑时 busy；只剩自己时 stopped；自己不在跑时 handed-off', async () => {
+    const part = (dispatchId: string) => ({ status: 'running', dispatchId });
+    const both = { ...task, workflow: { nodes: [{ parts: [part('d_1'), part('d_2')] }] } };
+    const only = { ...task, workflow: { nodes: [{ parts: [part('d_1')] }] } };
+    const mine = attempt('d_1', 's_1');
+    const other = attempt('d_2', 's_2');
+    expect(await checkSessionWorktree(fakeStore(both, [mine, other]), mine as never)).toBe('busy');
+    expect(await checkSessionWorktree(fakeStore(only, [mine]), mine as never)).toBe('stopped');
+    const settled = attempt('d_3', 's_3', true);
+    expect(await checkSessionWorktree(fakeStore(only, [mine, settled]), settled as never)).toBe(
+      'handed-off'
+    );
+  });
+});
 
 const clean = { dirty: false, ahead: 0, behind: 3 };
 

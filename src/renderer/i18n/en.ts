@@ -303,9 +303,9 @@ export const en: MessagesShape<typeof zhCN> = {
         'This cannot be undone. The sessions are removed from the Fynvra session list and their worktrees and branches are deleted; their underlying pi record files are kept. Running sessions are never deleted',
       checkingWorktrees: 'Checking worktrees…',
       unmergedCount:
-        '{count} of these sessions have unmerged or uncommitted work in their worktrees; they are skipped unless you check the box below',
-      forceUnmerged: 'Also delete the unmerged work',
-      unmergedSkipped: 'skipped: unmerged work',
+        '{count} of these sessions have unmerged or uncommitted work in their worktrees, or a task that is not finished while its worker has stopped (deleting abandons the task and discards the work in its worktree); they are skipped unless you check the box below',
+      forceUnmerged: 'Also delete this work (abandoning unfinished tasks)',
+      unmergedSkipped: 'skipped: unmerged work or unfinished task',
       awaitingWorkersSkipped:
         'Skipped {count} main agent session(s) whose workers are still running',
       archiving: 'Archiving {done}/{total}…',

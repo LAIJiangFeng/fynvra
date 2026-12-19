@@ -109,7 +109,10 @@ export const mainZhCN = {
     profileApprovalLocked: '渠道会话的审批由档位规则决定，不能切换',
     invalidPlanMode: '无效的计划模式参数',
     archiveBusy: '会话正在运行，结束后再归档',
-    removeBusy: '会话或它的任务还在进行，结束后再删除',
+    removeBusy: '会话正在运行，结束后再删除',
+    removeWorkflowBusy: '同一工作流任务还有其他 worker 在运行，结束后再删除',
+    removeStopped:
+      '任务还没结束，但 worker 已经停了；需确认后才能删除，删除会放弃这个任务并丢弃 worktree 里的改动',
     removeBlocked: '会话的 worktree 有未合并或未提交的改动（{reason}），需确认后才能删除',
     removeWorktreeFailed: '删除会话的 worktree 失败，会话已保留：{error}',
   },

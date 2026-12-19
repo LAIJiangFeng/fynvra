@@ -246,8 +246,11 @@ function createAppAgentHost(): AgentHostService {
           error: translate('sessions.removeWorktreeFailed', { error: result.error }),
         };
       }
-      return result.reason === 'busy'
-        ? { ok: false, error: translate('sessions.removeBusy') }
+      if (result.reason === 'busy') {
+        return { ok: false, error: translate('sessions.removeWorkflowBusy') };
+      }
+      return result.reason === 'stopped'
+        ? { ok: false, error: translate('sessions.removeStopped') }
         : { ok: false, error: translate('sessions.removeBlocked', { reason: result.reason }) };
     },
     broadcast: sendToAllWindows,
@@ -356,7 +359,7 @@ export function registerSessionHandlers(
     (_event, raw: unknown): Promise<IpcResult<{ sessionIds: string[] }>> => {
       const sessionIds = parseSessionIds(raw);
       return sessionIds
-        ? guard(async () => ({ ok: true, sessionIds: await blockedSessions(sessionIds) }))
+        ? guard(async () => ({ ok: true, sessionIds: await blockedSessions(host(), sessionIds) }))
         : invalid(translate('common.invalidArgs'));
     }
   );
@@ -548,14 +551,18 @@ export function parseSessionIds(raw: unknown): string[] | null {
   return ids.every((id): id is string => typeof id === 'string') ? ids : null;
 }
 
-async function blockedSessions(sessionIds: string[]): Promise<string[]> {
+async function blockedSessions(
+  hostService: AgentHostService,
+  sessionIds: string[]
+): Promise<string[]> {
   const blocked: string[] = [];
   for (const sessionId of sessionIds) {
     const stored = getSessionStore().get(sessionId);
-    if (stored?.worktreeId === undefined) continue;
+    // 会话本身在运行的不算：确认了也删不了，删除时由 Main 拒绝（口径同 agentHost.remove）
+    if (stored?.worktreeId === undefined || hostService.isSessionBusy(sessionId)) continue;
     const service = getOrchestrationRegistry().serviceFor(stored.workspaceId);
     const blocker = await service?.sessionWorktreeBlocker(sessionId);
-    // 任务进行中的不算：确认了也删不了，删除时由 Main 拒绝
+    // 同一工作流还有其他份在跑的不算：确认了也删不了
     if (blocker && blocker !== 'busy') blocked.push(sessionId);
   }
   return blocked;
