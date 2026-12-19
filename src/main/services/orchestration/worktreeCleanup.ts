@@ -3,14 +3,16 @@ import * as nodeFs from 'node:fs';
 import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import type {
-  Dispatch,
-  GitWorktreeManager,
-  OrchestrationStore,
-  Task,
-  TaskStatus,
-  Worktree,
-  WorktreeStatus,
+import {
+  type Dispatch,
+  type GitWorktreeManager,
+  isDispatchSettled,
+  type OrchestrationStore,
+  type Task,
+  type TaskStatus,
+  type Worktree,
+  type WorktreeStatus,
+  workflowRunningDispatchIds,
 } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import type { WorkerSessionLauncher } from './launcher';
@@ -159,8 +161,55 @@ export async function cleanupMergedWorktree(
   return { removed: true };
 }
 
-/** 删除会话时它的 worktree：'none' 没有；'clean' 已合并且干净；'busy' 任务还在进行；否则是挡住的原因 */
-export type SessionWorktreeCheck = 'none' | 'clean' | 'busy' | MergedCleanupBlocker;
+/**
+ * 删除会话（本身没在运行）时它的 worktree：'none' 没有；'clean' 已合并且干净；
+ * 任务还在进行时：'handed-off' 任务已由别的会话在做（只删记录、不动 worktree）；
+ * 'stopped' 它是 worker 已停的当前尝试（确认后放弃任务）；'busy' 同一工作流任务还有其他份在运行；
+ * 否则是挡住的原因
+ */
+export type SessionWorktreeCheck =
+  | 'none'
+  | 'clean'
+  | 'handed-off'
+  | 'stopped'
+  | 'busy'
+  | MergedCleanupBlocker;
+
+/** 任务还在进行时，这个会话的尝试的处境（调用方已确认会话本身没在运行） */
+function activeTaskCheck(
+  store: OrchestrationStore,
+  task: Task,
+  dispatch: Dispatch
+): 'handed-off' | 'stopped' | 'busy' {
+  if (task.workflow !== undefined) {
+    const running = workflowRunningDispatchIds(task.workflow);
+    // 不在运行中的份里：工作流由引擎推进（含无份运行的间隙），不靠这个会话
+    if (!running.includes(dispatch.id)) return 'handed-off';
+    return running.length === 1 ? 'stopped' : 'busy';
+  }
+  const current =
+    store.activeDispatch(task.id) ??
+    store.dispatches.list((entry) => entry.taskId === task.id).at(-1);
+  if (current?.id === dispatch.id && !isDispatchSettled(dispatch)) return 'stopped';
+  const othersWorking = store.dispatches
+    .list((entry) => entry.taskId === task.id)
+    .some(
+      (entry) => entry.workerSessionId !== dispatch.workerSessionId && !isDispatchSettled(entry)
+    );
+  return othersWorking ? 'handed-off' : 'stopped';
+}
+
+/** 'stopped' 时放弃任务要用的尝试：运行中的工作流份用自己，否则用任务当前的尝试（同 host 的 resolveCurrent） */
+export function abandonTarget(store: OrchestrationStore, task: Task, dispatch: Dispatch): Dispatch {
+  if (task.workflow && workflowRunningDispatchIds(task.workflow).includes(dispatch.id)) {
+    return dispatch;
+  }
+  return (
+    store.activeDispatch(task.id) ??
+    store.dispatches.list((entry) => entry.taskId === task.id).at(-1) ??
+    dispatch
+  );
+}
 
 export async function checkSessionWorktree(
   deps: Pick<MergedCleanupDeps, 'store' | 'git'>,
@@ -169,7 +218,9 @@ export async function checkSessionWorktree(
   const worktree = dispatch && deps.store.worktrees.get(dispatch.worktreeId);
   if (dispatch === undefined || worktree === undefined) return 'none';
   const task = deps.store.tasks.get(dispatch.taskId);
-  if (task?.status === 'todo' || task?.status === 'in-progress') return 'busy';
+  if (task?.status === 'todo' || task?.status === 'in-progress') {
+    return activeTaskCheck(deps.store, task, dispatch);
+  }
   const status = await worktreeStatus(deps.git, worktree, task);
   if (!status.ok) return { error: status.error };
   return (

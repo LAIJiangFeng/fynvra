@@ -334,6 +334,8 @@ export interface AgentHostService extends AgentHost {
   create(input: CreateSessionInput): Promise<IpcResult<{ session: SessionSummary }>>;
   /** 带 worktree 的会话一并删 worktree 与分支；有未合并的改动时只在 `force` 时删，运行中拒绝 */
   remove(sessionId: string, force?: boolean): Promise<IpcResult>;
+  /** 会话本身是否在运行（同 remove 的拒绝口径）；删除前预查用 */
+  isSessionBusy(sessionId: string): boolean;
   /**
    * 发消息（首次使用时先在 worker 里 spawn）。images 是用户粘贴的图片，只来自 sessions:prompt；
    * 编排侧（任务书、打回反馈）只发文本。还没有标题的会话取这条的文本作标题，只有图片的消息不占用这次机会
@@ -2682,6 +2684,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       return { ok: true, session: summaryOf(stored) };
     },
     remove,
+    isSessionBusy(sessionId) {
+      const stored = deps.store.get(sessionId);
+      return stored !== undefined && isBusy(stored);
+    },
     prompt,
     promptWhenIdle,
     resumeAfterInterruption,

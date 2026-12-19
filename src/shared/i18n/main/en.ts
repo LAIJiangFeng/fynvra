@@ -123,7 +123,11 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
       'Approval for channel sessions is set by profile rules and cannot be changed',
     invalidPlanMode: 'Invalid plan mode arguments',
     archiveBusy: 'Session is running; archive it after it finishes',
-    removeBusy: 'The session or its task is still in progress; delete it after it finishes',
+    removeBusy: 'The session is running; delete it after it finishes',
+    removeWorkflowBusy:
+      'Other workers of the same workflow task are still running; delete it after they finish',
+    removeStopped:
+      'The task is not finished but its worker has stopped; confirm to delete it, which abandons the task and discards the work in its worktree',
     removeBlocked:
       'The session worktree has unmerged or uncommitted work ({reason}); confirm to delete it anyway',
     removeWorktreeFailed: 'Could not delete the session worktree; the session was kept: {error}',
