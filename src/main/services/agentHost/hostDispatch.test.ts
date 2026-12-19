@@ -21,6 +21,7 @@ function orchestrationHost() {
     openPullRequest: ok,
     rejectWork: ok,
     cleanupWorktree: ok,
+    assignWorkflowNode: ok,
   };
   return { mocks, host: mocks as unknown as OrchestrationHost };
 }

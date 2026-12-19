@@ -171,6 +171,23 @@ describe('invariants', () => {
     expect(store.activeDispatches('task_1').map((entity) => entity.id)).toEqual(['d_ui', 'd_be']);
   });
 
+  it('多份分工按 (nodeId, part) 计：同节点不同 part 可并存，同一 (nodeId, part) 仍拒绝，缺省 part 视为 0', () => {
+    const store = seeded();
+    store.dispatches.update('dispatch_1', settled);
+    const part = (id: string, index?: number) => ({
+      ...dispatch,
+      id,
+      nodeId: 'dev',
+      ...(index === undefined ? {} : { part: index }),
+    });
+    expect(store.dispatches.insert(part('d_p0', 0)).ok).toBe(true);
+    expect(store.dispatches.insert(part('d_p1', 1)).ok).toBe(true);
+    expect(store.dispatches.insert(part('d_p2', 2)).ok).toBe(true);
+    expect(store.dispatches.insert(part('d_p1b', 1)).ok).toBe(false);
+    expect(store.dispatches.insert(part('d_none')).ok).toBe(false);
+    expect(store.activeDispatches('task_1')).toHaveLength(3);
+  });
+
   it('已结算的 dispatch 不可再修改；settledAt 与 outcome 必须同时出现', () => {
     const store = seeded();
     const half = store.dispatches.update('dispatch_1', { settledAt: 30 });
@@ -244,6 +261,26 @@ describe('persistence', () => {
     const restored = new InMemoryOrchestrationStore();
     expect(await restored.loadFrom(path, nodeFs)).toEqual({ ok: true, found: true });
     expect(restored.snapshot()).toEqual(store.snapshot());
+  });
+
+  it('dispatch 的 part 必须是非负整数；没有 part 的旧快照照常读入', async () => {
+    const store = seeded();
+    await store.persistTo(path, nodeFs);
+    const saved = JSON.parse(await readFile(path, 'utf8'));
+    expect(saved.dispatches[0].part).toBeUndefined();
+    const restored = new InMemoryOrchestrationStore();
+    expect(await restored.loadFrom(path, nodeFs)).toEqual({ ok: true, found: true });
+    expect(restored.dispatches.get('dispatch_1')?.part).toBeUndefined();
+    for (const bad of [-1, 1.5, '1']) {
+      saved.dispatches[0].part = bad;
+      await writeFile(path, JSON.stringify(saved));
+      expect((await new InMemoryOrchestrationStore().loadFrom(path, nodeFs)).ok).toBe(false);
+    }
+    saved.dispatches[0].part = 2;
+    await writeFile(path, JSON.stringify(saved));
+    const withPart = new InMemoryOrchestrationStore();
+    expect((await withPart.loadFrom(path, nodeFs)).ok).toBe(true);
+    expect(withPart.dispatches.get('dispatch_1')?.part).toBe(2);
   });
 
   it('文件不存在：found=false，状态不变', async () => {

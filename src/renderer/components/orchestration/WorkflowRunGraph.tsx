@@ -4,13 +4,21 @@ import { type ReactNode, useMemo, useState } from 'react';
 import { WorkflowGraph } from '@/components/workflows/WorkflowGraph';
 import { useT } from '@/i18n/I18nProvider';
 import { useRolesStore } from '@/stores/roles';
-import { SectionTitle, workflowNodeStatuses, workflowOverallStatus } from './common';
+import {
+  SectionTitle,
+  workflowGraphStatuses,
+  workflowNodeDispatchId,
+  workflowNodeParts,
+  workflowNodeStatuses,
+  workflowOverallStatus,
+} from './common';
 
 /** 节点详情里总结摘要的最大字数。 */
 const SUMMARY_CHARS = 240;
 
 const OVERALL_TONE: Record<TaskWorkflowNodeStatus, string> = {
   waiting: 'text-muted-foreground',
+  assigning: 'text-amber-700 dark:text-amber-300',
   running: 'text-sky-700 dark:text-sky-300',
   passed: 'text-emerald-700 dark:text-emerald-300',
   failed: 'text-destructive',
@@ -52,19 +60,13 @@ export function WorkflowRunGraph({
     [roles]
   );
   const statuses = useMemo(() => workflowNodeStatuses(workflow), [workflow]);
+  const graphStatuses = useMemo(() => workflowGraphStatuses(workflow), [workflow]);
   const overall = workflowOverallStatus(workflow);
 
-  /** 节点当前的尝试，没有时取历史里最近一次；只认本任务已存在的尝试。 */
-  const dispatchOf = (nodeId: string): string | undefined => {
-    const known = new Set(dispatches.map((dispatch) => dispatch.id));
-    const current = nodes.find((node) => node.id === nodeId)?.dispatchId;
-    if (current && known.has(current)) return current;
-    for (let index = history.length - 1; index >= 0; index--) {
-      const entry = history[index];
-      if (entry?.nodeId === nodeId && known.has(entry.dispatchId)) return entry.dispatchId;
-    }
-    return undefined;
-  };
+  /** 节点当前的尝试（多份时优先运行中的一份），没有时取历史里最近一次；只认本任务已存在的尝试。 */
+  const dispatchOf = (nodeId: string): string | undefined =>
+    workflowNodeDispatchId(workflow, dispatches, nodeId);
+  const known = new Set(dispatches.map((dispatch) => dispatch.id));
 
   if (steps.length === 0) return null;
 
@@ -80,9 +82,14 @@ export function WorkflowRunGraph({
     const status = statuses[activeStep.id] ?? 'waiting';
     const node = nodes.find((candidate) => candidate.id === activeStep.id);
     const lastEntry = [...history].reverse().find((entry) => entry.nodeId === activeStep.id);
-    const lastDispatch = dispatches.find((dispatch) => dispatch.id === node?.dispatchId);
-    const summary = lastEntry?.summary || node?.failure || lastDispatch?.summary || '';
+    const parts = workflowNodeParts(workflow, activeStep.id);
+    const lastDispatch = dispatches.find((dispatch) => dispatch.id === parts[0]?.dispatchId);
+    const summary =
+      status === 'assigning'
+        ? t('orchestration.workflow.awaitingAssignment')
+        : node?.failure || lastEntry?.summary || lastDispatch?.summary || '';
     const dispatchId = dispatchOf(activeStep.id);
+    const stepId = activeStep.id;
     details = (
       <div className="flex min-w-0 flex-col gap-0.5">
         <p className="flex min-w-0 flex-wrap items-center gap-x-1.5">
@@ -99,9 +106,48 @@ export function WorkflowRunGraph({
         <p className="line-clamp-3 whitespace-pre-wrap break-words text-muted-foreground">
           {summary ? truncate(summary, SUMMARY_CHARS) : t('orchestration.workflow.noSummary')}
         </p>
-        <p className="text-[11px] text-muted-foreground">
-          {t(dispatchId ? 'orchestration.workflow.clickToView' : 'orchestration.workflow.notRun')}
-        </p>
+        {parts.length > 1 ? (
+          <div className="flex flex-col gap-0.5 pt-0.5">
+            <span className="text-[11px] text-muted-foreground">
+              {t('orchestration.workflow.parts', { count: parts.length })}
+            </span>
+            {parts.map((part, index) => {
+              const partStatus =
+                part.status === 'passed' && part.merged === false
+                  ? t('orchestration.workflow.partMerging')
+                  : t(`settings.workflows.graph.status.${part.status}`);
+              const target = part.dispatchId && known.has(part.dispatchId) ? part.dispatchId : '';
+              return (
+                <p
+                  key={`${part.title}:${part.dispatchId ?? ''}`}
+                  className="flex min-w-0 items-center gap-1.5 text-[11px]"
+                >
+                  <span className="truncate">
+                    {t('orchestration.workflow.part', {
+                      index: index + 1,
+                      count: parts.length,
+                      title: part.title,
+                    })}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground">{partStatus}</span>
+                  {target && (
+                    <button
+                      type="button"
+                      className="ml-auto shrink-0 text-sky-700 hover:underline dark:text-sky-300"
+                      onClick={() => onOpenOutput(stepId, target)}
+                    >
+                      {t('orchestration.workflow.viewPart')}
+                    </button>
+                  )}
+                </p>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            {t(dispatchId ? 'orchestration.workflow.clickToView' : 'orchestration.workflow.notRun')}
+          </p>
+        )}
       </div>
     );
   }
@@ -131,7 +177,7 @@ export function WorkflowRunGraph({
         <WorkflowGraph
           steps={steps}
           roleNames={roleNames}
-          statuses={statuses}
+          statuses={graphStatuses}
           selectedId={selectedNodeId}
           onNodeHover={setHoveredId}
           onNodeClick={(nodeId) => {

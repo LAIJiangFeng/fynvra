@@ -64,6 +64,7 @@ function orchestrationHost(): OrchestrationHost {
     openPullRequest: unused,
     rejectWork: unused,
     cleanupWorktree: unused,
+    assignWorkflowNode: unused,
   };
 }
 

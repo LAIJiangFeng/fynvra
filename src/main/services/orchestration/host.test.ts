@@ -775,7 +775,7 @@ describe('rejectWork', () => {
     expect(store.dispatches.get(first.dispatch.id)?.outcome).toBe('succeeded');
     expect(store.tasks.get(first.task.id)?.status).toBe('in-progress');
 
-    const message = result.ok ? store.messages.get(result.messageId) : undefined;
+    const message = result.ok ? store.messages.get(result.messageId ?? '') : undefined;
     expect(message).toMatchObject({
       type: 'instruction',
       subject: 'review feedback',

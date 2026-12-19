@@ -151,7 +151,8 @@ worker 进程里只放一个转发代理。
 | `runChecks`（run_checks） | 在 worktree 里执行命令，返回退出码与合并输出。这是主 agent 唯一能执行命令的入口，建议按设置做白名单或走审批 |
 | `mergeWorktree`（merge_worktree） | `GitWorktreeManager.merge`（`--no-ff` 合到主 agent 所在分支，冲突时已 `merge --abort`，返回冲突文件） |
 | `rejectWork`（reject_work） | task 回到 in-progress，发 `instruction`，并把 feedback 作为**新 prompt** 发给 worker：新 run 开始时 report_done 重新开放 |
-| `cleanupWorktree`（cleanup_worktree） | `remove` worktree + `deleteBranch`，关闭 worker 会话 |
+| `cleanupWorktree`（cleanup_worktree） | `remove` worktree + `deleteBranch`，关闭 worker 会话；`task_id`（与 `dispatch_id` 二选一，须 `abandon: true`）只用于放弃还没有 dispatch 的工作流任务 |
+| `assignWorkflowNode`（assign_workflow_node） | 工作流节点就绪后 Main 给派发该任务的编排者投 escalation（subject `workflow node awaiting assignment`）；编排者用它给出 `parts: [{ title, spec }]`，每份起一个该节点角色的 worker（1 份即单人，多份各自隔离并行、通过后串行合回），ARCHITECTURE §7.13 |
 
 `WorkerHost`：
 

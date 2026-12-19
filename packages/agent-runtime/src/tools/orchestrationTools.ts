@@ -8,11 +8,13 @@ import {
   type Task,
   THINKING_LEVELS,
   thinkingLevelName,
-  workflowNodeLabel,
+  WORKFLOW_ASSIGN_SUBJECT,
+  workflowNodeRows,
   workflowProgressLine,
 } from '@fynvra/core';
 import { type Static, type TSchema, Type } from 'typebox';
 import type {
+  AssignWorkflowNodeInput,
   CleanupWorktreeInput,
   CleanupWorktreeOutput,
   DispatchRef,
@@ -418,13 +420,16 @@ export function createOrchestrationTools(
         const result = await host.rejectWork(payload, signal);
         if (!result.ok) return errorResult('reject_work', result.error);
         if (result.workflowRestarted) {
+          const first = result.workflowRestarted.dispatchId;
           return textResult(
             [
               `## Workflow restarted · dispatch ${code(payload.dispatchId)}`,
-              `- message_id: ${code(result.messageId)}`,
-              `- new dispatch_id: ${code(result.workflowRestarted.dispatchId)} (a start node)`,
+              ...(result.messageId ? [`- message_id: ${code(result.messageId)}`] : []),
+              first
+                ? `- new dispatch_id: ${code(first)} (a start node)`
+                : '- the start nodes are awaiting your assignment (assign_workflow_node)',
               '',
-              'The whole workflow graph runs again from its start nodes in the same task worktree, with your feedback in the start node briefs. You will be woken automatically only when the whole workflow finishes or fails.',
+              'The whole workflow graph runs again from its start nodes in the same task worktree, with your feedback in the start node briefs. Fynvra wakes you when a node is ready for assignment and when the whole workflow finishes or fails.',
             ].join('\n'),
             result
           );
@@ -432,7 +437,7 @@ export function createOrchestrationTools(
         return textResult(
           [
             `## Feedback sent · dispatch ${code(payload.dispatchId)}`,
-            `- message_id: ${code(result.messageId)}`,
+            `- message_id: ${code(result.messageId ?? '')}`,
             '',
             'The worker continues in the same worktree. You will be woken automatically when it reports again; review its next worker_done like the first.',
           ].join('\n'),
@@ -448,11 +453,18 @@ export function createOrchestrationTools(
         'By default only completed or already abandoned tasks can be cleaned up; success reports still need acceptance. ' +
         'Use abandon: true to explicitly cancel unfinished work and discard its commits and uncommitted changes. ' +
         'Completed tasks stay completed, and cleanup refuses their dirty worktrees or unmerged commits. ' +
-        'Use the current dispatch_id from list_workers. Without git it only stops the worker; changes stay in place.',
+        'Use the current dispatch_id from list_workers. Without git it only stops the worker; changes stay in place. ' +
+        'A workflow task that has no dispatch yet (its first node awaits assignment) is abandoned with task_id and abandon: true instead.',
       promptSnippet: 'Clean up accepted work, or explicitly abandon unfinished work',
       parameters: Type.Object(
         {
-          dispatch_id: dispatchIdParam(),
+          dispatch_id: Type.Optional(dispatchIdParam()),
+          task_id: Type.Optional(
+            Type.String({
+              description:
+                'Only to abandon a workflow task that has no dispatch yet; requires abandon: true. Pass either dispatch_id or task_id.',
+            })
+          ),
           abandon: Type.Optional(
             Type.Boolean({
               description:
@@ -470,7 +482,62 @@ export function createOrchestrationTools(
         if (!input.ok) return errorResult('cleanup_worktree', input.error);
         const result = await host.cleanupWorktree(input.value, signal);
         if (!result.ok) return errorResult('cleanup_worktree', result.error);
-        return textResult(formatCleanup(input.value.dispatchId, result), result);
+        const ref = input.value.dispatchId
+          ? `dispatch ${code(input.value.dispatchId)}`
+          : `task ${code(input.value.taskId ?? '')}`;
+        return textResult(formatCleanup(ref, result), result);
+      },
+    }),
+    tool({
+      name: 'assign_workflow_node',
+      label: 'Assign workflow node',
+      description:
+        'Assign a workflow node that Fynvra announced as ready (escalation "' +
+        WORKFLOW_ASSIGN_SUBJECT +
+        '"). Each part starts one worker of the node role with the task brief, the node context and that part\'s spec. ' +
+        'One part runs the node exactly like an unsplit node. Several parts run in parallel, each in its own worktree ' +
+        'branched from the task worktree, and are merged back one by one; the node passes only when every part passed and was merged, ' +
+        'and any failed part fails the node (its onFail rule applies, and a rerun is announced to you again). ' +
+        'Identify the task with task_id or any of its dispatch_ids.',
+      promptSnippet: 'Assign a ready workflow node to one or more workers of its role',
+      parameters: Type.Object(
+        {
+          task_id: Type.Optional(Type.String({ description: 'task_id of the workflow task.' })),
+          dispatch_id: Type.Optional(
+            Type.String({
+              description: 'Any dispatch_id of the workflow task (instead of task_id).',
+            })
+          ),
+          node_id: Type.String({ description: 'node_id from the ready notification.' }),
+          parts: Type.Array(
+            Type.Object(
+              {
+                title: Type.String({
+                  description: `Short title of this part (at most ${TITLE_MAX_CHARS} characters).`,
+                }),
+                spec: Type.String({
+                  description:
+                    'What this worker does: its scope and the files or directories it owns. Parts should not overlap.',
+                }),
+              },
+              { additionalProperties: false }
+            ),
+            {
+              minItems: 1,
+              description: 'Who does what; at least one part. One part = one worker, as usual.',
+            }
+          ),
+        },
+        { additionalProperties: false }
+      ),
+      executionMode: 'sequential',
+      normalize: normalizeAssignArgs,
+      run: async (params, signal) => {
+        const input = parseAssignArgs(params);
+        if (!input.ok) return errorResult('assign_workflow_node', input.error);
+        const result = await host.assignWorkflowNode(input.value, signal);
+        if (!result.ok) return errorResult('assign_workflow_node', result.error);
+        return textResult(formatAssigned(result.task, input.value), result);
       },
     }),
   ];
@@ -790,6 +857,7 @@ function normalizeCleanupArgs(raw: unknown): ArgRecord {
   const { abandon } = asRecord(raw);
   return compact({
     ...normalizeRefArgs(raw),
+    task_id: emptyToUndefined(trimmed(pick(asRecord(raw), 'task_id', 'taskId'))),
     // pi 的 schema 校验会强转 "true" / 1 等标量；取消意图只接受真正的 boolean。
     abandon:
       abandon === undefined || typeof abandon === 'boolean' ? abandon : { invalidBoolean: abandon },
@@ -797,13 +865,112 @@ function normalizeCleanupArgs(raw: unknown): ArgRecord {
 }
 
 function parseCleanupArgs(params: unknown): Parsed<CleanupWorktreeInput> {
-  const ref = parseRefArgs(params);
-  if (!ref.ok) return ref;
-  const { abandon } = normalizeCleanupArgs(params);
+  const args = normalizeCleanupArgs(params);
+  const { abandon } = args;
   if (abandon !== undefined && typeof abandon !== 'boolean') {
     return { ok: false, error: 'abandon must be a boolean' };
   }
-  return { ok: true, value: { ...ref.value, ...(abandon === undefined ? {} : { abandon }) } };
+  const flag = abandon === undefined ? {} : { abandon };
+  if (args.task_id !== undefined) {
+    if (args.dispatch_id !== undefined) {
+      return { ok: false, error: 'pass either dispatch_id or task_id, not both' };
+    }
+    const taskId = requiredText(args.task_id, 'task_id');
+    if (!taskId.ok) return taskId;
+    if (abandon !== true) {
+      return {
+        ok: false,
+        error:
+          'task_id only abandons a workflow task that has no dispatch yet and requires abandon: true; otherwise use dispatch_id',
+      };
+    }
+    return { ok: true, value: { taskId: taskId.value, ...flag } };
+  }
+  if (args.dispatch_id === undefined) {
+    return { ok: false, error: 'dispatch_id is required (or task_id with abandon: true)' };
+  }
+  const ref = parseRefArgs(params);
+  if (!ref.ok) return ref;
+  return { ok: true, value: { ...ref.value, ...flag } };
+}
+
+const ASSIGN_KEYS = new Set([
+  'task_id',
+  'taskId',
+  'dispatch_id',
+  'dispatchId',
+  'node_id',
+  'nodeId',
+  'parts',
+]);
+const PART_KEYS = new Set(['title', 'spec']);
+
+function normalizePart(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const { title, spec, ...rest } = raw as ArgRecord;
+  const text = trimmed(title);
+  return compact({
+    // 多余的键原样保留，交给 schema 与校验拒绝
+    ...rest,
+    title: typeof text === 'string' ? truncateHeadChars(oneLine(text), TITLE_MAX_CHARS).text : text,
+    spec: trimmed(spec),
+  });
+}
+
+function normalizeAssignArgs(raw: unknown): ArgRecord {
+  const args = asRecord(raw);
+  const extra = Object.fromEntries(Object.entries(args).filter(([key]) => !ASSIGN_KEYS.has(key)));
+  const parts = pick(args, 'parts');
+  return compact({
+    ...extra,
+    task_id: emptyToUndefined(trimmed(pick(args, 'task_id', 'taskId'))),
+    dispatch_id: emptyToUndefined(trimmed(pick(args, 'dispatch_id', 'dispatchId'))),
+    node_id: trimmed(pick(args, 'node_id', 'nodeId')),
+    parts: Array.isArray(parts) ? parts.map(normalizePart) : parts,
+  });
+}
+
+function parseAssignArgs(params: unknown): Parsed<AssignWorkflowNodeInput> {
+  const args = normalizeAssignArgs(params);
+  const unknown = Object.keys(args).filter((key) => !ASSIGN_KEYS.has(key));
+  if (unknown.length > 0) return { ok: false, error: `unknown argument ${unknown.join(', ')}` };
+  if ((args.task_id === undefined) === (args.dispatch_id === undefined)) {
+    return { ok: false, error: 'pass exactly one of task_id or dispatch_id' };
+  }
+  const ref =
+    args.task_id !== undefined
+      ? requiredText(args.task_id, 'task_id')
+      : requiredText(args.dispatch_id, 'dispatch_id');
+  if (!ref.ok) return ref;
+  const nodeId = requiredText(args.node_id, 'node_id');
+  if (!nodeId.ok) return nodeId;
+  if (!Array.isArray(args.parts) || args.parts.length === 0) {
+    return { ok: false, error: 'parts must be a non-empty array of { title, spec }' };
+  }
+  const parts: AssignWorkflowNodeInput['parts'] = [];
+  for (const [index, raw] of args.parts.entries()) {
+    const part = asRecord(raw);
+    const where = `parts[${index}]`;
+    if (part !== raw) return { ok: false, error: `${where} must be an object { title, spec }` };
+    const extra = Object.keys(part).filter((key) => !PART_KEYS.has(key));
+    if (extra.length > 0) return { ok: false, error: `${where}: unknown key ${extra.join(', ')}` };
+    const title = requiredText(part.title, `${where}.title`);
+    if (!title.ok) return title;
+    if (title.value.length > TITLE_MAX_CHARS) {
+      return { ok: false, error: `${where}.title must be at most ${TITLE_MAX_CHARS} characters` };
+    }
+    const spec = requiredText(part.spec, `${where}.spec`);
+    if (!spec.ok) return spec;
+    parts.push({ title: title.value, spec: spec.value });
+  }
+  return {
+    ok: true,
+    value: {
+      ...(args.task_id !== undefined ? { taskId: ref.value } : { dispatchId: ref.value }),
+      nodeId: nodeId.value,
+      parts,
+    },
+  };
 }
 
 function normalizePullRequestArgs(raw: unknown): ArgRecord {
@@ -902,6 +1069,20 @@ function modelLines(task: Task): string[] {
 }
 
 function formatDispatched(task: Task, dispatch: Dispatch | undefined): string {
+  if (!dispatch && task.workflow && task.status === 'in-progress') {
+    return [
+      '## Workflow task started',
+      `- task_id: ${code(task.id)}`,
+      `- title: ${task.title}`,
+      ...workflowLines(task),
+      ...modelLines(task),
+      `- status: ${task.status}`,
+      '',
+      awaitingAssignment(task)
+        ? 'Its ready nodes await your assignment: call assign_workflow_node for each (see the nodes above; one part = one worker as usual, several parts run in parallel). You also get a notification per ready node. You receive worker_done only when the whole workflow finishes or fails.'
+        : 'Fynvra schedules the nodes along the graph. You receive worker_done only when the whole workflow finishes or fails.',
+    ].join('\n');
+  }
   if (!dispatch) {
     return [
       '## Task queued',
@@ -942,20 +1123,44 @@ function formatDispatched(task: Task, dispatch: Dispatch | undefined): string {
   ].join('\n');
 }
 
-/** 工作流任务的进度：工作流名、图摘要、回退次数，每个节点一行（状态、名称、角色、dispatch_id）；普通任务没有 */
+/** 工作流任务里有等待编排者分配的节点 */
+function awaitingAssignment(task: Task): boolean {
+  return task.workflow?.nodes.some((node) => node.status === 'assigning') ?? false;
+}
+
+/**
+ * 工作流任务的进度：工作流名、图摘要、回退次数，每个节点一行（状态、名称、角色、node_id、dispatch_id），
+ * 多份分工时节点行下面每一份一行；普通任务没有
+ */
 function workflowLines(task: Task): string[] {
   const workflow = task.workflow;
   if (!workflow) return [];
-  const launching = new Map(workflow.launches.map((launch) => [launch.nodeId, launch]));
-  const nodes = workflow.steps.map((step) => {
-    const node = workflow.nodes.find((entry) => entry.id === step.id);
-    const launch = launching.get(step.id);
-    const status = launch ? 'starting' : node ? workflowNodeLabel(node) : 'waiting';
-    const dispatch = node?.dispatchId && !launch ? ` · dispatch_id: ${code(node.dispatchId)}` : '';
-    const own = (launch?.placement ?? node?.placement) === 'isolated' ? ' · own worktree' : '';
-    return `  - ${status} · ${step.name} · role: ${step.roleId}${dispatch}${own}`;
+  const nodes = workflowNodeRows(workflow).flatMap((row) => {
+    const dispatch = row.dispatchId ? ` · dispatch_id: ${code(row.dispatchId)}` : '';
+    const own = row.isolated ? ' · own worktree' : '';
+    const count = row.parts.length > 1 ? ` · ${row.parts.length} parts` : '';
+    return [
+      `  - ${row.status} · ${row.step.name} · role: ${row.step.roleId} · node_id: ${code(row.step.id)}${dispatch}${own}${count}`,
+      ...row.parts.map(
+        (part) =>
+          `    - part ${part.index + 1}/${row.parts.length} · ${part.status} · ${part.title}${part.dispatchId ? ` · dispatch_id: ${code(part.dispatchId)}` : ''}${part.isolated ? ' · own worktree' : ''}`
+      ),
+    ];
   });
   return [`- ${workflowProgressLine(workflow)}`, '- nodes:', ...nodes];
+}
+
+function formatAssigned(task: Task, input: AssignWorkflowNodeInput): string {
+  const count = input.parts.length;
+  return [
+    `## Workflow node assigned · ${code(input.nodeId)}`,
+    `- task_id: ${code(task.id)}`,
+    `- parts: ${count}${count > 1 ? ' (parallel workers, merged back one by one)' : ''}`,
+    ...workflowLines(task),
+    `- status: ${task.status}`,
+    '',
+    'The workers run in the background. Use send_to_worker / read_worker_output with a part dispatch_id to steer or watch one. You receive worker_done only when the whole workflow finishes or fails, and a new notification when another node is ready.',
+  ].join('\n');
 }
 
 function formatWorkers(workers: readonly WorkerEntry[]): string {
@@ -972,6 +1177,7 @@ function formatWorkers(workers: readonly WorkerEntry[]): string {
     if (task.dependsOn.length > 0)
       lines.push(`- depends_on: ${task.dependsOn.map(code).join(', ')}`);
     if (!dispatch) {
+      if (task.workflow && task.status === 'in-progress') return lines.join('\n');
       lines.push('- not started yet (waiting for dependencies)');
       return lines.join('\n');
     }
@@ -1038,6 +1244,9 @@ function nextStep(message: Message): string {
     case 'question':
       return `answer with send_to_worker (${target}); the worker is blocked until you reply.`;
     case 'escalation':
+      if (message.subject === WORKFLOW_ASSIGN_SUBJECT) {
+        return 'assign the node with assign_workflow_node (task_id and node_id are in the message); the workflow waits until you do.';
+      }
       return `decide how to proceed (ask the user when the decision is theirs), then send_to_worker, reject_work or explicitly cancel with cleanup_worktree and abandon: true (${target}).`;
     case 'worker_done':
       if (message.subject === 'failed') {
@@ -1189,8 +1398,8 @@ function formatPullRequest(dispatchId: string, result: OpenPullRequestOutput): s
   ].join('\n');
 }
 
-function formatCleanup(dispatchId: string, result: CleanupWorktreeOutput): string {
-  const title = `## Cleaned up · dispatch ${code(dispatchId)}`;
+function formatCleanup(ref: string, result: CleanupWorktreeOutput): string {
+  const title = `## Cleaned up · ${ref}`;
   if (result.mode === 'in-place') {
     return [
       title,

@@ -161,6 +161,7 @@ export function orchestrationHostProxy(call: HostCall): OrchestrationHost {
     openPullRequest: (input, signal) => forward(call('openPullRequest', input, signal)),
     rejectWork: (input, signal) => forward(call('rejectWork', input, signal)),
     cleanupWorktree: (input, signal) => forward(call('cleanupWorktree', input, signal)),
+    assignWorkflowNode: (input, signal) => forward(call('assignWorkflowNode', input, signal)),
   };
 }
 

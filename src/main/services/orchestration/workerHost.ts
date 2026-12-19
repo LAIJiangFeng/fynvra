@@ -5,7 +5,7 @@ import {
   type OrchestrationStore,
   recordWorkflowNodeReport,
   settleDispatch,
-  workflowNodeOfDispatch,
+  workflowPartOfDispatch,
   workflowStep,
 } from '@fynvra/core';
 import { ABORTED, fail, guard, untilAborted } from './hostResult';
@@ -85,8 +85,8 @@ export function createWorkerHost(deps: WorkerHostDeps): WorkerHost {
     }
     if (task.workflow !== undefined) {
       // 工作流：可能有多个节点同时运行，绑定在运行中节点上的 dispatch 才是当前尝试
-      const node = workflowNodeOfDispatch(task.workflow, dispatch.id);
-      if (node?.status !== 'running') {
+      const found = workflowPartOfDispatch(task.workflow, dispatch.id);
+      if (found?.node.status !== 'running' || found.part.status !== 'running') {
         return fail(`dispatch ${dispatch.id} is not a running node of workflow task ${task.id}`);
       }
       return { ok: true as const, dispatch, task, run };
@@ -106,11 +106,13 @@ export function createWorkerHost(deps: WorkerHostDeps): WorkerHost {
         const found = context();
         if (!found.ok) return found;
         const { dispatch, task, run } = found;
-        // 工作流节点的提问带上工作流名与节点名，主 agent 才分得清是哪个节点在问
-        const node = task.workflow && workflowNodeOfDispatch(task.workflow, dispatch.id);
+        // 工作流节点的提问带上工作流名、节点名与份标题，主 agent 才分得清是哪个节点的哪一份在问
+        const at = task.workflow && workflowPartOfDispatch(task.workflow, dispatch.id);
+        const count = at?.node.parts?.length ?? 0;
+        const part = at && count > 1 ? ` · part ${at.index + 1}/${count} "${at.part.title}"` : '';
         const where =
-          task.workflow && node
-            ? `[Workflow "${task.workflow.name}" · node "${workflowStep(task.workflow, node.id)?.name ?? node.id}"] `
+          task.workflow && at
+            ? `[Workflow "${task.workflow.name}" · node "${workflowStep(task.workflow, at.node.id)?.name ?? at.node.id}"${part}] `
             : '';
         const posted = inbox.post({
           runId: run.id,
