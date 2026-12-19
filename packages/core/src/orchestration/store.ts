@@ -47,8 +47,8 @@ export interface OrchestrationSnapshot {
  *
  * 表级不变量：
  * - `tasks.update` 改 `status` 必须符合 {@link canTransitionTask}；
- * - 同一任务同时最多一个未结算的 dispatch；例外：工作流节点尝试（带 `nodeId`）按节点计，
- *   同一任务下 `nodeId` 互不相同的节点尝试可以同时未结算；已结算的 dispatch 不可再改；`settledAt` 与 `outcome` 同时出现；
+ * - 同一任务同时最多一个未结算的 dispatch；例外：工作流节点尝试（带 `nodeId`）按 `(nodeId, part)` 计，
+ *   同一任务下 `(nodeId, part)` 互不相同的节点尝试可以同时未结算（`part` 缺省视为 0）；已结算的 dispatch 不可再改；`settledAt` 与 `outcome` 同时出现；
  * - `status` / `outcome` / 消息 `type` 必须是合法枚举值。
  * 不校验跨表引用（如 `task.runId` 是否存在）。
  */
@@ -187,7 +187,9 @@ function createTables(): Tables {
       for (const other of dispatches.values()) {
         if (other.id !== next.id && other.taskId === next.taskId && !isDispatchSettled(other)) {
           const distinctNodes =
-            next.nodeId !== undefined && other.nodeId !== undefined && next.nodeId !== other.nodeId;
+            next.nodeId !== undefined &&
+            other.nodeId !== undefined &&
+            (next.nodeId !== other.nodeId || (next.part ?? 0) !== (other.part ?? 0));
           if (distinctNodes) continue;
           return `task ${next.taskId} already has an active dispatch (${other.id})`;
         }
@@ -390,6 +392,7 @@ const DISPATCH_SCHEMA: Schema<Dispatch> = {
   branch: isString,
   mode: { optional: (value) => value === 'in-place' },
   nodeId: { optional: isString },
+  part: { optional: (value) => typeof value === 'number' && Number.isInteger(value) && value >= 0 },
   startedAt: isNumber,
   settledAt: { optional: isNumber },
   outcome: { optional: isDispatchOutcome },
