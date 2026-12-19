@@ -42,6 +42,7 @@ import {
 import { createWorkerHost } from './workerHost';
 import { createWorkflowEngine } from './workflowEngine';
 import {
+  abandonTarget,
   checkSessionWorktree,
   cleanupMergedWorktree,
   type MergedCleanupBlocker,
@@ -50,10 +51,10 @@ import {
   unlinkLinksIn,
 } from './worktreeCleanup';
 
-/** 删除会话时删它 worktree 的结果：被挡住（任务进行中、未合并等）或删除失败时 worktree 与记录都保留 */
+/** 删除会话时删它 worktree 的结果：被挡住（工作流还有其他份在跑、未确认等）或删除失败时 worktree 与记录都保留 */
 export type SessionWorktreeRemoval =
   | { ok: true }
-  | { ok: false; reason: 'busy' | MergedCleanupBlocker }
+  | { ok: false; reason: 'busy' | 'stopped' | MergedCleanupBlocker }
   | { ok: false; reason: 'failed'; error: string };
 
 export interface OrchestrationServiceOptions {
@@ -139,7 +140,9 @@ export interface OrchestrationService {
    */
   cleanupMergedWorktree(sessionId: string): Promise<MergedCleanupResult>;
   /** 删除会话前：它的 worktree 为何不能直接删（未合并、有改动、任务进行中）；null 为没有或可以直接删。 */
-  sessionWorktreeBlocker(sessionId: string): Promise<'busy' | MergedCleanupBlocker | null>;
+  sessionWorktreeBlocker(
+    sessionId: string
+  ): Promise<'busy' | 'stopped' | MergedCleanupBlocker | null>;
   /**
    * 删除会话时删它的 worktree 与分支：已合并且干净的同归档清理；被挡住的只在 `force` 时走
    * cleanup_worktree 的 abandon 路径（任务记为放弃）；任务还在进行时拒绝。
@@ -249,6 +252,7 @@ function deferredHost(resolve: () => HostLookup): OrchestrationHost {
     openPullRequest: (input, signal) => call((host) => host.openPullRequest(input, signal)),
     rejectWork: (input, signal) => call((host) => host.rejectWork(input, signal)),
     cleanupWorktree: (input, signal) => call((host) => host.cleanupWorktree(input, signal)),
+    assignWorkflowNode: (input, signal) => call((host) => host.assignWorkflowNode(input, signal)),
   };
 }
 
@@ -655,7 +659,7 @@ export function createOrchestrationService(
       const check = await checkSessionWorktree({ store, git }, dispatchOfSession(sessionId));
       // 读不了 git 状态时按「有改动」对待，删除前一定要用户确认
       if (typeof check === 'object') return 'dirty';
-      return check === 'none' || check === 'clean' ? null : check;
+      return check === 'none' || check === 'clean' || check === 'handed-off' ? null : check;
     },
 
     async removeSessionWorktree(sessionId, force) {
@@ -663,7 +667,8 @@ export function createOrchestrationService(
       const dispatch = dispatchOfSession(sessionId);
       const check = await checkSessionWorktree({ store, git }, dispatch);
       if (typeof check === 'object') return { ok: false, reason: 'failed', error: check.error };
-      if (check === 'none' || dispatch === undefined) return { ok: true };
+      // 任务已由别的会话在做：worktree 与分支可能还在被当前尝试使用，只删会话记录
+      if (check === 'none' || check === 'handed-off' || dispatch === undefined) return { ok: true };
       if (check === 'clean') {
         const result = await cleanupMergedWorktree(
           { store, git, launcher, repoPath: workspace.repoPath },
@@ -676,6 +681,8 @@ export function createOrchestrationService(
       if (check === 'busy' || !force) return { ok: false, reason: check };
       const task = store.tasks.get(dispatch.taskId);
       const coordinator = task && store.runs.get(task.runId)?.coordinatorSessionId;
+      // worker 已停的当前尝试：用任务当前的尝试放弃整个任务
+      const target = check === 'stopped' && task ? abandonTarget(store, task, dispatch) : dispatch;
       if (task?.status === 'completed' || coordinator === undefined) {
         // 已验收任务合并后的新改动：abandon 路径按契约保留，不另写强删
         return {
@@ -684,7 +691,7 @@ export function createOrchestrationService(
           error: `task ${dispatch.taskId} keeps work after it was merged (${check})`,
         };
       }
-      const worktree = store.worktrees.get(dispatch.worktreeId);
+      const worktree = store.worktrees.get(target.worktreeId);
       try {
         if (worktree) await unlinkLinksIn(worktree.path);
       } catch (error) {
@@ -692,7 +699,7 @@ export function createOrchestrationService(
       }
       const resolved = await resolveHost(coordinator);
       const result = resolved.ok
-        ? await resolved.host.cleanupWorktree({ dispatchId: dispatch.id, abandon: true })
+        ? await resolved.host.cleanupWorktree({ dispatchId: target.id, abandon: true })
         : resolved;
       return result.ok ? { ok: true } : { ok: false, reason: 'failed', error: result.error };
     },

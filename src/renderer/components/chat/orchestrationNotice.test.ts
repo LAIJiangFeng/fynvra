@@ -421,8 +421,16 @@ describe('buildWorkerIdentityIndex 与多源 Worker 身份解析', () => {
         { id: 'step_test', name: '测试', roleId: 'tester', instructions: '', needs: ['step_dev'] },
       ],
       nodes: [
-        { id: 'step_dev', status: 'passed', dispatchId: 'dispatch_n1' },
-        { id: 'step_test', status: 'passed', dispatchId: 'dispatch_n2' },
+        {
+          id: 'step_dev',
+          status: 'passed',
+          parts: [{ title: '', spec: '', status: 'passed', dispatchId: 'dispatch_n1' }],
+        },
+        {
+          id: 'step_test',
+          status: 'passed',
+          parts: [{ title: '', spec: '', status: 'passed', dispatchId: 'dispatch_n2' }],
+        },
       ],
       launches: [],
       history: [],

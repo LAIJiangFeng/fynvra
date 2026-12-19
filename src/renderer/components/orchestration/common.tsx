@@ -1,4 +1,10 @@
-import type { Dispatch, TaskStatus, TaskWorkflow, TaskWorkflowNodeStatus } from '@fynvra/core';
+import type {
+  Dispatch,
+  TaskStatus,
+  TaskWorkflow,
+  TaskWorkflowNodeStatus,
+  TaskWorkflowPart,
+} from '@fynvra/core';
 import { Bot, Loader2, type LucideIcon, Workflow } from 'lucide-react';
 import type * as React from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -73,6 +79,7 @@ export function RoleBadge({ roleId }: { roleId: string }) {
 
 const NODE_STATUSES: readonly TaskWorkflowNodeStatus[] = [
   'waiting',
+  'assigning',
   'running',
   'passed',
   'failed',
@@ -95,17 +102,53 @@ export function workflowNodeStatuses(
   return statuses;
 }
 
-/** 节点当前的尝试，没有时取历史里最近一次；只认本任务已存在的尝试（与流程图点节点同义）。 */
+/** 流程图着色用的状态：图组件没有「待分配」，按等待着色（详情里另写）。 */
+export function workflowGraphStatuses(
+  workflow: TaskWorkflow
+): Record<string, Exclude<TaskWorkflowNodeStatus, 'assigning'>> {
+  return Object.fromEntries(
+    Object.entries(workflowNodeStatuses(workflow)).map(([id, status]) => [
+      id,
+      status === 'assigning' ? 'waiting' : status,
+    ])
+  );
+}
+
+/** 节点本轮的分工；旧快照缺少时为空。 */
+export function workflowNodeParts(workflow: TaskWorkflow, nodeId: string): TaskWorkflowPart[] {
+  const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
+  const parts = nodes.find((node) => node?.id === nodeId)?.parts;
+  return Array.isArray(parts) ? parts.filter((part) => part && typeof part === 'object') : [];
+}
+
+/** 各份里绑定了该 dispatch 的一份（下标从 0 开始）及所在节点的份数。 */
+export function workflowPartOf(
+  workflow: TaskWorkflow,
+  nodeId: string,
+  dispatchId: string
+): { index: number; count: number; part: TaskWorkflowPart } | undefined {
+  const parts = workflowNodeParts(workflow, nodeId);
+  const index = parts.findIndex((part) => part.dispatchId === dispatchId);
+  const part = parts[index];
+  return part ? { index, count: parts.length, part } : undefined;
+}
+
+/**
+ * 节点当前的尝试（多份时优先运行中的一份），没有时取历史里最近一次；只认本任务已存在的尝试
+ * （与流程图点节点同义）。
+ */
 export function workflowNodeDispatchId(
   workflow: TaskWorkflow,
   dispatches: readonly Dispatch[],
   nodeId: string
 ): string | undefined {
   const known = new Set(dispatches.map((dispatch) => dispatch.id));
-  const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
   const history = Array.isArray(workflow.history) ? workflow.history : [];
-  const current = nodes.find((node) => node?.id === nodeId)?.dispatchId;
-  if (current && known.has(current)) return current;
+  const parts = workflowNodeParts(workflow, nodeId).filter(
+    (part) => part.dispatchId && known.has(part.dispatchId)
+  );
+  const current = (parts.find((part) => part.status === 'running') ?? parts[0])?.dispatchId;
+  if (current) return current;
   for (let index = history.length - 1; index >= 0; index--) {
     const entry = history[index];
     if (entry?.nodeId === nodeId && known.has(entry.dispatchId)) return entry.dispatchId;
@@ -118,6 +161,7 @@ export function workflowOverallStatus(workflow: TaskWorkflow): TaskWorkflowNodeS
   const values = Object.values(workflowNodeStatuses(workflow));
   const launches = Array.isArray(workflow.launches) ? workflow.launches : [];
   if (values.includes('running') || launches.length > 0) return 'running';
+  if (values.includes('assigning')) return 'assigning';
   if (values.includes('failed')) return 'failed';
   if (values.length > 0 && values.every((status) => status === 'passed')) return 'passed';
   if (values.includes('cancelled')) return 'cancelled';
@@ -126,6 +170,7 @@ export function workflowOverallStatus(workflow: TaskWorkflow): TaskWorkflowNodeS
 
 const DOT_TONE: Record<TaskWorkflowNodeStatus, string> = {
   waiting: 'bg-muted-foreground/30',
+  assigning: 'bg-amber-500 animate-pulse',
   running: 'bg-sky-500 animate-pulse',
   passed: 'bg-emerald-500',
   failed: 'bg-destructive',
@@ -174,14 +219,26 @@ export function WorkflowProgress({
   const steps = Array.isArray(workflow.steps) ? workflow.steps : [];
   const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
   const launches = Array.isArray(workflow.launches) ? workflow.launches : [];
-  const names = (ids: readonly string[]) =>
-    ids.map((id) => steps.find((step) => step.id === id)?.name ?? id).join(separator);
+  // 多份分工的节点带上已通过的份数
+  const nameOf = (id: string) => {
+    const name = steps.find((step) => step.id === id)?.name ?? id;
+    const parts = workflowNodeParts(workflow, id);
+    if (parts.length <= 1) return name;
+    const done = parts.filter((part) => part.status === 'passed').length;
+    return t('orchestration.workflow.partsProgress', { name, done, count: parts.length });
+  };
+  const names = (ids: readonly string[]) => [...new Set(ids)].map(nameOf).join(separator);
   const withStatus = (status: string) =>
     nodes.filter((node) => node.status === status).map((node) => node.id);
   const running = withStatus('running');
   const failed = withStatus('failed');
+  const assigning = withStatus('assigning');
   const merging = nodes
-    .filter((node) => node.status === 'passed' && node.merged === false)
+    .filter((node) =>
+      workflowNodeParts(workflow, node.id).some(
+        (part) => part.status === 'passed' && part.merged === false
+      )
+    )
     .map((node) => node.id);
   const starting = launches.map((launch) => launch.nodeId);
   const state =
@@ -194,6 +251,9 @@ export function WorkflowProgress({
             total: steps.length,
           });
   const busy = [
+    ...(assigning.length > 0
+      ? [t('orchestration.workflow.assigning', { nodes: names(assigning) })]
+      : []),
     ...(starting.length > 0
       ? [t('orchestration.workflow.starting', { nodes: names(starting) })]
       : []),

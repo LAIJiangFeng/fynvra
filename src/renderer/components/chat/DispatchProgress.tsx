@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { workflowNodeStatuses } from '@/components/orchestration/common';
+import {
+  workflowGraphStatuses,
+  workflowNodeParts,
+  workflowNodeStatuses,
+} from '@/components/orchestration/common';
 import {
   formatClock,
   formatDuration,
@@ -150,6 +154,7 @@ interface NodeRow {
 
 const NODE_ICON: Record<TaskWorkflowNodeStatus, { icon: LucideIcon; className: string }> = {
   waiting: { icon: CircleDashed, className: 'text-muted-foreground' },
+  assigning: { icon: CircleDashed, className: 'text-amber-600 dark:text-amber-400' },
   running: { icon: LoaderCircle, className: 'animate-spin text-sky-600 dark:text-sky-400' },
   passed: { icon: CircleCheck, className: 'text-emerald-600 dark:text-emerald-400' },
   failed: { icon: CircleX, className: 'text-destructive' },
@@ -197,10 +202,13 @@ function buildRows(
         const status = statuses[id] ?? 'waiting';
         const node = nodes.find((candidate) => candidate?.id === id);
         const entry = history.findLast((candidate) => candidate?.nodeId === id);
+        // 多份分工时取运行中的一份（否则第一份），没有时取历史里最近一次
+        const parts = workflowNodeParts(workflow, id).filter(
+          (part) => part.dispatchId && dispatchById.has(part.dispatchId)
+        );
         const dispatchId =
-          node?.dispatchId && dispatchById.has(node.dispatchId)
-            ? node.dispatchId
-            : entry?.dispatchId;
+          (parts.find((part) => part.status === 'running') ?? parts[0])?.dispatchId ??
+          entry?.dispatchId;
         const dispatch = dispatchId ? dispatchById.get(dispatchId) : undefined;
         let text = '';
         if (status === 'passed') text = entry?.summary || dispatch?.summary || '';
@@ -260,6 +268,7 @@ export function WorkflowTaskProgress({
   );
   const steps = useMemo(() => normalizedSteps(workflow), [workflow]);
   const statuses = useMemo(() => workflowNodeStatuses(workflow), [workflow]);
+  const graphStatuses = useMemo(() => workflowGraphStatuses(workflow), [workflow]);
   const levels = useMemo(
     () => buildRows(workflow, steps, statuses, dispatches),
     [workflow, steps, statuses, dispatches]
@@ -276,7 +285,7 @@ export function WorkflowTaskProgress({
         <WorkflowGraph
           steps={steps}
           roleNames={roleNames}
-          statuses={statuses}
+          statuses={graphStatuses}
           onNodeClick={openNode}
         />
       </div>
@@ -342,6 +351,7 @@ function NodeLine({
   else if (row.status === 'failed') line = firstLine(row.text) || t('tools.nodeFailed');
   else if (row.status === 'running') line = t('tools.nodeRunning');
   else if (row.status === 'cancelled') line = t('tools.nodeCancelled');
+  else if (row.status === 'assigning') line = t('orchestration.workflow.awaitingAssignment');
   else
     line =
       row.upstream.length > 0

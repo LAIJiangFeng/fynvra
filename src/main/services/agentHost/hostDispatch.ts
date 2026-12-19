@@ -19,6 +19,7 @@ export const ORCHESTRATION_HOST_METHODS: Record<keyof OrchestrationHost, true> =
   openPullRequest: true,
   rejectWork: true,
   cleanupWorktree: true,
+  assignWorkflowNode: true,
 };
 
 type InputMethod = Exclude<keyof OrchestrationHost, 'listWorkers'>;

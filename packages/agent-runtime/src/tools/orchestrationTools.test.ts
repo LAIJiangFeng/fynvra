@@ -112,6 +112,10 @@ function createHost() {
       removedWorktree: true,
       deletedBranch: true,
     })),
+    assignWorkflowNode: vi.fn<OrchestrationHost['assignWorkflowNode']>(async () => ({
+      ok: true,
+      task,
+    })),
   } satisfies OrchestrationHost;
 }
 
@@ -613,6 +617,65 @@ describe('cleanup_worktree intent', () => {
     expect(tool.description).toContain('abandon: true');
     expect(tool.description).toContain('current dispatch_id');
     expect(tool.description).toContain('uncommitted');
+  });
+
+  it('abandons by task_id only with abandon: true and never with both ids', async () => {
+    const host = createHost();
+    const tool = toolByName(createOrchestrationTools(host), 'cleanup_worktree');
+    expect((await runTool(tool, { task_id: ' t1 ', abandon: true })).isError).toBe(false);
+    expect(host.cleanupWorktree.mock.calls[0]?.[0]).toEqual({ taskId: 't1', abandon: true });
+    for (const args of [
+      { task_id: 't1' },
+      { task_id: 't1', abandon: false },
+      { task_id: 't1', dispatch_id: 'd1', abandon: true },
+      { abandon: true },
+    ]) {
+      expect((await runTool(tool, args)).isError).toBe(true);
+    }
+    expect(host.cleanupWorktree).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('assign_workflow_node', () => {
+  const parts = [
+    { title: 'API', spec: 'Own src/api/**' },
+    { title: 'UI', spec: 'Own src/ui/**' },
+  ];
+
+  it('forwards a narrowed assignment by task_id or dispatch_id', async () => {
+    const host = createHost();
+    const tool = toolByName(createOrchestrationTools(host), 'assign_workflow_node');
+    const run = await runTool(tool, { task_id: ' t1 ', node_id: ' dev ', parts });
+    expect(run.isError).toBe(false);
+    expect(host.assignWorkflowNode.mock.calls[0]?.[0]).toEqual({
+      taskId: 't1',
+      nodeId: 'dev',
+      parts,
+    });
+    await runTool(tool, { dispatchId: 'd1', nodeId: 'dev', parts: [parts[0]] });
+    expect(host.assignWorkflowNode.mock.calls[1]?.[0]).toEqual({
+      dispatchId: 'd1',
+      nodeId: 'dev',
+      parts: [parts[0]],
+    });
+  });
+
+  it.each([
+    ['no id', { node_id: 'dev', parts }],
+    ['both ids', { task_id: 't1', dispatch_id: 'd1', node_id: 'dev', parts }],
+    ['no node', { task_id: 't1', parts }],
+    ['empty parts', { task_id: 't1', node_id: 'dev', parts: [] }],
+    ['empty title', { task_id: 't1', node_id: 'dev', parts: [{ title: ' ', spec: 'x' }] }],
+    ['empty spec', { task_id: 't1', node_id: 'dev', parts: [{ title: 'x', spec: '' }] }],
+    ['extra part key', { task_id: 't1', node_id: 'dev', parts: [{ ...parts[0], role: 'x' }] }],
+    ['extra key', { task_id: 't1', node_id: 'dev', parts, extra: 1 }],
+  ])('refuses %s', async (_name, args) => {
+    const host = createHost();
+    const tool = toolByName(createOrchestrationTools(host), 'assign_workflow_node');
+    expect((await runTool(tool, args)).isError).toBe(true);
+    const direct = await tool.execute('direct', args, undefined, undefined, {} as never);
+    expect(direct.isError).toBe(true);
+    expect(host.assignWorkflowNode).not.toHaveBeenCalled();
   });
 });
 

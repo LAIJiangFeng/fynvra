@@ -558,7 +558,9 @@ export function buildWorkerIdentityIndex(
       });
       if (task.workflow) {
         for (const node of task.workflow.nodes) {
-          if (node.dispatchId) nodeIdByDispatchId.set(node.dispatchId, node.id);
+          for (const part of Array.isArray(node.parts) ? node.parts : []) {
+            if (part?.dispatchId) nodeIdByDispatchId.set(part.dispatchId, node.id);
+          }
         }
         for (const entry of task.workflow.history) {
           if (entry.dispatchId) nodeIdByDispatchId.set(entry.dispatchId, entry.nodeId);

@@ -748,7 +748,9 @@ describe('createSessionsStore · 批量归档与删除', () => {
     expect(api.worktreeBlocked).toHaveBeenCalledWith(['a', 'b']);
     expect(await store.getState().confirmRemoveSessions()).toEqual({ done: 2, failed: 1 });
     expect(api.remove.mock.calls).toEqual([['a'], ['c']]);
-    expect(store.getState().notice).toBe('已删除 2 个，1 个未处理（有未合并的改动，已跳过）');
+    expect(store.getState().notice).toBe(
+      '已删除 2 个，1 个未处理（有未合并的改动或任务未结束，已跳过）'
+    );
 
     store.getState().requestRemoveSessions(WS, ['b']);
     await vi.waitFor(() => expect(store.getState().pendingRemoval?.blocked).toEqual(['b']));

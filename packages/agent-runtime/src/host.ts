@@ -146,12 +146,43 @@ export interface RejectWorkInput {
   feedback: string;
 }
 export interface RejectWorkOutput {
-  messageId: string;
-  /** 工作流任务：从第一步重新走完整流程（新 worker 会话与新 dispatch） */
-  workflowRestarted?: { dispatchId: string };
+  /** 留档的审查反馈消息；工作流重跑后起点节点等待编排者分配（还没有 worker）时没有 */
+  messageId?: string;
+  /**
+   * 工作流任务：从起点重新走完整流程（新 worker 会话与新 dispatch）。
+   * 起点节点等待编排者分配时没有 `dispatchId`
+   */
+  workflowRestarted?: { dispatchId?: string };
 }
 
-export interface CleanupWorktreeInput extends DispatchRef {
+/** assign_workflow_node 的一份分工 */
+export interface WorkflowPartInput {
+  title: string;
+  /** 这一份的负责范围与归属文件，写进它的任务书 */
+  spec: string;
+}
+
+/** assign_workflow_node：`taskId` 与 `dispatchId` 二选一（工具层保证） */
+export interface AssignWorkflowNodeInput {
+  taskId?: string;
+  /** 该任务任一尝试的 dispatch id */
+  dispatchId?: string;
+  nodeId: string;
+  /** 至少 1 份；1 份就是单人 */
+  parts: WorkflowPartInput[];
+}
+export interface AssignWorkflowNodeOutput {
+  /** 分配后的任务（各份已启动或启动失败） */
+  task: Task;
+}
+
+/**
+ * `dispatchId` 与 `taskId` 二选一（工具层与 Main 都校验）；`taskId` 只用于放弃还没有任何 dispatch 的
+ * 工作流任务（如起点节点还在等待分配），且必须 `abandon: true`。
+ */
+export interface CleanupWorktreeInput {
+  dispatchId?: string;
+  taskId?: string;
   /** 显式放弃未完成的任务并丢弃 worktree；缺省只清理 completed / abandoned，永不改变 completed。 */
   abandon?: boolean;
 }
@@ -199,6 +230,10 @@ export interface OrchestrationHost {
     input: CleanupWorktreeInput,
     signal?: AbortSignal
   ): Promise<HostResult<CleanupWorktreeOutput>>;
+  assignWorkflowNode(
+    input: AssignWorkflowNodeInput,
+    signal?: AbortSignal
+  ): Promise<HostResult<AssignWorkflowNodeOutput>>;
 }
 
 /** 编排工具名 → OrchestrationHost 方法名（一一对应） */
@@ -214,6 +249,7 @@ export const ORCHESTRATION_TOOL_METHODS = {
   open_pull_request: 'openPullRequest',
   reject_work: 'rejectWork',
   cleanup_worktree: 'cleanupWorktree',
+  assign_workflow_node: 'assignWorkflowNode',
 } as const satisfies Record<string, keyof OrchestrationHost>;
 
 export type OrchestrationToolName = keyof typeof ORCHESTRATION_TOOL_METHODS;

@@ -1,4 +1,4 @@
-import type { Message } from '@fynvra/core';
+import { type Message, WORKFLOW_ASSIGN_SUBJECT } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { ORCHESTRATION_NOTICE_PREFIX } from '@shared/types/chat';
 import type { OrchestrationRegistry } from '../orchestration/registry';
@@ -25,6 +25,9 @@ function nextStep(message: Message): string {
     case 'question':
       return `answer with send_to_worker (${target}); the worker is blocked until you reply.`;
     case 'escalation':
+      if (message.subject === WORKFLOW_ASSIGN_SUBJECT) {
+        return 'assign the ready workflow node with assign_workflow_node (task_id and node_id are in the message); the workflow waits until you do.';
+      }
       return `decide how to proceed (ask the user when the decision is theirs), then use the appropriate orchestration tool (${target}). To explicitly abandon a dispatched task, call cleanup_worktree with abandon: true; ordinary cleanup does not cancel or accept pending work.`;
     default:
       return `check list_workers for the current task and attempt (${target}). A failed report needs diagnosis and a retry decision, not acceptance (retry with reject_work on the same worktree; send_to_worker cannot revive a failed attempt); a successful report needs review before acceptance.`;

@@ -32,6 +32,7 @@ import {
   StatusDot,
   WorkflowProgress,
   workflowNodeDispatchId,
+  workflowPartOf,
 } from './common';
 import { formatClock, formatDuration, splitSummary } from './format';
 import { useNow } from './hooks';
@@ -92,6 +93,11 @@ export function TaskDrawer({
     pickedValid && task.workflow && Array.isArray(task.workflow.steps)
       ? (task.workflow.steps.find((step) => step.id === picked.nodeId)?.name ?? picked.nodeId)
       : null;
+  // 多份分工时正在查看的是哪一份
+  const pickedPart =
+    pickedValid && task.workflow
+      ? workflowPartOf(task.workflow, picked.nodeId, picked.dispatchId)
+      : undefined;
 
   useEffect(() => {
     containerRef.current?.focus();
@@ -267,7 +273,14 @@ export function TaskDrawer({
             {pickedName !== null && (
               <p className="flex min-w-0 items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
                 <span className="truncate">
-                  {t('orchestration.workflow.viewingNode', { name: pickedName })}
+                  {pickedPart && pickedPart.count > 1
+                    ? t('orchestration.workflow.viewingPart', {
+                        name: pickedName,
+                        index: pickedPart.index + 1,
+                        count: pickedPart.count,
+                        title: pickedPart.part.title,
+                      })
+                    : t('orchestration.workflow.viewingNode', { name: pickedName })}
                 </span>
                 {outputId !== latest?.id && (
                   <Button
@@ -535,10 +548,16 @@ function WorkflowHistory({ workflow }: { workflow: TaskWorkflow }) {
             <li key={`${entry.dispatchId}:${entry.at}`} className="text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">
-                  {t('orchestration.workflow.entry', {
-                    step: steps.findIndex((step) => step.id === entry.nodeId) + 1,
-                    stepName: steps.find((step) => step.id === entry.nodeId)?.name ?? '?',
-                  })}
+                  {entry.part === undefined
+                    ? t('orchestration.workflow.entry', {
+                        step: steps.findIndex((step) => step.id === entry.nodeId) + 1,
+                        stepName: steps.find((step) => step.id === entry.nodeId)?.name ?? '?',
+                      })
+                    : t('orchestration.workflow.entryPart', {
+                        step: steps.findIndex((step) => step.id === entry.nodeId) + 1,
+                        stepName: steps.find((step) => step.id === entry.nodeId)?.name ?? '?',
+                        part: entry.part + 1,
+                      })}
                 </span>
                 {entry.outcome === 'failed' ? (
                   <Badge variant="destructive">{t('orchestration.outcome.failed')}</Badge>

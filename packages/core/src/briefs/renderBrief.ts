@@ -31,6 +31,8 @@ export interface BriefWorkflowContext {
   previous: readonly { stepName: string; outcome: 'succeeded' | 'failed'; summary: string }[];
   /** 退回反馈（后续步骤报告的问题，或主 agent 的审查意见） */
   feedback?: string;
+  /** 编排者给本步的分工里这一份（`index` 从 0 开始）；单人自动分配时省略 */
+  part?: { index: number; count: number; title: string; spec: string };
 }
 
 // 契约全文是 agent-runtime 的 WORKER_CONTRACT_PROMPT，随 worker 会话的系统提示词下发；
@@ -76,6 +78,19 @@ function workflowSection(context: BriefWorkflowContext): string {
     '- This step passes: call `report_done` with outcome `succeeded`.',
     '- You found problems that must be sent back (or you cannot complete this step): call `report_done` with outcome `failed`; the summary must state each problem and how to reproduce it.',
   ];
+  if (context.part !== undefined) {
+    const { index, count, title, spec } = context.part;
+    parts.push(
+      '',
+      `### Your part (${index + 1}/${count}): ${oneLine(title)}`,
+      '',
+      count > 1
+        ? 'Your coordinator split this step: other workers of the same role handle the other parts in parallel. Do only your part and stay within the files it names.'
+        : 'Your coordinator assigned this step to you with the scope below.',
+      '',
+      paragraph(spec)
+    );
+  }
   if (context.previous.length > 0) {
     parts.push('', '### Earlier steps', '');
     for (const entry of context.previous) {
