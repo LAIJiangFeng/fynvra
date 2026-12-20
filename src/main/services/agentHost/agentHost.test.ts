@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +30,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createModelRegistry, createWorkerModelRuntime } from '../../../agent/models';
+import { translate } from '../../i18n';
 import { createBotService } from '../bots/service';
 import { createBotStore } from '../bots/store';
 import { createOrchestrationRegistry } from '../orchestration/registry';
@@ -37,6 +38,7 @@ import { createFakeExec, createFakeRoles } from '../orchestration/testing';
 import { type StoredProvider, toProviderView } from '../providers/providerStore';
 import { listRemoteModels } from '../providers/remoteModels/listRemoteModels';
 import { createModelResolver, runtimeProviderId } from '../providers/resolveModel';
+import { createSessionArchive } from '../sessions/archive';
 import { BRANCH_REFRESH_THROTTLE_MS, createBranchTracker } from '../sessions/branches';
 import * as historyProjection from '../sessions/history';
 import { sessionFilePath } from '../sessions/history';
@@ -3806,6 +3808,90 @@ describe('createAgentHost profile sessions', () => {
     const plain = await createSession(env);
     const switched = await env.host.setApprovalMode({ sessionId: plain.id, mode: 'full' });
     expect(switched).toMatchObject({ ok: true, session: { approvalMode: 'full' } });
+  });
+
+  it('旧档位会话：各条启动路径都报「已停用只能查看」，历史照常可读；归档落盘后档位不变，删除照常', async () => {
+    const env = profileEnv();
+    const readOnly = translate('agent.legacyProfileReadOnly');
+    const archive = createSessionArchive({
+      store: env.store,
+      dispose: (id) => env.host.implementsLauncher().disposeSession(id),
+      cleanupWorktreeOnArchive: () => false,
+      cleanupWorktree: async () => ({ removed: false }),
+      changed: () => {},
+      now: () => 2_000,
+    });
+    mkdirSync(join(env.dir, 'agent', 'sessions'), { recursive: true });
+    for (const profile of ['triage', 'restricted'] as const) {
+      const session = await legacySession(env, profile);
+      // 旧会话的 pi jsonl：一问一答
+      const file = sessionFilePath(join(env.dir, 'agent'), session.id);
+      const lines = [
+        { type: 'session', version: 3, id: `pi-${profile}`, timestamp: 't', cwd: '/repo' },
+        {
+          type: 'message',
+          id: 'u1',
+          parentId: null,
+          timestamp: 't',
+          message: { role: 'user', content: [{ type: 'text', text: '旧的提问' }], timestamp: 1 },
+        },
+        {
+          type: 'message',
+          id: 'a1',
+          parentId: 'u1',
+          timestamp: 't',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '旧的回答' }],
+            stopReason: 'stop',
+            timestamp: 2,
+          },
+        },
+      ];
+      writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+      const history = await env.host.history(session.id);
+      expect(history.ok && history.messages.map(({ role, text }) => ({ role, text }))).toEqual([
+        { role: 'user', text: '旧的提问' },
+        { role: 'assistant', text: '旧的回答' },
+      ]);
+
+      // 发消息、插话、自动续跑、中断后恢复：都拒绝且报错写明原因
+      expect(await env.host.prompt(session.id, 'go')).toEqual({ ok: false, error: readOnly });
+      expect(await env.host.steer(session.id, 'go')).toEqual({ ok: false, error: readOnly });
+      expect(await env.host.promptWhenIdle(session.id, 'auto')).toEqual({
+        ok: false,
+        error: readOnly,
+      });
+      expect(
+        await env.host.resumeAfterInterruption(session.id, 'resume', { fromIdle: true })
+      ).toEqual({ ok: false, error: readOnly });
+      // 手动压缩要先加载会话：同样起不来，报同一句
+      expect(await env.host.compact(session.id)).toEqual({ ok: true });
+      await vi.waitFor(() => expect(env.host.get(session.id)?.status).toBe('error'));
+      expect(env.events(session.id).at(-1)).toMatchObject({ type: 'error', message: readOnly });
+
+      // 归档、恢复照常；落盘后重新读入，档位与审批档位原样
+      expect(await archive.archive(session.id)).toMatchObject({
+        ok: true,
+        session: { profile, archivedAt: 2_000 },
+      });
+      expect(env.store.flush()).toBe(true);
+      const reread = createSessionStore({ filePath: join(env.dir, 'sessions.json') });
+      expect(reread.get(session.id)).toMatchObject({
+        profile,
+        approvalMode: 'supervised',
+        archivedAt: 2_000,
+      });
+      expect(reread.list('ws-1').some((item) => item.id === session.id)).toBe(true);
+      expect(await archive.unarchive(session.id)).toMatchObject({ ok: true, session: { profile } });
+      expect(env.store.get(session.id)).toMatchObject({ profile });
+
+      // 删除照常：只删登记，pi jsonl 保留
+      expect(await env.host.remove(session.id)).toEqual({ ok: true });
+      expect(env.store.get(session.id)).toBeUndefined();
+      expect(existsSync(file)).toBe(true);
+    }
+    expect(env.sent('spawn-session')).toEqual([]);
   });
 
   it('查不到协调者时派出的是普通 worker（审批档位用角色的）', async () => {

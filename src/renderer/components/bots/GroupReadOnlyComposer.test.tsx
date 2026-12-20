@@ -21,10 +21,10 @@ vi.mock('@/components/ui/button', async () => {
 
 const t = translatorOf('zh-CN');
 
-function render(busy: boolean, stopping = false, onStop: () => void = () => {}) {
+function render(busy: boolean, stopping = false, onStop: () => void = () => {}, message?: string) {
   data.buttons = [];
   return renderToStaticMarkup(
-    <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={onStop} />
+    <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={onStop} message={message} />
   );
 }
 
@@ -50,6 +50,14 @@ describe('群会话只读输入区', () => {
     expect(data.buttons[0]?.disabled).toBe(false);
     data.buttons[0]?.onClick?.();
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('旧的分诊 / 值班会话：显示传入的停用说明而不是群会话的，空闲时同样没有任何按钮', () => {
+    const html = render(false, false, () => {}, t('chat.legacyProfileReadOnly'));
+    expect(html).toContain(t('chat.legacyProfileReadOnly'));
+    expect(html).not.toContain(t('bots.groupReadOnly'));
+    expect(html).toContain('disabled');
+    expect(data.buttons).toHaveLength(0);
   });
 
   it('正在停止时按钮置灰并显示「正在停止」', () => {
