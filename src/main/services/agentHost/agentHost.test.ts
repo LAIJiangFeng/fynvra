@@ -4050,7 +4050,17 @@ describe('createAgentHost profile sessions', () => {
     expect(spec).not.toHaveProperty('memory');
     const agentDir = join(env.dir, 'agent');
     expect(spec?.groupSensitivePaths).toEqual(
-      expect.arrayContaining([env.dir, agentDir, join(homedir(), '.ssh')])
+      expect.arrayContaining([
+        env.dir,
+        agentDir,
+        join(homedir(), '.ssh'),
+        // 其他编码助手的凭据，与导入服务商时已知的位置
+        join(homedir(), '.pi'),
+        join(homedir(), '.codex'),
+        join(homedir(), '.claude'),
+        join(homedir(), '.codex', 'auth.json'),
+        join(homedir(), '.cc-switch', 'cc-switch.db'),
+      ])
     );
     // 桌面会话（不带 chat）不加护栏
     const desktop = await env.host.create({

@@ -403,9 +403,12 @@ export function createBotService(deps: BotServiceDeps): BotService {
       log(`群 ${message.chatId} 的消息没有可读内容（附件全被拒）`);
       return translate('bots.replyNoContent');
     }
-    const text = withAttachmentBlocks(
-      formatChatMessage(message.chatTitle || chat.title, message.sender.label, message.text),
-      files
+    // 超长时截断：投递给会话的就是预检看到的那一份，进会话的内容都经过预检
+    const text = precheckPrompt(
+      withAttachmentBlocks(
+        formatChatMessage(message.chatTitle || chat.title, message.sender.label, message.text),
+        files
+      )
     );
 
     // 3. 违规预检：违规或预检失败都不进会话、不执行；日志只记判定与群 id
@@ -431,7 +434,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const result = await agentHost.completeText({
         sessionId,
         systemPrompt: PRECHECK_SYSTEM_PROMPT,
-        prompt: precheckPrompt(text),
+        prompt: text,
         maxTokens: PRECHECK_MAX_TOKENS,
         timeoutMs: PRECHECK_TIMEOUT_MS,
       });

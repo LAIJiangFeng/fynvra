@@ -87,6 +87,7 @@ import {
 import type { Workspace } from '@shared/types/workspace';
 import { mainLocale, translate } from '../../i18n';
 import { isInsideDirectory } from '../orchestration/worktreesRoot';
+import { locateImportSources } from '../providers/import/locate';
 import type { SessionAttachments } from '../sessions/attachments';
 import type { BranchTracker } from '../sessions/branches';
 import { readHistory, readHistoryProjection, sessionFilePath } from '../sessions/history';
@@ -525,12 +526,24 @@ const HOME_SECRET_PATHS = [
   '.netrc',
   '.npmrc',
   '.pypirc',
+  // 其他编码助手的配置与凭据（auth.json 里有 API key 明文）
+  '.pi',
+  '.codex',
+  '.claude',
 ];
 
-/** group 档位禁止读写的绝对路径：Fynvra userData（agentDir 的上级）、pi agentDir（含 auth.json）与家目录下的凭据 */
+/**
+ * group 档位禁止读写的绝对路径：Fynvra userData（agentDir 的上级）、pi agentDir（含 auth.json）、家目录下的凭据，
+ * 以及导入服务商时已知的第三方凭据位置（含 PI_CODING_AGENT_DIR 指向的目录）
+ */
 function groupSensitivePaths(agentDir: string): string[] {
   const home = homedir();
-  return [dirname(agentDir), agentDir, ...HOME_SECRET_PATHS.map((name) => join(home, name))];
+  return [
+    dirname(agentDir),
+    agentDir,
+    ...HOME_SECRET_PATHS.map((name) => join(home, name)),
+    ...Object.values(locateImportSources(home, process.env)),
+  ];
 }
 
 const TITLE_MAX_CHARS = 60;

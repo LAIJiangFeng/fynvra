@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ApprovalMode } from '@fynvra/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type ApprovalRequestFn, createApprovalGate } from './gate';
-import { isGroupSensitivePath } from './groupPolicy';
+import { isGroupSensitivePath, normalizeLikePi } from './groupPolicy';
 import { filterSensitiveResults } from './profilePolicy';
 import { groupForbiddenAction } from './protectedCommand';
 
@@ -600,5 +600,155 @@ describe('approval gate: group profile（第 8 条）shell 删除 / 移动 / 覆
       ])
     ).toEqual([]);
     expect(env.request).not.toHaveBeenCalled();
+  });
+});
+
+describe('approval gate: group profile（第二轮修复）', () => {
+  // 盘符形式：C:\x → /c/x（Git Bash）、/mnt/c/x（WSL）、/cygdrive/c/x
+  const shellForms = (target: string) => {
+    const [drive = '', rest = ''] = target.split(/:\\/);
+    const tail = rest.replace(/\\/g, '/');
+    const letter = drive.toLowerCase();
+    return [`/${letter}/${tail}`, `/mnt/${letter}/${tail}`, `/cygdrive/${letter}/${tail}`];
+  };
+
+  it('A2：路径按 pi 的规则归一化（Unicode 空格、@ 前缀、Windows 上的 /c/ 写法）', () => {
+    expect(normalizeLikePi('a\u00a0b\u3000c')).toBe('a b c');
+    expect(normalizeLikePi('@src/a.ts')).toBe('src/a.ts');
+    expect(normalizeLikePi('~/x')).toBe(path.join(os.homedir(), 'x'));
+    if (process.platform === 'win32') {
+      expect(normalizeLikePi('/c/Users/a')).toBe('C:\\Users\\a');
+      expect(normalizeLikePi('/mnt/d/x/y')).toBe('D:\\x\\y');
+      expect(normalizeLikePi('/cygdrive/c')).toBe('C:\\');
+    }
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'A2：Windows 上 /c/…、/mnt/c/…、/cygdrive/c/… 指向敏感文件时 read / grep / ls / 命令都拒绝',
+    async () => {
+      const env = setup();
+      const forms = shellForms(path.join(agentDir, 'auth.json'));
+      expect(
+        await notRefused(env.check, [
+          ...forms.map((form) => ['read', { path: form }] as const),
+          ...shellForms(agentDir).map((form) => ['ls', { path: form }] as const),
+          ...shellForms(agentDir).map((form) => ['grep', { pattern: 'k', path: form }] as const),
+          ...forms.map((form) => bash(`cat ${form}`)),
+        ])
+      ).toEqual([]);
+    }
+  );
+
+  it('A1：grep / find / ls 的搜索根是敏感根或其上级时整次拒绝，工作区与普通目录照常', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        ['grep', { pattern: 'key', path: root }],
+        ['find', { pattern: '*.json', path: root }],
+        ['ls', { path: root }],
+        ['grep', { pattern: 'key', path: '..' }],
+        ['grep', { pattern: 'key', path: '~' }],
+        ['ls', { path: os.homedir() }],
+        ['find', { pattern: '*', path: userData }],
+      ])
+    ).toEqual([]);
+    expect(
+      await refused(env.check, [
+        ['grep', { pattern: 'key' }],
+        ['find', { pattern: '*.ts', path: 'src' }],
+        ['ls', { path: outside }],
+        ['grep', { pattern: 'x', path: skillDir }],
+      ])
+    ).toEqual([]);
+  });
+
+  it('A3：命令里的相对路径、cd 之后的路径、git / git_readonly 参数落在敏感根里时拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('cat ../userData/agent/auth.json'),
+        bash('cat ..\\userData\\settings.json'),
+        bash('cd .. && cd userData && type settings.json'),
+        bash('cd ../userData/agent; cat auth.json'),
+        ['git_readonly', { args: ['diff', '--no-index', 'NUL', '../userData/agent/auth.json'] }],
+        gitTool(['diff', '--no-index', '/dev/null', '../userData/settings.json']),
+        ['run_checks', { command: 'node scripts/x.js --config=../userData/settings.json' }],
+        ['bash', { command: 'cat settings.json', cwd: '../userData' }],
+      ])
+    ).toEqual([]);
+    // 可读根（技能、本会话附件）与工作区外的普通文件照常
+    expect(
+      await refused(env.check, [
+        bash('cat ../outside/notes.txt'),
+        bash(`cat ${path.relative(cwd, path.join(skillDir, 'SKILL.md'))}`),
+        gitTool(['show', 'HEAD:src/a.ts']),
+        ['git_readonly', { args: ['log', '--oneline', '--', 'src/a.ts'] }],
+      ])
+    ).toEqual([]);
+  });
+
+  it('B1：push 长选项按唯一前缀识别（含 git 工具参数），不误拦常见选项', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('git push --forc origin main'),
+        bash('git push --force-w origin main'),
+        bash('git push --DEL origin old'),
+        bash('git push --delete=origin old'),
+        gitTool(['push', '--mir']),
+        gitTool(['push', '--pr', 'origin']),
+      ])
+    ).toEqual([]);
+    expect(
+      await refused(env.check, [
+        bash('git push --dry-run origin main'),
+        bash('git push --follow-tags'),
+        bash('git push --progress origin main'),
+        bash('git push --push-option=ci.skip origin main'),
+        bash('git push --no-verify origin main'),
+        bash('git push --set-upstream origin feature/x'),
+        gitTool(['push', '--dry-run', '--follow-tags', 'origin', 'main']),
+      ])
+    ).toEqual([]);
+  });
+
+  it('B2：git clean 只有 n 出现在 e 之前才算试运行，-e / --exclude 吃掉后一个参数', () => {
+    for (const command of [
+      'git clean -fdxen',
+      'git clean -fd -e -n',
+      'git clean -fd --exclude -n',
+      'git clean -fd -e n',
+    ]) {
+      expect(groupForbiddenAction(command), command).toBe('git clean');
+    }
+    for (const command of [
+      'git clean -n',
+      'git clean -fdn',
+      'git clean -nfe x',
+      'git clean --dry-run',
+    ]) {
+      expect(groupForbiddenAction(command), command).toBeUndefined();
+    }
+  });
+
+  it('C1：cd 到解析不了的位置后，相对路径的删除一律拒绝；cd 回工作区内照常', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('cd $X && rm a.txt'),
+        bash('cd - && rm a.txt'),
+        ps('popd; Remove-Item a.txt'),
+        bash('echo x >'),
+      ])
+    ).toEqual([]);
+    expect(
+      await refused(env.check, [
+        bash(`cd "${cwd}" && rm src/a.ts`),
+        bash('cd ../repo/src && rm a.ts'),
+        ps('Set-Location -Path src; Remove-Item a.ts'),
+        ps('Set-Content -Value $x -Path out.txt'),
+        ps('Add-Content log.txt $msg'),
+      ])
+    ).toEqual([]);
   });
 });

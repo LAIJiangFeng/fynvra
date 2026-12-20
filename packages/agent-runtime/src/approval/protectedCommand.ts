@@ -73,6 +73,146 @@ export function groupForbiddenAction(command: string): string | undefined {
   return undefined;
 }
 
+/**
+ * group 档位用：把一条 shell 命令按顺序拆成「切换目录」「写入目标」「普通词」三类步骤，由调用方按有效 cwd 解析路径。
+ * 写入目标是删除 / 移动 / 改名类命令的路径参数，以及重定向和 Out-File / Set-Content / Add-Content 的目标。
+ * 启发式：分段与 {@link groupForbiddenAction} 相同，引号里的空格也切词；变量、编码等写法由调用方按解析不了处理。
+ * 同一段里的 cd 在该段的词之后生效。
+ */
+export type ShellStep =
+  | { kind: 'cd'; target: string | undefined }
+  | { kind: 'write'; target: string | undefined }
+  | { kind: 'word'; word: string };
+
+/** 删除类（含 PowerShell 别名） */
+const DELETE_PROGRAMS = new Set([
+  'rm',
+  'rmdir',
+  'unlink',
+  'del',
+  'erase',
+  'rd',
+  'remove-item',
+  'ri',
+  'clear-content',
+  'clc',
+]);
+/** 移动 / 改名类（含 PowerShell 别名） */
+const MOVE_PROGRAMS = new Set([
+  'mv',
+  'move',
+  'mi',
+  'ren',
+  'rename',
+  'rni',
+  'move-item',
+  'rename-item',
+]);
+/** 写文件的 cmdlet：路径是 -Path / -LiteralPath / -FilePath 的值，或第一个位置参数 */
+const CONTENT_PROGRAMS = new Set(['out-file', 'set-content', 'add-content']);
+const CD_PROGRAMS = new Set(['cd', 'pushd', 'popd', 'set-location', 'sl', 'chdir']);
+const PATH_PARAMETERS = ['path', 'literalpath', 'filepath', 'pspath', 'lp'];
+/** 写文件 cmdlet 里不带值的开关 */
+const CONTENT_SWITCHES = new Set([
+  'force',
+  'nonewline',
+  'append',
+  'noclobber',
+  'passthru',
+  'whatif',
+  'confirm',
+  'asbytestream',
+]);
+/** cmd 的开关（`/s`、`/q/s`、`/a:h`），不是路径 */
+const CMD_SWITCH = /^(\/[a-z?](:\S*)?)+$/i;
+const CMD_PROGRAMS = new Set([
+  'del',
+  'erase',
+  'rd',
+  'rmdir',
+  'move',
+  'ren',
+  'rename',
+  'cd',
+  'chdir',
+]);
+
+export function shellSteps(command: string): ShellStep[] {
+  const steps: ShellStep[] = [];
+  // 句柄重定向（2>&1、*>&1、>&-）去掉；`&>`、`>&file`、`>|` 都是写文件
+  const prepared = command.replace(/[\d*]*>&(\d+|-)/g, ' ').replace(/&>>?|>&|>\|/g, ' > ');
+  for (const raw of segments(prepared)) {
+    const words: string[] = [];
+    for (let index = 0; index < raw.length; index++) {
+      const word = raw[index] as string;
+      const at = word.indexOf('>');
+      if (at < 0) {
+        words.push(word);
+        continue;
+      }
+      const before = word.slice(0, at);
+      if (before !== '' && !/^[\d*]+$/.test(before)) words.push(before);
+      let target: string | undefined = word.slice(at).replace(/^>+/, '');
+      if (target === '') target = raw[++index];
+      steps.push({ kind: 'write', target });
+      if (target !== undefined) steps.push({ kind: 'word', word: target });
+    }
+    let cd: ShellStep | undefined;
+    const subcommands = new Set<number>();
+    for (const [index, word] of words.entries()) {
+      steps.push({ kind: 'word', word });
+      if (subcommands.has(index)) continue;
+      const program = programName(word);
+      const rest = words.slice(index + 1);
+      if (program === 'git') {
+        const at = gitSubcommandIndex(rest);
+        if (at >= 0) subcommands.add(index + 1 + at);
+      } else if (SUBCOMMAND_HOSTS.has(program)) {
+        subcommands.add(index + 1);
+      }
+      const isFlag = (arg: string) =>
+        arg.startsWith('-') || (CMD_PROGRAMS.has(program) && CMD_SWITCH.test(arg));
+      if (CD_PROGRAMS.has(program)) {
+        // popd 与 `cd -` 的去处这里算不出：当作解析不了
+        const target = program === 'popd' ? '$' : rest.find((arg) => !isFlag(arg) || arg === '-');
+        cd = { kind: 'cd', target: target === '-' ? '$' : target };
+      } else if (DELETE_PROGRAMS.has(program) || MOVE_PROGRAMS.has(program)) {
+        for (const arg of rest) {
+          if (!isFlag(arg))
+            for (const part of arg.split(',')) steps.push({ kind: 'write', target: part });
+        }
+      } else if (CONTENT_PROGRAMS.has(program)) {
+        steps.push(...contentTargets(rest));
+      }
+    }
+    if (cd) steps.push(cd);
+  }
+  return steps;
+}
+
+/** Out-File / Set-Content / Add-Content 的写入目标 */
+function contentTargets(args: string[]): ShellStep[] {
+  const targets: ShellStep[] = [];
+  let positional = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] as string;
+    if (!arg.startsWith('-')) {
+      if (!positional) targets.push({ kind: 'write', target: arg });
+      positional = true;
+      continue;
+    }
+    const [rawName = '', inline] = arg.slice(1).split(/:(.*)/s);
+    const name = rawName.toLowerCase();
+    const isPath = name !== '' && PATH_PARAMETERS.some((param) => param.startsWith(name));
+    if (isPath) {
+      targets.push({ kind: 'write', target: inline ?? args[++index] });
+    } else if (inline === undefined && !CONTENT_SWITCHES.has(name)) {
+      index++;
+    }
+  }
+  return targets;
+}
+
 /** 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上 */
 function segments(command: string): string[][] {
   return command
@@ -139,17 +279,11 @@ function matchGroupGit(rest: string[], at: number): string | undefined {
   const subcommand = rest[at]?.toLowerCase();
   const args = rest.slice(at + 1);
   if (subcommand === 'reset' && args.some((word) => word === '--hard')) return 'git reset --hard';
-  if (subcommand === 'clean') {
-    const dryRun = args.some(
-      (word) => word === '--dry-run' || (/^-[a-z]+$/i.test(word) && word.includes('n'))
-    );
-    return dryRun ? undefined : 'git clean';
-  }
+  if (subcommand === 'clean') return isCleanDryRun(args) ? undefined : 'git clean';
   if (subcommand !== 'push') return undefined;
   for (const word of args) {
-    const lower = word.toLowerCase();
     if (
-      ['--force', '--delete', '--mirror', '--prune'].some((flag) => lower.startsWith(flag)) ||
+      isForcePushLongOption(word) ||
       // 短选项可以连写：-f、-d、-uf
       (/^-[a-z0-9]+$/i.test(word) && /[fd]/.test(word)) ||
       // `+main` 强推、`:main` 删除远端分支
@@ -160,6 +294,49 @@ function matchGroupGit(rest: string[], at: number): string | undefined {
     }
   }
   return undefined;
+}
+
+/** git 接受长选项的唯一前缀（`--del` 即 `--delete`）：选项名是这些的前缀就拦，有歧义的缩写 git 自己会报错 */
+const FORCE_PUSH_LONG_OPTIONS = [
+  'force',
+  'force-with-lease',
+  'force-if-includes',
+  'delete',
+  'mirror',
+  'prune',
+];
+
+function isForcePushLongOption(word: string): boolean {
+  if (!word.startsWith('--')) return false;
+  const name = (word.slice(2).split('=')[0] as string).toLowerCase();
+  return name !== '' && FORCE_PUSH_LONG_OPTIONS.some((option) => option.startsWith(name));
+}
+
+/**
+ * `git clean` 是不是试运行：`--dry-run`（可缩写），或短选项串里 `n` 出现在任何 `e` 之前（`-e` 后面是取值）。
+ * 单独的 `-e` / `--exclude` 吃掉后一个参数
+ */
+function isCleanDryRun(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index] as string;
+    const lower = word.toLowerCase();
+    if (lower === '--') return false;
+    if (lower === '-e' || lower === '--exclude') {
+      index++;
+      continue;
+    }
+    if (lower.startsWith('--')) {
+      const name = lower.slice(2).split('=')[0] as string;
+      if (name.length >= 3 && 'dry-run'.startsWith(name)) return true;
+      continue;
+    }
+    if (/^-[a-z]+$/i.test(word)) {
+      const n = word.indexOf('n');
+      const e = word.indexOf('e');
+      if (n > 0 && (e < 0 || n < e)) return true;
+    }
+  }
+  return false;
 }
 
 function matchDelete(program: string, rest: string[]): string | undefined {
