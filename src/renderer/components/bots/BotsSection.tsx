@@ -221,7 +221,7 @@ function BotItem({
           })}
           aria-expanded={expanded}
           onClick={() => toggle(bot.id)}
-          className="absolute top-1.5 left-0 z-10 flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="absolute top-1/2 left-0 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <ChevronRight
             aria-hidden
@@ -232,9 +232,9 @@ function BotItem({
           type="button"
           disabled={busy}
           onClick={() => void open(false)}
-          className="flex w-full items-start gap-2 rounded-md py-1.5 pr-2 pl-6 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex w-full items-center gap-2.5 rounded-md py-1.5 pr-2 pl-6 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          <BotIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <BotIcon className="size-5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 pr-6">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate font-medium">{bot.name}</span>
@@ -262,7 +262,7 @@ function BotItem({
                 variant="ghost"
                 size="icon-xs"
                 aria-label={t('bots.moreActions', { name: bot.name })}
-                className="absolute top-1.5 right-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100"
+                className="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100"
               />
             }
           >
