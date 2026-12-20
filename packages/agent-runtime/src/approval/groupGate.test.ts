@@ -1649,3 +1649,69 @@ describe('approval gate: group profile（第 8 轮：收口复测）', () => {
     expect(await refusedAcrossDrives(check, calls)).toEqual([]);
   });
 });
+
+// 第 9 轮：说明文字 / 搜索模式例外的三处回归（空词占位、只认段首程序、转义时不往后接）与花括号片段
+describe('approval gate: group profile（第 9 轮：说明 / 模式例外回归）', () => {
+  const check = (toolName: string, input: unknown) =>
+    createApprovalGate({
+      mode: 'full',
+      request: async () => 'allow',
+      confirmProtected: () => false,
+      profile: () => 'group',
+      cwd,
+      group: {
+        sensitivePaths: [
+          path.join(os.homedir(), '.ssh'),
+          path.join(os.homedir(), '.codex'),
+          userData,
+        ],
+        readableRoots: [skillDir, attachments],
+      },
+    }).check({ toolCallId: 'c', toolName, input });
+  const bothShells = (commands: string[]) =>
+    commands.flatMap((command) => [bash(command), ps(command)]);
+
+  it('必须拒绝：空引号模式后的文件、非段首的 git / grep、转义与反引号、越出前缀的花括号片段', async () => {
+    const calls = bothShells([
+      // 1. 空词占位
+      'grep "" .env',
+      'grep "" server.key',
+      "rg '' id_rsa",
+      'grep -n "" id_rsa',
+      'Select-String "" server.key',
+      'findstr "" .env',
+      // 2. 只认段首程序
+      'base64 grep server.key',
+      'base64 git -m id_rsa',
+      'openssl gh -b server.key',
+      'tar czf o.tgz git -m id_rsa',
+      // 3. 转义、反引号、引号不配对时不往后接
+      'git commit -m "a\\" id_rsa "b"',
+      "git commit -m $'it\\'s' id_rsa",
+      'git commit -m "x`" id_rsa"',
+      'git commit -m `cat id_rsa`',
+      'git commit -m "`cat server.key`"',
+      'git commit -m `id_rsa`',
+      'git commit -m "a;b" id_rsa',
+      // 4. 花括号片段以 / 开头或含 ..
+      'cat src{/../../userData/settings.json,x}',
+      'cat {a,/../../userData/settings.json}',
+      'cp a.txt src/{x,../../outside/b.txt}',
+    ]);
+    expect(await notRefusedAcrossDrives(check, calls)).toEqual([]);
+  });
+
+  it('必须放行：已有放行表与段首 git 带全局选项的提交说明', async () => {
+    const calls = bothShells([
+      'git commit -m "fix: refresh id_token"',
+      'git commit -m "fix: x" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"',
+      'git -C . commit -m "fix: refresh id_token"',
+      'git -c user.name=x commit -m "rotate server.key loading"',
+      'rg "event.key" src',
+      'gh pr create --title "t" --body "update id_token handling"',
+      'ls src/{a,b}.ts',
+      'cp src/{a,b}.ts dist/',
+    ]);
+    expect(await refusedAcrossDrives(check, calls)).toEqual([]);
+  });
+});

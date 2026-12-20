@@ -271,12 +271,18 @@ export function shellSteps(command: string): ShellStep[] {
   const steps: ShellStep[] = [];
   // 句柄重定向（2>&1、*>&1、>&-）去掉；`&>`、`>&file`、`>|` 都是写文件
   const prepared = command.replace(/[\d*]*>&(\d+|-)/g, ' ').replace(/&>>?|>&|>\|/g, ' > ');
-  for (const { words: raw, joined: rawJoined, isolated } of splitSegments(prepared, true)) {
+  const parsed = splitSegments(prepared, true);
+  // 有转义（`\`、反引号、`$'`）或某段引号没配平时引号跟踪不可信：说明文字不往后接，只认选项后紧跟的一个词
+  const strict = /[\\`]|\$'/.test(prepared) || parsed.some((segment) => !segment.balanced);
+  for (const { words: raw, joined: rawJoined, ticked: rawTicked, isolated } of parsed) {
     const words: string[] = [];
     const joined: boolean[] = [];
+    // 原词带反引号（可能是命令替换），不能算说明文字或搜索模式
+    const ticked: boolean[] = [];
     for (let index = 0; index < raw.length; index++) {
       const word = raw[index] as string;
-      const inQuote = rawJoined[index] === true;
+      const inQuote = !strict && rawJoined[index] === true;
+      const tick = rawTicked[index] === true;
       const at = word.indexOf('>');
       if (at < 0) {
         // PowerShell / cmd 的 cd..、cd\：拆成 cd 加去处
@@ -284,9 +290,11 @@ export function shellSteps(command: string): ShellStep[] {
         if (cd) {
           words.push(cd[1] as string, cd[2] as string);
           joined.push(inQuote, false);
+          ticked.push(tick, tick);
         } else {
           words.push(word);
           joined.push(inQuote);
+          ticked.push(tick);
         }
         continue;
       }
@@ -294,6 +302,7 @@ export function shellSteps(command: string): ShellStep[] {
       if (before !== '' && !/^[\d*]+$/.test(before)) {
         words.push(before);
         joined.push(inQuote);
+        ticked.push(tick);
       }
       let target: string | undefined = word.slice(at).replace(/^>+/, '');
       if (target === '') target = raw[++index];
@@ -305,13 +314,20 @@ export function shellSteps(command: string): ShellStep[] {
     const subcommands = new Set<number>();
     // 本段里是说明文字或搜索模式的词的下标（按段标记，免得把后一段的词算进前一段的说明）
     const texts = new Set<number>();
+    // 段首程序（第一个非空词）：只有它的说明选项与搜索模式算数，别的程序参数里的 git / grep 不算
+    const head = words.findIndex((word) => word !== '');
     for (const [index, word] of words.entries()) {
+      // 空词（`""`、`^`）只占位置，不生成步骤
+      if (word === '') continue;
       steps.push(texts.has(index) ? { kind: 'word', word, text: true } : { kind: 'word', word });
       if (subcommands.has(index)) continue;
       const program = groupProgramName(word);
       const rest = words.slice(index + 1);
-      for (const at of textIndexes(program, rest, joined.slice(index + 1))) {
-        texts.add(index + 1 + at);
+      if (index === head) {
+        const at = index + 1;
+        for (const i of textIndexes(program, rest, joined.slice(at), ticked.slice(at))) {
+          texts.add(at + i);
+        }
       }
       if (program === 'git') {
         const at = gitSubcommandIndex(rest);
@@ -355,28 +371,39 @@ export function shellSteps(command: string): ShellStep[] {
 /**
  * rest 里不按文件名规则判的词的下标：说明选项的取值（选项后的一个词，或连写的选项词本身），加上与它同在一对引号里的
  * 后续词（`joined`）；引号外的后续词是独立参数（`git stash push -m wip id_rsa`），`--` 之后全按路径。
- * 另有 grep 类程序没用 -e / -f 等给出模式时的第一个位置参数（同 {@link searchArgs}）
+ * 另有 grep 类程序没用 -e / -f 等给出模式时的第一个位置参数（同 {@link searchArgs}）。带反引号的词（`ticked`）都不算。
+ * git 只看子命令之后的词（`-C x`、`-c a=b` 等全局选项不参与）
  */
-function textIndexes(program: string, rest: string[], joined: boolean[]): number[] {
+function textIndexes(
+  program: string,
+  rest: string[],
+  joined: boolean[],
+  ticked: boolean[]
+): number[] {
   if (GREP_PROGRAMS.has(program) && !rest.some((arg) => PATTERN_OPTION.test(arg))) {
     const at = rest.findIndex((arg) => !arg.startsWith('-'));
-    return at < 0 ? [] : [at];
+    return at < 0 || ticked[at] ? [] : [at];
   }
   const option = PROSE_OPTIONS.get(program);
   if (!option) return [];
+  const from = program === 'git' ? gitSubcommandIndex(rest) + 1 : 0;
+  if (program === 'git' && from === 0) return [];
   const indexes: number[] = [];
   // value：下一个词是选项的取值；prose：上一个词是说明，引号未闭合时下一个词仍是
   let value = false;
   let prose = false;
-  for (const [at, word] of rest.entries()) {
-    if (value || (prose && joined[at])) {
+  for (let at = from; at < rest.length; at++) {
+    const word = rest[at] as string;
+    if (!ticked[at] && (value || (prose && joined[at]))) {
       indexes.push(at);
       value = false;
       prose = true;
       continue;
     }
+    value = false;
     prose = false;
     if (word === '--') break;
+    if (ticked[at]) continue;
     const match = word.startsWith('-') ? option.exec(word) : null;
     if (!match) continue;
     // 连写的取值（`-mxxx`、`--body=xxx`）所在的词本身也是说明
@@ -565,7 +592,9 @@ function searchArgs(program: string, rest: string[]): ShellStep[] {
       if (inline) steps.push({ kind: 'search', word: inline.value });
       continue;
     }
-    steps.push(pattern ? { kind: 'search', word: arg, pattern } : { kind: 'search', word: arg });
+    // 空词占掉模式的位置，但不生成步骤
+    if (arg !== '')
+      steps.push(pattern ? { kind: 'search', word: arg, pattern } : { kind: 'search', word: arg });
     pattern = false;
   }
   return steps;
@@ -579,28 +608,40 @@ const GROUP_SEPARATORS =
   /([\r\n;&|()]|(?<![^\s;&|(){}])\{(?![^\s{}]*,[^\s{}]*\})|\{(?![^\s;&|(){}])|(?<![^\s;&|(){}])\}|(?<!\{[^\s{}]*,[^\s{}]*)\}(?![^\s;&|(){}]))/;
 
 function segments(command: string, group = false): string[][] {
-  return splitSegments(command, group).map((segment) => segment.words);
+  // 空词占位只给 shellSteps 定位说明 / 模式用，规则匹配不看
+  return splitSegments(command, group).map((segment) =>
+    segment.words.filter((word) => word !== '')
+  );
 }
 
 /**
  * 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上。
  * `group` 时反引号不当分隔符，而是和 `^`、所有引号一起从词里去掉（转义符与引号拼接：`"g"it`、`--fo''rce`），
  * `${NAME}` 先改写成 `$NAME`（免得被花括号切开）；`isolated` 表示这段在 `( … )` 里或挨着管道 `|`；
- * `joined` 表示这个词与前一个词同在一对引号里（引号里的空格也切词，说明文字靠它定界）
+ * `joined` 表示这个词与前一个词同在一对引号里（引号里的空格也切词，说明文字靠它定界）；
+ * `group` 时去掉引号与转义后为空的词保留成空串占位（`grep "" .env` 里 `.env` 不能顶到模式的位置），
+ * `ticked` 表示原词带反引号，`balanced` 表示这段的引号配平
  */
 function splitSegments(
   command: string,
   group: boolean
-): Array<{ words: string[]; joined: boolean[]; isolated: boolean }> {
+): Array<{
+  words: string[];
+  joined: boolean[];
+  ticked: boolean[];
+  isolated: boolean;
+  balanced: boolean;
+}> {
   let text = command.replace(/[`\\]\r?\n/g, ' ');
   if (group) text = text.replace(/\$\{((?:env:)?\w+)\}/gi, '$$$1');
   // 带捕获组切分：偶数下标是段，奇数下标是分隔符
   const parts = text.split(group ? GROUP_SEPARATORS : /([\r\n;&|(){}`])/);
-  const result: Array<{ words: string[]; joined: boolean[]; isolated: boolean }> = [];
+  const result: ReturnType<typeof splitSegments> = [];
   let depth = 0;
   for (let index = 0; index < parts.length; index += 2) {
     const words: string[] = [];
     const joined: boolean[] = [];
+    const ticked: boolean[] = [];
     let open: string | undefined;
     for (const raw of (parts[index] as string).split(/\s+/)) {
       const inQuote = open !== undefined;
@@ -610,14 +651,15 @@ function splitSegments(
         } else if (char === open) open = undefined;
       }
       const word = group ? raw.replace(/[\^`"']/g, '') : raw.replace(/^["']+|["']+$/g, '');
-      if (word === '') continue;
+      if (word === '' && !(group && raw !== '')) continue;
       words.push(word);
       joined.push(inQuote);
+      ticked.push(raw.includes('`'));
     }
     const after = parts[index + 1];
     if (words.length > 0) {
       const isolated = depth > 0 || parts[index - 1] === '|' || after === '|';
-      result.push({ words, joined, isolated });
+      result.push({ words, joined, ticked, isolated, balanced: open === undefined });
     }
     if (after === '(') depth++;
     else if (after === ')') depth = Math.max(0, depth - 1);

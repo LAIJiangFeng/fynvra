@@ -152,6 +152,7 @@ async function commandPathRefusal(
   for (const text of stringsOf(rest)) {
     for (const word of text.split(/\s+/)) if (word) steps.push({ kind: 'word', word });
   }
+  if (steps.some(escapingBraces)) return UNRESOLVED_COMMAND;
   for (const step of steps.flatMap(withFragments)) {
     if (step.kind === 'write') {
       if (step.target !== undefined && NULL_DEVICES.has(step.target.toLowerCase())) continue;
@@ -213,6 +214,21 @@ function withFragments(step: ShellStep): ShellStep[] {
         : { ...step, word: fragment }
   );
   return step.kind === 'cd' ? [...extra, step] : [step, ...extra];
+}
+
+/**
+ * 花括号里的片段以 `/` / `\` 开头或含 `..`：真实展开是「前缀＋片段」，逐片段单独解析会算错去处，直接拒绝。
+ * shortcut: 没做完整的花括号展开，`src/{a,b}/../x` 这类合法写法也会被拦；误拦多了再做真实展开
+ */
+function escapingBraces(step: ShellStep): boolean {
+  const word = step.kind === 'write' || step.kind === 'cd' ? step.target : step.word;
+  if (word === undefined || !word.includes('{')) return false;
+  for (const [, delimiter, piece = ''] of word
+    .slice(word.indexOf('{'))
+    .matchAll(/([{},])([^{},]*)/g)) {
+    if (piece.includes('..') || (delimiter !== '}' && /^[\\/]/.test(piece))) return true;
+  }
+  return false;
 }
 
 /** 像路径的词（变量已展开）：带分隔符、以 `~` / `.` 开头或带盘符；URL 与选项不算 */

@@ -948,7 +948,7 @@ interface MemoryHost {
 
         写入目标按真实路径在工作区的 `.git` 里（含 `.git` 本身）也拒，写工具同样，防止直接改 `.git/config` 设 mirror 或 push refspec。目标（带通配符时取字面前缀）按真实路径必须在工作区内，解析不了就拒（`/dev/null`、`NUL`、`$null` 与 `2>&1` 这类句柄重定向放行）。按此规则，从工作区外复制进工作区也会被拦。
       - 敏感根与上级目录：cd 的去处、搜索类程序（`rg` `grep` `egrep` `fgrep` `ag` `ack` `findstr` `find` `fd` `ls` `dir` `tree` `du` `Get-ChildItem`/`gci` `Select-String`/`sls` `cat` `type` `gc` `Get-Content` `more` `less` `head` `tail` `tar` `zip` `7z` `Compress-Archive`）的每个非开关参数，以及命令和 git / git_readonly / run_checks 参数里像路径的词，解析后等于敏感根、是其上级或落在其中就拒（豁免同上：可读根，或 cwd 本身在该敏感根里时的 cwd 之内）。单独的 `/`、`\` 与 `/<字母>` 是 cmd 风格开关（`cmd /c`、`taskkill /f`、提交说明里的 ` / `），只在搜索类程序的参数里按路径算。
-      - 参数里的字符串提到敏感根（绝对路径、`~`，或展开上述变量后的写法）也拒；文件名规则（`*.key`、`id_*`、`.env` 等）用在所有词上（含不带路径的 `cat id_rsa`、`git add server.key`、短选项紧跟的取值 `-T~/x`、`=` / `:` 之后的部分与去掉 `@` 的 `f=@server.key`），只有两种词例外：**说明文字**——git 的 `-m` / `--message`、gh 的 `-t` / `--title` / `-b` / `--body` 的取值（选项后的一个词或连写的 `-mxxx` / `--body=xxx`，加上与它同在一对引号里的后续词；按段标记，引号外的后续词、`--` 之后的词与后一段的词照常检查）；以及 grep 类程序的搜索模式。`rg "event.key" src`、`git commit -m "fix: refresh id_token"` 照常，`git commit -m x; cat id_rsa`、`git stash push -m wip id_rsa` 拒绝。说明文字仍过路径检查。带 `{` 的词除了取 `{` 之前的字面前缀，还按 `{` `}` `,` 拆成片段逐个按完整规则检查（写入目标、cd 去处、普通词各自的规则），词两端不含空白、带逗号的 `{a,b}` 算花括号展开而不是代码块（`cat {~/.ssh/id_rsa,x}`、`cp a {../outside/b,c}` 拒绝）；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
+      - 参数里的字符串提到敏感根（绝对路径、`~`，或展开上述变量后的写法）也拒；文件名规则（`*.key`、`id_*`、`.env` 等）用在所有词上（含不带路径的 `cat id_rsa`、`git add server.key`、短选项紧跟的取值 `-T~/x`、`=` / `:` 之后的部分与去掉 `@` 的 `f=@server.key`），只有两种词例外：**说明文字**——git 的 `-m` / `--message`、gh 的 `-t` / `--title` / `-b` / `--body` 的取值（选项后的一个词或连写的 `-mxxx` / `--body=xxx`，加上与它同在一对引号里的后续词；按段标记，引号外的后续词、`--` 之后的词与后一段的词照常检查）；以及 grep 类程序的搜索模式。例外只给**段首程序**（git 只看子命令之后，`-C x`、`-c a=b` 不影响），别的程序参数里的 `git` / `grep` 字样不算；去掉引号与转义后为空的词（`grep "" .env`）保留占位，后面的文件不会顶到模式的位置；命令里有 `\`、反引号、`$'`，或任一段引号没配平时，说明只认选项后紧跟的一个词；原词带反引号的（可能是命令替换）不算说明或模式。`rg "event.key" src`、`git commit -m "fix: refresh id_token"` 照常，`git commit -m x; cat id_rsa`、`git stash push -m wip id_rsa` 拒绝。说明文字仍过路径检查。带 `{` 的词除了取 `{` 之前的字面前缀，还按 `{` `}` `,` 拆成片段逐个按完整规则检查（写入目标、cd 去处、普通词各自的规则），词两端不含空白、带逗号的 `{a,b}` 算花括号展开而不是代码块（`cat {~/.ssh/id_rsa,x}`、`cp a {../outside/b,c}` 拒绝）；不做真实展开，花括号里的片段以 `/` / `\` 开头或含 `..` 时直接拒绝（`cat src{/../../x,y}`）；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
     - 已接受的局限（拦不住）：
 
       | 局限 | 例子 |
@@ -963,6 +963,12 @@ interface MemoryHost {
       | 清单之外的写文件程序 | 上表与删除 / 移动 / 复制 / 写文件类之外的程序（如 `rsync`、`dd of=`、`unzip -d`） |
       | 整体提交 | `git add -A` / `git add .` 会把工作区里的密钥文件一起提交（命令里没有文件名）；密钥文件请写进 `.gitignore` |
       | 说明文字与搜索模式不过文件名规则 | 说明里写的文件名不拦；取值不是说明的同名选项（如 `git log -m`）后的一个词也当说明 |
+      | 花括号不做真实展开 | 只拆成片段检查；片段以 `/` / `\` 开头或含 `..` 的直接拒绝，其余写法（嵌套、`{a..z}` 序列）拼出的结果可能和真实展开不一致 |
+      | 未收录的变量 | `$PWD`、`$OLDPWD`、`%CD%`、`%TEMP%` 等不展开，读类词里只看变量之前的字面前缀 |
+      | 会话里自定义的别名或函数 | `alias`、`function`、`Set-Alias`、`doskey` 改掉程序名后按程序名的规则失效（文件名规则照常） |
+      | 映射盘符、同一条命令里新建的链接 | `subst` / `net use` 映射的盘符；`ln -s` / `mklink` 新建后在同一条命令里访问（已存在的链接按真实路径判） |
+      | NTFS 备用数据流 | `.env:$DATA` 这类写法绕过工作区内的文件名规则（敏感根里的路径照常拦） |
+      | 按设计不拦 | 读工作区外的非敏感文件；把工作区里的非敏感文件发到网上 |
 
     - 已知的误拦（宁可多拦，拒绝理由里的提示让模型自己改写）：
 
@@ -974,6 +980,8 @@ interface MemoryHost {
       | 说明文字里单独的 `/users`、`/home`、`..`、`move /x` 等 | 提交或 PR 说明里的这些词被当成路径或程序 |
       | 管道删除 | `Get-ChildItem dist \| Remove-Item`、`… \| xargs rm`（拿不到目标） |
       | 子 shell / 管道里 cd 之后的相对路径 | `(cd src && pnpm test) && cat a/b` |
+      | 花括号后接 `..` 或片段以 `/` 开头 | `ls src/{a,b}/../x`、`ls {/tmp,x}` |
+      | 命令里有 `\`、反引号、`$'` 或引号没配平 | 说明只认选项后的一个词，后面的词如果像密钥文件名会被拦；非段首的 `xargs grep id_token` 同理 |
     - grep / find / ls 的结果按 `isGroupSensitivePath` 过滤。
   - 标签与状态：群名、发送者去掉控制字符（含 U+0085）、双向控制符与行 / 段分隔符后做 JSON 字符串编码，消息头形如 `["群名"] "发送者": <untrusted-content …>`；会话标题里的群名同样清洗。`bots.status` 的 error 先去掉 URL 里的凭据（Telegram `/bot<token>`、查询参数值）再用 `redactSecrets`（已知密钥取 `collectAppSecrets`）脱敏才存进内存；读不到已知密钥时只显示一句通用提示。
 - **连接器 API**（`api/bots.ts`，全部需要 `bot` 权限，入参从 `unknown` 收窄、拒绝多余键；作者用的类型在 `appPluginApi.ts`）：
