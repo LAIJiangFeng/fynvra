@@ -32,9 +32,16 @@ export const MAX_ZIP_ENTRIES = 20_000;
 export const MAX_INDEX_BYTES = 2 * 1024 * 1024;
 const MAX_LIST = 50;
 
-// 包内文件名或目录名的问题：客户端 entrySegments 遇到 \ : 或 \0 一律拒绝，其余控制字符也不允许
+// Windows 保留设备名，不分大小写，带扩展名也算（con.md 同样写不出来）
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+// 包内文件名或目录名的问题：客户端要在 Windows 上写盘，NTFS 禁用字符、保留名、结尾的点或空格都会写入失败或重名
 export function entryNameProblem(name) {
-  if (/[\\:]/.test(name) || CONTROL_RE.test(name)) return '文件名或目录名不能含 \\、: 或控制字符';
+  if (/[\\:*?"<>|]/.test(name) || CONTROL_RE.test(name))
+    return '文件名或目录名不能含 \\ : * ? " < > | 或控制字符';
+  if (WIN_RESERVED_RE.test(name))
+    return '文件名或目录名不能是 Windows 保留名（CON、PRN、AUX、NUL、COM1–9、LPT1–9）';
+  if (/[. ]$/.test(name)) return '文件名或目录名不能以 . 或空格结尾';
   return null;
 }
 
@@ -133,7 +140,7 @@ export const isRoleId = (v) => typeof v === 'string' && v.length <= 64 && ROLE_I
 export const isVersion = (v) =>
   typeof v === 'string' && v.length <= 64 && !v.includes('..') && VERSION_RE.test(v);
 export const isSkillDir = (v) =>
-  typeof v === 'string' && SKILL_DIR_RE.test(v) && v !== '.' && v !== '..';
+  typeof v === 'string' && SKILL_DIR_RE.test(v) && entryNameProblem(v) === null;
 
 // 相对 POSIX 路径：只含安全字符，不以 / 开头，不含 .. 子串（与客户端 isSafeMarketPath 一致）、. 或空段
 export function isValidPath(p) {

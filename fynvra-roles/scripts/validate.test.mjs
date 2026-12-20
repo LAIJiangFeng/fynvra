@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { caseConflicts, entryNameProblem, isValidPath, isVersion } from './lib/contract.mjs';
+import {
+  caseConflicts,
+  entryNameProblem,
+  isSkillDir,
+  isValidPath,
+  isVersion,
+} from './lib/contract.mjs';
 import { makeRegistry, validRole } from './lib/fixture.mjs';
 import { loadRevoked, loadRoles } from './lib/roles.mjs';
 
@@ -373,6 +379,45 @@ test('技能文件名不能含 \\、: 或控制字符（客户端 entrySegments 
   // Windows 上 a:b.md 会写成 NTFS 备用流而不报错，此时目录里没有这个文件
   if (!readdirSync(join(roleDir, 'skills', 'demo')).includes('a:b.md')) return;
   assert.ok(loadRoles(root).errors.some((e) => /不能含/.test(e)));
+});
+
+test('技能文件名符合 Windows 限制：禁用字符、保留名、结尾的点或空格', () => {
+  const bad = [
+    'a?.md',
+    'a*b',
+    'a|b',
+    'a<b',
+    'a>b',
+    'a"b',
+    'con.md',
+    'CON',
+    'Aux',
+    'nul.txt',
+    'com1.txt',
+    'lpt9',
+    'nul',
+    'a.',
+    'a ',
+    '.',
+    '..',
+  ];
+  for (const n of bad) assert.ok(entryNameProblem(n), JSON.stringify(n));
+  const ok = [
+    'console.md',
+    'com10.md',
+    'lpt0',
+    'a.b',
+    '中文说明.md',
+    'a b.md',
+    '#',
+    '&',
+    'aux-notes.md',
+  ];
+  for (const n of ok) assert.equal(entryNameProblem(n), null, JSON.stringify(n));
+  // 技能目录名本身也要符合
+  assert.equal(isSkillDir('con'), false);
+  assert.equal(isSkillDir('a.'), false);
+  assert.equal(isSkillDir('review-checklist'), true);
 });
 
 test('技能里的文件名或目录名含控制字符时完整校验报错（DEL 在 Windows 上也建得出来）', (t) => {
