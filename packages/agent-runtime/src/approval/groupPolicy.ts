@@ -178,15 +178,15 @@ async function commandPathRefusal(
       const target = resolveShellWord(current, step.word);
       if (target.absolute === undefined || target.variable) return UNRESOLVED_COMMAND;
       if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
-      if (!step.pattern && namedSensitive(step.word)) return SENSITIVE_COMMAND;
+      if (namedSensitive(step.word)) return SENSITIVE_COMMAND;
     } else {
       // `-Path:值` 取值部分；短选项紧跟的取值（`-T$USERPROFILE/…`）也当作可能的路径
       const parts = step.word.split(/[=,<>]/).map((raw) => raw.replace(/^-[\w-]+:/, ''));
       if (/^-[^-]/.test(step.word)) parts.push(step.word.slice(2));
       for (const part of parts) {
         if (SLASH_SWITCH.test(part)) continue;
-        // 所有词都过文件名规则（`cat id_rsa`、`curl -F f=@server.key`），说明文字与搜索模式除外
-        if (!step.text && namedSensitive(part.replace(/^@/, ''))) return SENSITIVE_COMMAND;
+        // 所有词都过文件名规则（`cat id_rsa`、`curl -F f=@server.key`），含说明文字与搜索模式（已知误拦）
+        if (namedSensitive(part.replace(/^@/, ''))) return SENSITIVE_COMMAND;
         if (!looksLikePath(expandVariables(part))) continue;
         // 普通词里的其他变量按通配符处理：只检查变量之前的字面前缀
         const target = resolveShellWord(current, part);
@@ -306,7 +306,7 @@ async function inGitDir(context: GuardContext, absolute: string | undefined): Pr
   return isInside(path.join(context.realCwd, '.git'), real);
 }
 
-/** 文件名规则（`*.key`、`id_*`、`.env` 等），用在命令里除说明文字与搜索模式外的所有词上；带 `:` 的段与 `HEAD~1` 不按文件名判 */
+/** 文件名规则（`*.key`、`id_*`、`.env` 等），用在命令里的所有词上；带 `:` 的段与 `HEAD~1` 不按文件名判 */
 function namedSensitive(word: string): boolean {
   return sensitiveName(
     word

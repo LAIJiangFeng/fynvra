@@ -63,7 +63,8 @@ export function protectedAction(command: string): string | undefined {
 
 /**
  * 群会话（group 档位）一律拒绝的破坏性命令：递归删除、`git clean`（试运行除外）、`git reset --hard`、发布包、
- * 强制推送与删除远端分支、用 git 配置或别名改写 push 的行为。普通 `git push` 不算。
+ * 强制推送与删除远端分支、用 git 配置或别名改写 push 的行为，以及直接打印凭据的 `gh auth token`、
+ * `gh auth status -t`、`git credential`。普通 `git push` 不算。
  * 分段同 {@link protectedAction}，另外先去掉引号、cmd 的 `^` 与 PowerShell 的反引号转义，选项与 refspec 里的反斜杠
  * 也去掉（bash 转义：`--f\orce`、`\+main`），程序名两种都认（只用于分析）。
  */
@@ -71,8 +72,25 @@ export function groupForbiddenAction(command: string): string | undefined {
   if (GIT_CONFIG_ENV.test(command.replace(/[\^`"'\\]/g, ''))) return 'GIT_CONFIG_* environment';
   for (const words of segments(command, true)) {
     const plain = words.map((word) => word.replace(/\\/g, ''));
-    const hit = matchSegment(plain, words.map(groupProgramName), matchGroupGit);
+    const programs = words.map(groupProgramName);
+    const hit = matchSegment(plain, programs, matchGroupGit) ?? matchGhToken(plain, programs);
     if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** `gh auth token`、`gh auth status -t / --show-token`：直接打印 GitHub 令牌 */
+function matchGhToken(words: string[], programs: string[]): string | undefined {
+  for (const [index, program] of programs.entries()) {
+    if (program !== 'gh') continue;
+    const args = words.slice(index + 1);
+    const [group, command] = args
+      .filter((word) => !word.startsWith('-'))
+      .map((w) => w.toLowerCase());
+    if (group !== 'auth') continue;
+    if (command === 'token') return 'gh auth token';
+    const shows = (word: string) => /^-[a-z]*t/i.test(word) || /^--show-token(=|$)/i.test(word);
+    if (command === 'status' && args.some(shows)) return 'gh auth status --show-token';
   }
   return undefined;
 }
@@ -85,15 +103,14 @@ const GIT_CONFIG_ENV = /GIT_CONFIG_(COUNT|PARAMETERS|KEY_|VALUE_)/i;
  * - cd：切换目录（`unknown` 表示去处算不出，如 popd、`cd -`）；
  * - write：删除 / 移动 / 复制 / 写文件类命令的目标与重定向目标；
  * - search：搜索 / 列目录 / 读文件类程序的参数（都按路径处理）；
- * - word：其余的词；`text` 表示是说明文字（git 的 `-m`、gh 的 `--title` / `--body` 等的取值，含同在引号里的后续词）或 grep 类的搜索模式，
- *   不按文件名规则判。
+ * - word：其余的词。
  * 启发式：分段与 {@link groupForbiddenAction} 相同，引号里的空格也切词。同一段里的 cd 在该段的词之后生效。
  */
 export type ShellStep =
   | { kind: 'cd'; target: string | undefined; unknown?: true }
   | { kind: 'write'; target: string | undefined }
-  | { kind: 'search'; word: string; pattern?: true }
-  | { kind: 'word'; word: string; text?: true };
+  | { kind: 'search'; word: string }
+  | { kind: 'word'; word: string };
 
 /** 删除类（含 PowerShell 别名） */
 const DELETE_PROGRAMS = new Set([
@@ -154,24 +171,6 @@ const IN_PLACE_OPTIONS = new Map<string, RegExp>([
 ]);
 /** sed / perl 用选项给出脚本（`-e 脚本`、`-f 文件`、`-ne`）：之后的位置参数全是文件 */
 const SCRIPT_OPTION = /^(-[a-zA-Z]*[ef]|--expression|--file)$/;
-/** 第一个位置参数是搜索模式（没用 -e / -f / -Pattern 等给出时），不按文件名规则判 */
-const GREP_PROGRAMS = new Set([
-  'rg',
-  'grep',
-  'egrep',
-  'fgrep',
-  'ag',
-  'ack',
-  'findstr',
-  'select-string',
-  'sls',
-]);
-const PATTERN_OPTION = /^(-[a-zA-Z]*[ef]|--regexp|--file|-pattern)(=|:|$)/i;
-/** 取值是说明文字的选项（可连写 `-mxxx` / `--message=xxx`）；按程序区分：`cp -t`、`git commit -t` 的取值是路径 */
-const PROSE_OPTIONS = new Map<string, RegExp>([
-  ['git', /^(?:-m|--message(?==|$))/],
-  ['gh', /^(?:-[tb]|--(?:title|body)(?==|$))/],
-]);
 const CD_PROGRAMS = new Set([
   'cd',
   'chdir',
@@ -271,39 +270,20 @@ export function shellSteps(command: string): ShellStep[] {
   const steps: ShellStep[] = [];
   // 句柄重定向（2>&1、*>&1、>&-）去掉；`&>`、`>&file`、`>|` 都是写文件
   const prepared = command.replace(/[\d*]*>&(\d+|-)/g, ' ').replace(/&>>?|>&|>\|/g, ' > ');
-  const parsed = splitSegments(prepared, true);
-  // 有转义（`\`、反引号、`$'`）或某段引号没配平时引号跟踪不可信：说明文字不往后接，只认选项后紧跟的一个词
-  const strict = /[\\`]|\$'/.test(prepared) || parsed.some((segment) => !segment.balanced);
-  for (const { words: raw, joined: rawJoined, ticked: rawTicked, isolated } of parsed) {
+  for (const { words: raw, isolated } of splitSegments(prepared, true)) {
     const words: string[] = [];
-    const joined: boolean[] = [];
-    // 原词带反引号（可能是命令替换），不能算说明文字或搜索模式
-    const ticked: boolean[] = [];
     for (let index = 0; index < raw.length; index++) {
       const word = raw[index] as string;
-      const inQuote = !strict && rawJoined[index] === true;
-      const tick = rawTicked[index] === true;
       const at = word.indexOf('>');
       if (at < 0) {
         // PowerShell / cmd 的 cd..、cd\：拆成 cd 加去处
         const cd = word.match(/^(cd|chdir)([.\\/].*)$/i);
-        if (cd) {
-          words.push(cd[1] as string, cd[2] as string);
-          joined.push(inQuote, false);
-          ticked.push(tick, tick);
-        } else {
-          words.push(word);
-          joined.push(inQuote);
-          ticked.push(tick);
-        }
+        if (cd) words.push(cd[1] as string, cd[2] as string);
+        else words.push(word);
         continue;
       }
       const before = word.slice(0, at);
-      if (before !== '' && !/^[\d*]+$/.test(before)) {
-        words.push(before);
-        joined.push(inQuote);
-        ticked.push(tick);
-      }
+      if (before !== '' && !/^[\d*]+$/.test(before)) words.push(before);
       let target: string | undefined = word.slice(at).replace(/^>+/, '');
       if (target === '') target = raw[++index];
       // 没有目标的 > 不算写入（shell 会报语法错）：提交说明里的 <a@b>、Promise<void>、-->
@@ -312,23 +292,13 @@ export function shellSteps(command: string): ShellStep[] {
     }
     let cd: ShellStep | undefined;
     const subcommands = new Set<number>();
-    // 本段里是说明文字或搜索模式的词的下标（按段标记，免得把后一段的词算进前一段的说明）
-    const texts = new Set<number>();
-    // 段首程序（第一个非空词）：只有它的说明选项与搜索模式算数，别的程序参数里的 git / grep 不算
-    const head = words.findIndex((word) => word !== '');
     for (const [index, word] of words.entries()) {
       // 空词（`""`、`^`）只占位置，不生成步骤
       if (word === '') continue;
-      steps.push(texts.has(index) ? { kind: 'word', word, text: true } : { kind: 'word', word });
+      steps.push({ kind: 'word', word });
       if (subcommands.has(index)) continue;
       const program = groupProgramName(word);
       const rest = words.slice(index + 1);
-      if (index === head) {
-        const at = index + 1;
-        for (const i of textIndexes(program, rest, joined.slice(at), ticked.slice(at))) {
-          texts.add(at + i);
-        }
-      }
       if (program === 'git') {
         const at = gitSubcommandIndex(rest);
         if (at >= 0) subcommands.add(index + 1 + at);
@@ -353,7 +323,7 @@ export function shellSteps(command: string): ShellStep[] {
           targets.push({ kind: 'write', target: undefined });
         steps.push(...targets);
       } else if (SEARCH_PROGRAMS.has(program)) {
-        steps.push(...searchArgs(program, rest));
+        steps.push(...searchArgs(rest));
         if (program === 'find') steps.push(...findTargets(rest));
       }
       const outputs = OUTPUT_OPTIONS.get(program);
@@ -366,53 +336,6 @@ export function shellSteps(command: string): ShellStep[] {
     if (cd && isolated) steps.push({ kind: 'cd', target: undefined, unknown: true });
   }
   return steps;
-}
-
-/**
- * rest 里不按文件名规则判的词的下标：说明选项的取值（选项后的一个词，或连写的选项词本身），加上与它同在一对引号里的
- * 后续词（`joined`）；引号外的后续词是独立参数（`git stash push -m wip id_rsa`），`--` 之后全按路径。
- * 另有 grep 类程序没用 -e / -f 等给出模式时的第一个位置参数（同 {@link searchArgs}）。带反引号的词（`ticked`）都不算。
- * git 只看子命令之后的词（`-C x`、`-c a=b` 等全局选项不参与）
- */
-function textIndexes(
-  program: string,
-  rest: string[],
-  joined: boolean[],
-  ticked: boolean[]
-): number[] {
-  if (GREP_PROGRAMS.has(program) && !rest.some((arg) => PATTERN_OPTION.test(arg))) {
-    const at = rest.findIndex((arg) => !arg.startsWith('-'));
-    return at < 0 || ticked[at] ? [] : [at];
-  }
-  const option = PROSE_OPTIONS.get(program);
-  if (!option) return [];
-  const from = program === 'git' ? gitSubcommandIndex(rest) + 1 : 0;
-  if (program === 'git' && from === 0) return [];
-  const indexes: number[] = [];
-  // value：下一个词是选项的取值；prose：上一个词是说明，引号未闭合时下一个词仍是
-  let value = false;
-  let prose = false;
-  for (let at = from; at < rest.length; at++) {
-    const word = rest[at] as string;
-    if (!ticked[at] && (value || (prose && joined[at]))) {
-      indexes.push(at);
-      value = false;
-      prose = true;
-      continue;
-    }
-    value = false;
-    prose = false;
-    if (word === '--') break;
-    if (ticked[at]) continue;
-    const match = word.startsWith('-') ? option.exec(word) : null;
-    if (!match) continue;
-    // 连写的取值（`-mxxx`、`--body=xxx`）所在的词本身也是说明
-    if (word.length > match[0].length) {
-      indexes.push(at);
-      prose = true;
-    } else value = true;
-  }
-  return indexes;
 }
 
 const toWrites = (targets: Array<string | undefined>): ShellStep[] =>
@@ -582,20 +505,17 @@ function isValueParameter(name: string): boolean {
   );
 }
 
-/** 搜索 / 列目录类程序的参数：开关跳过（不吃值），`-Path:值` 取值，其余都按路径；grep 类的第一个位置参数标成搜索模式 */
-function searchArgs(program: string, rest: string[]): ShellStep[] {
+/** 搜索 / 列目录类程序的参数：开关跳过（不吃值），`-Path:值` 取值，其余（含 grep 类的搜索模式）都按路径 */
+function searchArgs(rest: string[]): ShellStep[] {
   const steps: ShellStep[] = [];
-  let pattern = GREP_PROGRAMS.has(program) && !rest.some((arg) => PATTERN_OPTION.test(arg));
   for (const arg of rest) {
     if (arg.startsWith('-')) {
       const inline = inlineOption(arg);
       if (inline) steps.push({ kind: 'search', word: inline.value });
       continue;
     }
-    // 空词占掉模式的位置，但不生成步骤
-    if (arg !== '')
-      steps.push(pattern ? { kind: 'search', word: arg, pattern } : { kind: 'search', word: arg });
-    pattern = false;
+    // 空词只占位置，不生成步骤
+    if (arg !== '') steps.push({ kind: 'search', word: arg });
   }
   return steps;
 }
@@ -608,7 +528,7 @@ const GROUP_SEPARATORS =
   /([\r\n;&|()]|(?<![^\s;&|(){}])\{(?![^\s{}]*,[^\s{}]*\})|\{(?![^\s;&|(){}])|(?<![^\s;&|(){}])\}|(?<!\{[^\s{}]*,[^\s{}]*)\}(?![^\s;&|(){}]))/;
 
 function segments(command: string, group = false): string[][] {
-  // 空词占位只给 shellSteps 定位说明 / 模式用，规则匹配不看
+  // 空词占位规则匹配不看
   return splitSegments(command, group).map((segment) =>
     segment.words.filter((word) => word !== '')
   );
@@ -618,20 +538,12 @@ function segments(command: string, group = false): string[][] {
  * 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上。
  * `group` 时反引号不当分隔符，而是和 `^`、所有引号一起从词里去掉（转义符与引号拼接：`"g"it`、`--fo''rce`），
  * `${NAME}` 先改写成 `$NAME`（免得被花括号切开）；`isolated` 表示这段在 `( … )` 里或挨着管道 `|`；
- * `joined` 表示这个词与前一个词同在一对引号里（引号里的空格也切词，说明文字靠它定界）；
- * `group` 时去掉引号与转义后为空的词保留成空串占位（`grep "" .env` 里 `.env` 不能顶到模式的位置），
- * `ticked` 表示原词带反引号，`balanced` 表示这段的引号配平
+ * `group` 时去掉引号与转义后为空的词保留成空串占位
  */
 function splitSegments(
   command: string,
   group: boolean
-): Array<{
-  words: string[];
-  joined: boolean[];
-  ticked: boolean[];
-  isolated: boolean;
-  balanced: boolean;
-}> {
+): Array<{ words: string[]; isolated: boolean }> {
   let text = command.replace(/[`\\]\r?\n/g, ' ');
   if (group) text = text.replace(/\$\{((?:env:)?\w+)\}/gi, '$$$1');
   // 带捕获组切分：偶数下标是段，奇数下标是分隔符
@@ -640,26 +552,15 @@ function splitSegments(
   let depth = 0;
   for (let index = 0; index < parts.length; index += 2) {
     const words: string[] = [];
-    const joined: boolean[] = [];
-    const ticked: boolean[] = [];
-    let open: string | undefined;
     for (const raw of (parts[index] as string).split(/\s+/)) {
-      const inQuote = open !== undefined;
-      for (const char of raw) {
-        if (open === undefined) {
-          if (char === '"' || char === "'") open = char;
-        } else if (char === open) open = undefined;
-      }
       const word = group ? raw.replace(/[\^`"']/g, '') : raw.replace(/^["']+|["']+$/g, '');
       if (word === '' && !(group && raw !== '')) continue;
       words.push(word);
-      joined.push(inQuote);
-      ticked.push(raw.includes('`'));
     }
     const after = parts[index + 1];
     if (words.length > 0) {
       const isolated = depth > 0 || parts[index - 1] === '|' || after === '|';
-      result.push({ words, joined, ticked, isolated, balanced: open === undefined });
+      result.push({ words, isolated });
     }
     if (after === '(') depth++;
     else if (after === ')') depth = Math.max(0, depth - 1);
@@ -773,6 +674,8 @@ function matchGroupGit(rest: string[], at: number): string | undefined {
     return 'git reset --hard';
   }
   if (subcommand === 'clean') return isCleanDryRun(args) ? undefined : 'git clean';
+  // 任何子命令都可能把凭据打印出来（fill 等）
+  if (subcommand === 'credential') return 'git credential';
   if (subcommand !== 'push') return undefined;
   for (const word of args) {
     if (
