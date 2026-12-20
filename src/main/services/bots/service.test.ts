@@ -161,6 +161,11 @@ function setup(
   const emit = vi.fn();
   const onChanged = vi.fn();
   const log = vi.fn();
+  const unarchive = vi.fn(async (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (session) delete session.archivedAt;
+    return { ok: true as const };
+  });
   const filePath = join(dir, 'bots.json');
   const service = createBotService({
     store: createBotStore({ filePath }),
@@ -177,6 +182,7 @@ function setup(
     emit,
     onChanged,
     log,
+    unarchive,
     now: () => clock.now,
     ...(options.attachmentExtractors ? { attachmentExtractors: options.attachmentExtractors } : {}),
   });
@@ -195,6 +201,7 @@ function setup(
     setActivity,
     onChanged,
     log,
+    unarchive,
     localInfo,
     filePath,
     clock,
@@ -635,6 +642,34 @@ describe('群消息', () => {
     await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
     expect(t.agentHost.prompt).toHaveBeenCalledTimes(1);
     expect(replyText(t, 1)).toBe('ok');
+  });
+
+  it('已归档的群会话收到消息：投递前取消归档；预检被拒时不取消', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    const session = t.sessions[0];
+    if (!session) throw new Error('missing session');
+    expect(t.unarchive).not.toHaveBeenCalled();
+
+    // 预检被拒：不投递，也不取消归档
+    session.archivedAt = 1;
+    t.agentHost.completeText.mockResolvedValueOnce({
+      ok: true,
+      text: '{"verdict":"violation","reply":"不行"}',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.unarchive).not.toHaveBeenCalled();
+    expect(session.archivedAt).toBe(1);
+
+    // 预检通过：投递前取消归档
+    await t.service.inbound(PLUGIN, message({ messageId: 'm3' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(t.unarchive).toHaveBeenCalledWith(session.id);
+    expect(session.archivedAt).toBeUndefined();
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(2);
   });
 
   it('预检失败（抛错、返回失败、输出无法解析）：不执行，回「暂时无法处理，请稍后再试」', async () => {
