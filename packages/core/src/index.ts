@@ -1,3 +1,4 @@
+export * from './bots/bots';
 export * from './briefs/renderBrief';
 export * from './fs';
 export * from './git/GitWorktreeManager';

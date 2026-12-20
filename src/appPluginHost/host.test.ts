@@ -81,6 +81,37 @@ describe('插件宿主', () => {
     await expect(migrated).resolves.toBeUndefined();
   });
 
+  it('api.bots.* 发出对应的 req', async () => {
+    let api: FynvraPluginApi | undefined;
+    const { sent, deliver } = boot({ activate: (value: FynvraPluginApi) => (api = value) });
+    await vi.waitFor(() => expect(api).toBeDefined());
+    const input = {
+      chatId: 'oc_1',
+      chatType: 'group' as const,
+      chatTitle: '反馈群',
+      sender: { id: 'u1', label: 'Ann' },
+      messageId: 'm1',
+      text: 'hi',
+    };
+    const inbound = api?.bots.inbound(input);
+    expect(sent.at(-1)).toMatchObject({ type: 'req', method: 'bots.inbound', params: input });
+    deliver({
+      type: 'res',
+      id: sent.at(-1)?.id,
+      ok: true,
+      result: { accepted: false, reason: 'candidate' },
+    });
+    await expect(inbound).resolves.toEqual({ accepted: false, reason: 'candidate' });
+    const status = api?.bots.status({ connected: false, error: 'token expired' });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'req',
+      method: 'bots.status',
+      params: { connected: false, error: 'token expired' },
+    });
+    deliver({ type: 'res', id: sent.at(-1)?.id, ok: true, result: null });
+    await expect(status).resolves.toBeUndefined();
+  });
+
   it('req 超时', async () => {
     vi.useFakeTimers();
     let api: FynvraPluginApi | undefined;

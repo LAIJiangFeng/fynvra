@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { createAgyApi } from './domains/agy';
 import { createAppDialogApi } from './domains/appDialog';
 import { createAppPluginsApi } from './domains/appPlugins';
+import { createBotsApi } from './domains/bots';
 import { createBrowserApi } from './domains/browser';
 import { createFilesApi } from './domains/files';
 import { createGitApi } from './domains/git';
@@ -75,6 +76,7 @@ const api: FynvraApi = {
   appPlugins: createAppPluginsApi(ipcRenderer, subscribe),
   notifications: createNotificationsApi(ipcRenderer, subscribe),
   usage: createUsageApi(ipcRenderer),
+  bots: createBotsApi(ipcRenderer, subscribe),
 };
 
 contextBridge.exposeInMainWorld('fynvra', api);

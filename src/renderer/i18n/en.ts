@@ -1914,6 +1914,7 @@ export const en: MessagesShape<typeof zhCN> = {
           workspaces: 'Read the workspace list',
           channel: 'Create restricted triage / on-duty sessions and reply to external messages',
           ui: 'Settings page',
+          bot: 'Pass chat messages to the assistant and send its replies',
         },
         updateAvailable: 'Update {version} available',
         revoked: 'Revoked: {reason}. Disabled automatically',

@@ -30,8 +30,12 @@ describe('roleDescription', () => {
 });
 
 describe('roleChoices', () => {
-  it('角色库为空（还没读到或读取失败）时退回两个内置角色', () => {
-    expect(roleChoices([]).map((role) => role.id)).toEqual([ORCHESTRATOR_ROLE_ID, WORKER_ROLE_ID]);
+  it('角色库为空（还没读到或读取失败）时退回全部内置角色', () => {
+    expect(roleChoices([]).map((role) => role.id)).toEqual([
+      ORCHESTRATOR_ROLE_ID,
+      WORKER_ROLE_ID,
+      'assistant',
+    ]);
     expect(roleChoices([]).every((role) => role.builtin)).toBe(true);
   });
 

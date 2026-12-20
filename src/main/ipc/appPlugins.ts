@@ -39,6 +39,7 @@ import {
   createAppPluginService,
   readAppPluginManifest,
 } from '../services/appPlugins/service';
+import { getBotService } from '../services/bots/instance';
 import { getChannelHost } from '../services/channels/instance';
 import { freshCommandEnvironment } from '../services/commandNetwork';
 import { showDesktopNotification } from '../services/notifications/desktop';
@@ -91,6 +92,7 @@ function appPlugins() {
         return workspaces.list().flatMap((item) => workspaces.get(item.id) ?? []);
       },
       channel: getChannelHost,
+      bots: getBotService,
       uiStore,
       legacyTelegram: { path: join(userData, 'telegram.json') },
     },
@@ -104,6 +106,9 @@ function appPlugins() {
       return checked.ok && checked.manifest.id === record.id ? checked.manifest.host.main : null;
     },
     onChanged,
+    // 带 bot 权限的连接器启动时确保有内置小助理；退出时清掉它的连接状态
+    onLaunched: (record) => getBotService()?.pluginStarted(record.id, record.permissions),
+    onExited: (id) => getBotService()?.pluginStopped(id),
   });
   const service = createAppPluginService({
     registry,
@@ -115,6 +120,7 @@ function appPlugins() {
     // shortcut: 渠道宿主接线前删除的插件不会清归属；实际删除都在启动完成后，出问题再改成启动时对账
     onRemoved: async (id) => {
       await getChannelHost()?.removePlugin(id);
+      await getBotService()?.removePlugin(id);
     },
   });
   instance = { service, runtime, uiStore };

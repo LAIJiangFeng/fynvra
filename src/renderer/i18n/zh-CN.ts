@@ -1841,6 +1841,7 @@ export const zhCN = {
           workspaces: '读取工作区列表',
           channel: '创建受限的分诊 / 值班会话并回复外部消息',
           ui: '设置页',
+          bot: '把群消息交给小助理处理并回复',
         },
         updateAvailable: '有更新 {version}',
         revoked: '已被撤回：{reason}，已自动停用',

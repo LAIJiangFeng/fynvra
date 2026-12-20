@@ -461,6 +461,29 @@ describe('sessions IPC', () => {
     }
   });
 
+  it('小助理的群会话在桌面端只读：prompt 与 steer 被拒绝；Bot 桌面会话照常', async () => {
+    host.get.mockImplementation((sessionId: string) =>
+      sessionId === 'group-1'
+        ? summary(sessionId, { bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } } })
+        : summary(sessionId, { bot: { id: 'assistant' } })
+    );
+    try {
+      for (const channel of [IPC_CHANNELS.SESSIONS_PROMPT, IPC_CHANNELS.SESSIONS_STEER]) {
+        expect(await invoke(channel, { sessionId: 'group-1', text: 'hi' })).toMatchObject({
+          ok: false,
+        });
+      }
+      expect(host.prompt).not.toHaveBeenCalled();
+      expect(host.steer).not.toHaveBeenCalled();
+      await invoke(IPC_CHANNELS.SESSIONS_PROMPT, { sessionId: 'desk-1', text: 'hi' });
+      expect(host.prompt).toHaveBeenCalledWith('desk-1', 'hi', undefined);
+    } finally {
+      host.get.mockImplementation((sessionId: string) =>
+        sessionId === 's-1' ? summary(sessionId) : undefined
+      );
+    }
+  });
+
   it('forwards model choices: create with a thinking level, set-model and model-options', async () => {
     const model = { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'xhigh' };
     await invoke(IPC_CHANNELS.SESSIONS_CREATE, { workspaceId: 'ws-1', roleId: 'worker', model });
@@ -494,6 +517,12 @@ describe('sessions IPC', () => {
     [IPC_CHANNELS.SESSIONS_CREATE, null],
     [IPC_CHANNELS.SESSIONS_CREATE, { workspaceId: 'ws-1', roleId: 'Bad Role' }],
     [IPC_CHANNELS.SESSIONS_CREATE, { workspaceId: 'ws-1', roleId: 'worker', cwd: 'C:\\' }],
+    // bot 归属与固定标题只由 Main 内部写入
+    [
+      IPC_CHANNELS.SESSIONS_CREATE,
+      { workspaceId: 'ws-1', roleId: 'worker', bot: { id: 'assistant' } },
+    ],
+    [IPC_CHANNELS.SESSIONS_CREATE, { workspaceId: 'ws-1', roleId: 'worker', title: 'x' }],
     [
       IPC_CHANNELS.SESSIONS_CREATE,
       { workspaceId: 'ws-1', roleId: 'worker', model: { providerId: 'a' } },

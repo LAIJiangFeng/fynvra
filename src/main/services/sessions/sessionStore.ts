@@ -6,6 +6,7 @@ import {
   isApprovalMode,
   isThinkingLevel,
   isValidRoleId,
+  type SessionBotRef,
 } from '@fynvra/core';
 import { asRecord, isNonEmptyString } from '@shared/guards';
 import { isSessionStatus } from '@shared/types/agent';
@@ -199,6 +200,12 @@ function parseStoredSession(raw: unknown): StoredSession | null {
     // 档位会话的审批由档位规则决定，记录里的档位只作兜底：一律规范成最严格的 supervised
     session = { ...session, profile: record.profile, approvalMode: 'supervised' };
   }
+  // Bot 归属读不懂就丢整条：退成普通会话会让群会话在桌面端变成可写
+  if (record.bot !== undefined) {
+    const bot = parseSessionBot(record.bot);
+    if (!bot) return null;
+    session = { ...session, bot };
+  }
   if (record.model !== undefined) {
     const model = asRecord(record.model);
     if (!isNonEmptyString(model?.providerId) || !isNonEmptyString(model?.modelId)) return null;
@@ -215,6 +222,15 @@ function parseStoredSession(raw: unknown): StoredSession | null {
   if (Number.isFinite(record.archivedAt)) session.archivedAt = record.archivedAt as number;
   if (record.autoTitle === true) session.autoTitle = true;
   return session;
+}
+
+function parseSessionBot(raw: unknown): SessionBotRef | null {
+  const record = asRecord(raw);
+  if (!record || !isNonEmptyString(record.id)) return null;
+  if (record.chat === undefined) return { id: record.id };
+  const chat = asRecord(record.chat);
+  if (!isNonEmptyString(chat?.pluginId) || !isNonEmptyString(chat?.chatId)) return null;
+  return { id: record.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } };
 }
 
 function restoredStatus(status: SessionStatus): SessionStatus {

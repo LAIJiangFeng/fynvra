@@ -144,6 +144,37 @@ export type ChannelReportResult =
   | ({ ok: true } & Record<string, unknown>)
   | { ok: false; error: string };
 
+/**
+ * bots.inbound 的入参：一条群 / 私聊消息。chatId、messageId、sender.id 各 1–200 字符，chatTitle、sender.label ≤ 200 字符；
+ * text ≤ 64 KB，没有附件时须非空；attachments 规则同 channel.prompt（最多 20 个，文件写在 `${api.dataDir}/attachments/`，
+ * 在收到这条消息的 bots.reply 之前不要删）
+ */
+export interface BotInboundMessage {
+  chatId: string;
+  chatType: 'group' | 'p2p';
+  chatTitle: string;
+  sender: { id: string; label: string };
+  messageId: string;
+  text: string;
+  attachments?: ChannelAttachment[];
+}
+
+/**
+ * bots.inbound 的结果：accepted 为 true 时已排队，稍后经事件 bots.reply 回复；否则 reason 说明原因：
+ * candidate（群还没被允许，已记为候选）、inactive（群已停用）、no-workspace（小助理没有工作区）、queue-full（排队已满 50 条）
+ */
+export interface BotInboundResult {
+  accepted: boolean;
+  reason?: 'candidate' | 'inactive' | 'no-workspace' | 'queue-full';
+}
+
+/** 事件 `bots.reply`：小助理对本插件某个群的回复（已过出站过滤）；只推给该群所属的插件 */
+export interface BotReplyEvent {
+  chatId: string;
+  replyToMessageId?: string;
+  text: string;
+}
+
 export interface FynvraPluginApi {
   /** 本插件 id（市场 id） */
   readonly pluginId: string;
@@ -208,6 +239,13 @@ export interface FynvraPluginApi {
     filterOutbound(input: { text: string }): Promise<ChannelFilterResult>;
     /** 只对本插件 run 下的任务；先过滤再存，命中密钥时拒绝；null 清除 */
     setPullRequestNote(input: { taskId: string; text: string | null }): Promise<void>;
+  };
+  /** 连接器 API（全部需要 bot 权限）：插件只收发消息，群消息由内置小助理处理 */
+  bots: {
+    /** 交一条群 / 私聊消息；立即返回，处理完经事件 `bots.reply`（{@link BotReplyEvent}）回复 */
+    inbound(input: BotInboundMessage): Promise<BotInboundResult>;
+    /** 上报连接状态（只给界面显示，记在内存里）；error ≤ 500 字符 */
+    status(input: { connected: boolean; error?: string }): Promise<void>;
   };
   ui: {
     /**

@@ -104,6 +104,12 @@ export function startPluginHost(options: PluginHostOptions): void {
           await request('channel.setPullRequestNote', input);
         },
       },
+      bots: {
+        inbound: (input) => request('bots.inbound', input) as Promise<never>,
+        status: async (input) => {
+          await request('bots.status', input);
+        },
+      },
       ui: {
         render: async (schema) => {
           await request('ui.render', { schema });

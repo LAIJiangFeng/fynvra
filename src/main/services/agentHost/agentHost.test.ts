@@ -30,6 +30,8 @@ import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createModelRegistry, createWorkerModelRuntime } from '../../../agent/models';
 import { configureMainLocale } from '../../i18n';
+import { createBotService } from '../bots/service';
+import { createBotStore } from '../bots/store';
 import { createOrchestrationRegistry } from '../orchestration/registry';
 import { createFakeExec, createFakeRoles } from '../orchestration/testing';
 import { type StoredProvider, toProviderView } from '../providers/providerStore';
@@ -1543,6 +1545,21 @@ describe('createAgentHost sessions', () => {
     });
   });
 
+  it('Main 内部建 Bot 会话：带 bot 归属；给了标题就固定，不再自动取名', async () => {
+    const env = setup();
+    const bot = { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } };
+    const created = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot,
+      title: '反馈群',
+    });
+    if (!created.ok) throw new Error(created.error);
+    expect(created.session).toMatchObject({ bot, title: '反馈群' });
+    await env.host.prompt(created.session.id, '另一个标题');
+    expect(env.host.get(created.session.id)?.title).toBe('反馈群');
+  });
+
   it('refuses unknown workspaces and roles, and models it cannot resolve', async () => {
     const env = setup({ models: modelsOf([]) });
     expect(await env.host.create({ workspaceId: 'nope', roleId: 'worker' })).toMatchObject({
@@ -1684,6 +1701,7 @@ describe('createAgentHost sessions', () => {
     expect(spawn?.type === 'spawn-session' && spawn.spec.roles).toEqual([
       { id: 'orchestrator', name: 'Orchestrator', description: expect.any(String) },
       { id: 'worker', name: 'Worker', description: expect.any(String) },
+      { id: 'assistant', name: '小助理', description: expect.any(String) },
       { id: 'tester', name: 'Test Engineer', description: 'Writes tests' },
     ]);
   });
@@ -4529,5 +4547,275 @@ describe('项目记忆桥与 completeText', () => {
     const timedOut = other.host.completeText({ ...request, model });
     await vi.advanceTimersByTimeAsync(request.timeoutMs + 5_000);
     expect(await timedOut).toEqual({ ok: false, error: 'text completion timed out after 1000 ms' });
+  });
+});
+
+// Bot 服务接在真实 agentHost 上：验证群消息一轮的结算与等待空闲依赖的是 agentHost 实际发出的事件顺序
+describe('Bot 群消息经真实 agentHost', () => {
+  const PLUGIN = 'com.example.feishu';
+  const FAILED = '抱歉，这条消息处理失败了，请稍后再试。';
+  type Env = ReturnType<typeof setup>;
+  type Identity = { sessionId: string; generation: number };
+
+  /** 小助理就绪：工作区 ws-1，PLUGIN 的 g1 已允许 */
+  async function groupBot(env: Env) {
+    const emit = vi.fn();
+    const bots = createBotService({
+      store: createBotStore({ filePath: join(env.dir, 'bots.json') }),
+      agentHost: env.host,
+      sessions: () => env.store.all(),
+      workspaces: { get: (id) => (id === env.workspace.id ? env.workspace : undefined) },
+      roles: { get: async (id) => getBuiltinRole(id) },
+      connectors: async () => [{ id: PLUGIN, name: 'Feishu' }],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit,
+      onChanged: () => {},
+      log: () => {},
+    });
+    await bots.pluginStarted(PLUGIN, ['bot']);
+    await bots.update({ id: 'assistant', workspaceId: 'ws-1' });
+    const send = (messageId: string) =>
+      bots.inbound(
+        PLUGIN,
+        {
+          chatId: 'g1',
+          chatType: 'group',
+          chatTitle: '反馈群',
+          sender: { id: 'u1', label: 'Ann' },
+          messageId,
+          text: '登录页报错了',
+        },
+        env.dir
+      );
+    await send('m0');
+    await bots.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
+    const replies = () =>
+      emit.mock.calls
+        .filter(([, event]) => event === 'bots.reply')
+        .map(([, , payload]) => (payload as { text: string }).text);
+    return { send, replies };
+  }
+
+  const promptIdentity = (env: Env, index: number): Identity => {
+    const command = env.sent('prompt')[index];
+    if (command?.type !== 'prompt') throw new Error(`missing prompt #${index}`);
+    return command.identity;
+  };
+
+  /** worker 正常结束一轮：助手文字 → agent_settled → 状态回 idle（同 supervisor 的顺序） */
+  function finishRound(env: Env, identity: Identity, seq: number, text: string) {
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq,
+      event: { type: 'message_end', role: 'assistant', text, stopReason: 'stop', seq },
+    });
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: seq + 1,
+      event: { type: 'agent_settled', aborted: false, seq: seq + 1 },
+    });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+  }
+
+  it('群会话手动压缩期间来的消息：压缩结束（只回 idle、没有 agent_settled）后照常投递', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    expect(await t.send('m1')).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    finishRound(env, identity, 1, '好了');
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+
+    expect(await env.host.compact(identity.sessionId)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(env.sent('compact')).toHaveLength(1));
+    expect(await t.send('m2')).toEqual({ accepted: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(env.sent('prompt')).toHaveLength(1);
+    const command = env.sent('compact')[0];
+    if (command?.type !== 'compact') throw new Error('missing compact command');
+    env.worker().emit({
+      type: 'compaction-recovery-result',
+      identity: command.identity,
+      requestId: command.requestId,
+      result: { ok: true },
+    });
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
+    finishRound(env, promptIdentity(env, 1), 3, 'ok');
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', 'ok']));
+  });
+
+  it('等待空闲期间群会话被删除：这一条回失败提示，下一条新建会话照常处理', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    await t.send('m1');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    finishRound(env, identity, 1, '好了');
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+
+    expect(await env.host.compact(identity.sessionId)).toEqual({ ok: true });
+    await t.send('m2');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await env.host.remove(identity.sessionId)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', FAILED]));
+
+    await t.send('m3');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
+    const next = promptIdentity(env, 1);
+    expect(next.sessionId).not.toBe(identity.sessionId);
+    finishRound(env, next, 1, 'ok');
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', FAILED, 'ok']));
+  });
+
+  it.each([
+    [
+      '回合开始前失败（如缺 API key）',
+      (env: Env, identity: Identity) => {
+        // 同 src/agent/supervisor.test.ts「turns a prompt that fails before the run…」：只有 error(host) 与状态 error
+        env.worker().emit({
+          type: 'session-event',
+          identity,
+          seq: 1,
+          event: {
+            type: 'error',
+            source: 'host',
+            message: 'No API key found for provider',
+            seq: 1,
+          },
+        });
+        env.worker().emit({ type: 'session-status', identity, status: 'error' });
+      },
+    ],
+    [
+      'worker 里会话启动失败',
+      (env: Env, identity: Identity) => {
+        // 同本文件「marks a fatal session error…」：Main 只推 error(host)，状态转 error，没有 agent_settled
+        env.worker().emit({
+          type: 'session-error',
+          identity,
+          error: 'failed to start the session: no base URL',
+          fatal: true,
+        });
+      },
+    ],
+  ])(
+    '一轮以%s结束、没有 agent_settled：回通用失败提示，队列继续处理下一条',
+    async (_name, failRound) => {
+      const env = setup();
+      const t = await groupBot(env);
+      await t.send('m1');
+      await t.send('m2');
+      await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+      failRound(env, promptIdentity(env, 0));
+      expect(env.host.get(promptIdentity(env, 0).sessionId)?.status).toBe('error');
+      // 允许晚一点判定（如靠兜底重查），但必须回群、不能卡住全局队列
+      await vi.waitFor(() => expect(t.replies()).toEqual([FAILED]), { timeout: 3_000 });
+      await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2), { timeout: 3_000 });
+      const next = promptIdentity(env, 1);
+      // 会话启动失败后下一条会重新 spawn（generation +1，seq 从 1 开始）
+      finishRound(env, next, next.generation === 1 ? 2 : 1, 'ok');
+      await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+    }
+  );
+
+  it('这一轮进行中群会话被删除：回通用失败提示（删除时补发的 aborted 结算不再回复），下一条新建会话照常处理', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    await t.send('m1');
+    await t.send('m2');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    env.worker().emit({ type: 'session-status', identity, status: 'running' });
+    // agentHost.remove：先通知 abort，再替 worker 补发 aborted 结算与 idle，最后删记录
+    expect(await env.host.remove(identity.sessionId)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED]));
+
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
+    const next = promptIdentity(env, 1);
+    expect(next.sessionId).not.toBe(identity.sessionId);
+    finishRound(env, next, 1, 'ok');
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+  });
+
+  it('桌面端中止这一轮：立即回通用失败提示；worker 收尾回到 idle 后下一条才投递，迟到的 aborted 结算不再回复', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    await t.send('m1');
+    await t.send('m2');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    env.worker().emit({ type: 'session-status', identity, status: 'running' });
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 1,
+      event: {
+        type: 'message_end',
+        role: 'assistant',
+        text: '我先看看 a.ts',
+        stopReason: 'toolUse',
+        seq: 1,
+      },
+    });
+    expect(await env.host.abort(identity.sessionId)).toEqual({ ok: true });
+    expect(env.sent('abort')).toHaveLength(1);
+    // 不等 worker 收尾：abort 通知即结束这一轮，不发半截文字
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED]));
+    // worker 还在收尾（Main 仍是 running）：下一条不能抢着投递
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(env.sent('prompt')).toHaveLength(1);
+    expect(env.host.get(identity.sessionId)?.status).toBe('running');
+
+    // 同 supervisor #abort：aborted 结算先到，随后回到 idle
+    env.worker().emit({
+      type: 'session-event',
+      identity,
+      seq: 2,
+      event: { type: 'agent_settled', aborted: true, seq: 2 },
+    });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
+    const next = promptIdentity(env, 1);
+    expect(next.sessionId).toBe(identity.sessionId);
+    finishRound(env, next, 3, 'ok');
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+  });
+
+  it('投递后 worker 先报 running、再回到 idle，没有 agent_settled：回通用失败提示，下一条照常处理', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    await t.send('m1');
+    await t.send('m2');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    // 同 supervisor #run：输入没有开始 SDK 回合就返回时，#settleIfIdle 只把状态改回 idle
+    env.worker().emit({ type: 'session-status', identity, status: 'running' });
+    env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED]));
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
+    const next = promptIdentity(env, 1);
+    expect(next.sessionId).toBe(identity.sessionId);
+    finishRound(env, next, 1, 'ok');
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+  });
+
+  it('正常一轮不误判：忙（running / waiting-approval）跨过 1 秒兜底重查，agent_settled 先到、idle 后到，按成功回复', async () => {
+    const env = setup();
+    const t = await groupBot(env);
+    await t.send('m1');
+    await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
+    const identity = promptIdentity(env, 0);
+    env.worker().emit({ type: 'session-status', identity, status: 'running' });
+    env.worker().emit({ type: 'session-status', identity, status: 'waiting-approval' });
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    env.worker().emit({ type: 'session-status', identity, status: 'running' });
+    expect(t.replies()).toEqual([]);
+    finishRound(env, identity, 1, '好了');
+    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(t.replies()).toEqual(['好了']);
   });
 });
