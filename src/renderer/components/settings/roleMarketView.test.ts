@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRoleInstallInput,
   defaultLocalRoleId,
+  formatPublishSize,
   mcpDisplayLine,
   roleMarketAction,
   roleMarketNeedsRefresh,
@@ -108,5 +109,13 @@ describe('roleMarketView', () => {
     const own = buildRoleInstallInput(preview, 'dev', JSON.parse('{"__proto__":{"H":"v"}}'));
     expect(Object.hasOwn(own.secrets, '__proto__')).toBe(true);
     expect(Object.getOwnPropertyDescriptor(own.secrets, '__proto__')?.value).toEqual({ H: 'v' });
+  });
+});
+
+describe('formatPublishSize', () => {
+  it('B / KB / MB', () => {
+    expect(formatPublishSize(512)).toBe('512 B');
+    expect(formatPublishSize(1536)).toBe('1.5 KB');
+    expect(formatPublishSize(5 * 1024 * 1024)).toBe('5.0 MB');
   });
 });

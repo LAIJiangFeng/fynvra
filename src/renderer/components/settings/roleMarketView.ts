@@ -73,3 +73,10 @@ export function buildRoleInstallInput(
     secrets: Object.fromEntries(servers),
   };
 }
+
+/** 发布对话框里的文件大小：B / KB / MB */
+export function formatPublishSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}

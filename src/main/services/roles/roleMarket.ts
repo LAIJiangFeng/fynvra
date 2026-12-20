@@ -137,6 +137,26 @@ export function remoteSource(source: string): string {
   return ref ? `${url.slice(0, hash)}@${ref}` : url.slice(0, hash);
 }
 
+/**
+ * {@link remoteSource} 的反向（发布用）：本机登记的 git 来源（`git:<host>/<path>[@ref]` 或 `https://…[@ref]`）→
+ * 契约的 `git:https://…[#ref]`。ref 按路径里第一个 `@` 拆（同 pi 的 parseGitUrl），与 remoteSource 能往返；
+ * 不是 https 的返回 null。
+ */
+export function contractGitSource(source: string): string | null {
+  const url = source.startsWith('https://')
+    ? source
+    : source.startsWith('git:') && !source.includes('://')
+      ? `https://${source.slice(4)}`
+      : null;
+  if (url === null) return null;
+  const path = url.indexOf('/', 'https://'.length);
+  if (path < 0) return null;
+  const at = url.indexOf('@', path);
+  if (at < 0) return `git:${url}`;
+  const ref = url.slice(at + 1);
+  return `git:${url.slice(0, at)}${ref ? `#${ref}` : ''}`;
+}
+
 /** 本机已装的同来源插件：market 按插件市场 id，npm / git 按登记的来源 */
 function findPlugin(entries: readonly PluginEntry[], source: string): PluginEntry | undefined {
   if (source.startsWith('market:')) {

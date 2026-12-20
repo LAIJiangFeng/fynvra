@@ -182,6 +182,15 @@ export const mainZhCN = {
     marketMcpFailed: '添加 MCP 服务器「{name}」失败：{error}',
     marketPluginFailed: '安装插件「{source}」失败：{error}',
     marketPluginNotPi: '只能挂载 PI 插件',
+    publishNotConfigured: '注册表仓库未配置',
+    publishGhMissing:
+      '未安装 gh（GitHub CLI），请先从 https://cli.github.com 安装并运行 gh auth login',
+    publishGhLoggedOut: 'gh 未登录，请先在终端运行 gh auth login',
+    publishCommandFailed: '{command} 失败：{error}',
+    publishIssues: '角色没有通过可发布检查',
+    publishVersionInvalid: '版本号格式应为 x.y.z',
+    publishVersionNotNewer: '版本号必须比上次发布的 {version} 新',
+    publishSaveFailed: 'PR 已创建，但记录市场 id 失败：{error}',
   },
   workflows: {
     readFailed: '读取工作流失败：{error}',

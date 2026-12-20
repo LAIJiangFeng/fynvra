@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   isBuiltinRoleId,
@@ -13,6 +14,8 @@ import {
   parseRoleMarketInstallInput,
   parseRoleMarketRefreshInput,
   parseRoleMarketVersionInput,
+  parseRolePublishCheckInput,
+  parseRolePublishInput,
 } from '@shared/types/roleMarket';
 import { app, ipcMain } from 'electron';
 import type {
@@ -21,17 +24,25 @@ import type {
   RoleMarketPrepareResult,
   RoleMarketReadmeResult,
   RoleMarketStateResult,
+  RolePublishCheckResult,
+  RolePublishResult,
   RoleResult,
 } from '../../preload/domains/roles';
 import { translate } from '../i18n';
 import { freshCommandEnvironment } from '../services/commandNetwork';
+import { nodeExec } from '../services/orchestration/nodeExec';
 import { createMarketHttpGet } from '../services/plugins/marketHttp';
 import {
   createRoleMarket,
   type PluginInstallOutcome,
   type RoleMarket,
 } from '../services/roles/roleMarket';
-import { ROLE_MARKET_BASE_URL, ROLE_MARKET_PUBLIC_KEYS } from '../services/roles/roleMarketConfig';
+import {
+  ROLE_MARKET_BASE_URL,
+  ROLE_MARKET_PUBLIC_KEYS,
+  ROLE_MARKET_REPOSITORY,
+} from '../services/roles/roleMarketConfig';
+import { createRolePublisher, type RolePublisher } from '../services/roles/rolePublish';
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { getMcpRegistry } from './mcp';
 import { exclusive, getPluginMarket, getPluginRegistry, installPlugin } from './plugins';
@@ -83,6 +94,23 @@ export function getRoleMarket(): RoleMarket {
       ),
   });
   return market;
+}
+
+let publisher: RolePublisher | null = null;
+
+/** 发布到市场：仓库地址与临时目录都由 Main 决定，外部命令用编排的 nodeExec（execFile，不经 shell） */
+function getRolePublisher(): RolePublisher {
+  publisher ??= createRolePublisher({
+    repository: ROLE_MARKET_REPOSITORY,
+    roles: getRoleStore(),
+    skills: getSkillRegistry(),
+    mcp: getMcpRegistry(),
+    plugins: { list: () => getPluginRegistry().list() },
+    exec: nodeExec,
+    tmpRoot: tmpdir,
+    onRoleSaved: () => sendToAllWindows(IPC_CHANNELS.ROLES_CHANGED),
+  });
+  return publisher;
 }
 
 /** 从插件市场装 PI 插件的最新可用版本；与其他插件安装共用串行锁 */
@@ -165,6 +193,32 @@ function registerRoleMarketHandlers(): void {
       if (!input) return { ok: false, error: translate('common.invalidArgs') };
       try {
         return await getRoleMarket().install(input);
+      } catch (error) {
+        return { ok: false, error: translate('roles.saveFailed', { error: errorMessage(error) }) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK,
+    async (_event, raw: unknown): Promise<RolePublishCheckResult> => {
+      const input = parseRolePublishCheckInput(raw);
+      if (!input) return { ok: false, error: translate('common.invalidArgs') };
+      try {
+        return await getRolePublisher().check(input.roleId);
+      } catch (error) {
+        return { ok: false, error: translate('roles.readFailed', { error: errorMessage(error) }) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ROLES_MARKET_PUBLISH,
+    async (_event, raw: unknown): Promise<RolePublishResult> => {
+      const input = parseRolePublishInput(raw);
+      if (!input) return { ok: false, error: translate('common.invalidArgs') };
+      try {
+        return await getRolePublisher().publish(input);
       } catch (error) {
         return { ok: false, error: translate('roles.saveFailed', { error: errorMessage(error) }) };
       }

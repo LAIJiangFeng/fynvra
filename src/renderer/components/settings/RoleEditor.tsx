@@ -11,7 +11,7 @@ import {
   type ToolPolicy,
 } from '@fynvra/core';
 import type { ModelProviderOption } from '@shared/types/chat';
-import { Copy, Download, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Copy, Download, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { ThinkingSourceBadge } from '@/components/chat/ModelPicker';
 import { roleDescription } from '@/components/chat/roles';
@@ -47,6 +47,7 @@ import { useRolesStore } from '@/stores/roles';
 import { thinkingChoice } from '@/stores/sessions/modelChoice';
 import { useSkillsStore } from '@/stores/skills';
 import { Field, InlineMessage } from './common';
+import { RolePublishDialog } from './RolePublishDialog';
 import {
   normalizeRoleThinking,
   type RoleThinking,
@@ -100,6 +101,7 @@ export function RoleEditor({
   const [saving, setSaving] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const id = useId();
   const t = useT();
   const toolPolicyItems = toItems(TOOL_POLICIES, (policy) =>
@@ -339,6 +341,21 @@ export function RoleEditor({
           </>
         )}
         {!builtin && !isNew && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => {
+              // 发布的是已保存的角色：有未保存的改动时先提示保存
+              if (dirty) setError(t('settings.roles.publish.saveFirst'));
+              else setPublishing(true);
+            }}
+          >
+            <Upload />
+            {t('settings.roles.publish.action')}
+          </Button>
+        )}
+        {!builtin && !isNew && (
           <div className="ml-auto flex items-center gap-2">
             {confirmingRemove ? (
               <>
@@ -376,6 +393,13 @@ export function RoleEditor({
           </div>
         )}
       </div>
+      {!builtin && !isNew && (
+        <RolePublishDialog
+          roleId={initial.id}
+          open={publishing}
+          onClose={() => setPublishing(false)}
+        />
+      )}
       <Dialog open={confirmingReset} onOpenChange={setConfirmingReset}>
         <DialogContent>
           <DialogHeader>

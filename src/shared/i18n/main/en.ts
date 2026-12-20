@@ -202,6 +202,15 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     marketMcpFailed: 'Failed to add MCP server "{name}": {error}',
     marketPluginFailed: 'Failed to install plugin "{source}": {error}',
     marketPluginNotPi: 'Only PI plugins can be attached to a role',
+    publishNotConfigured: 'The registry repository is not configured',
+    publishGhMissing:
+      'The GitHub CLI (gh) is not installed; install it from https://cli.github.com and run gh auth login',
+    publishGhLoggedOut: 'gh is not logged in; run gh auth login in a terminal first',
+    publishCommandFailed: '{command} failed: {error}',
+    publishIssues: 'The role did not pass the publish check',
+    publishVersionInvalid: 'The version must look like x.y.z',
+    publishVersionNotNewer: 'The version must be newer than the last published {version}',
+    publishSaveFailed: 'The PR was created, but saving the market id failed: {error}',
   },
   workflows: {
     readFailed: 'Failed to read workflows: {error}',

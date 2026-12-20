@@ -10,7 +10,11 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   send: vi.fn(),
   http: vi.fn(),
+  exec: vi.fn(),
 }));
+
+// 发布用的外部命令换成间谍：注册表仓库未配置时一个命令都不能调
+vi.mock('../services/orchestration/nodeExec', () => ({ nodeExec: mocks.exec }));
 
 // 角色市场未配置时不能发任何网络请求：HTTP 客户端换成间谍
 vi.mock('../services/plugins/marketHttp', async (importOriginal) => ({
@@ -188,6 +192,51 @@ describe('roles IPC', () => {
       expect(await invoke(IPC_CHANNELS.ROLES_MARKET_INSTALL, raw)).toEqual(invalid);
     }
     expect(mocks.http).not.toHaveBeenCalled();
+  });
+
+  it('发布：入参收窄，拒绝多余键与非法值', async () => {
+    const invalid = { ok: false, error: '无效的参数' };
+    for (const raw of [
+      undefined,
+      'tester',
+      { roleId: 'tester', path: '/tmp' },
+      { roleId: '../x' },
+    ]) {
+      expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, raw)).toEqual(invalid);
+    }
+    const ok = { roleId: 'tester', version: '1.0.0', changelog: '', asNew: false };
+    for (const raw of [
+      { ...ok, repository: 'evil/repo' },
+      { ...ok, version: 'latest' },
+      { ...ok, asNew: 1 },
+      { roleId: 'tester', version: '1.0.0' },
+    ]) {
+      expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH, raw)).toEqual(invalid);
+    }
+    expect(mocks.exec).not.toHaveBeenCalled();
+  });
+
+  it('发布：检查只读本机；注册表仓库未配置时提示且不调用任何命令', async () => {
+    expect(
+      await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, { roleId: 'tester' })
+    ).toMatchObject({
+      ok: true,
+      check: {
+        repositoryConfigured: false,
+        name: '高级测试工程师',
+        issues: [{ code: 'skillMissing', ref: 'pdf' }],
+      },
+    });
+    expect(
+      await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH, {
+        roleId: 'tester',
+        version: '1.0.0',
+        changelog: '首发',
+        asNew: false,
+      })
+    ).toEqual({ ok: false, step: 'check', error: '注册表仓库未配置' });
+    expect(mocks.exec).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('remove：内置角色不可删；自定义角色删文件并广播', async () => {
