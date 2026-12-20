@@ -45,10 +45,15 @@ export function entryNameProblem(name) {
   return null;
 }
 
-// 不分大小写比较路径用的键：NFC 规整后转大写，与客户端 rolePackagePathKey 一致（σ / ς、NFC / NFD 也算重名）
-export const pathKey = (p) => p.normalize('NFC').toUpperCase();
+// 不分大小写比较路径用的两个键，任一相同即算重名：
+// NFC 规整后转大写与客户端 rolePackagePathKey 一致（σ / ς、NFC / NFD）；
+// NFC 后转小写保住旧规则（ẞ / ß、İ / i̇），注册表不能比原来宽松
+export const pathKeys = (p) => {
+  const n = p.normalize('NFC');
+  return [`U:${n.toUpperCase()}`, `L:${n.toLowerCase()}`];
+};
 
-// 包内路径（含各级目录）按 pathKey 的冲突：Windows 客户端不分大小写，会报 duplicate-entry 或写坏文件
+// 包内路径（含各级目录）按 pathKeys 的冲突：Windows 客户端不分大小写，会报 duplicate-entry 或写坏文件
 // 返回冲突描述数组，如 ['skills/a/Notes.md 与 skills/a/notes.md']
 export function caseConflicts(paths) {
   const seen = new Map();
@@ -57,10 +62,10 @@ export function caseConflicts(paths) {
     const segs = p.split('/');
     for (let i = 1; i <= segs.length; i++) {
       const sub = segs.slice(0, i).join('/');
-      const key = pathKey(sub);
-      const prev = seen.get(key);
-      if (prev === undefined) seen.set(key, sub);
-      else if (prev !== sub) {
+      const keys = pathKeys(sub);
+      const prev = keys.map((k) => seen.get(k)).find((v) => v !== undefined && v !== sub);
+      for (const k of keys) if (!seen.has(k)) seen.set(k, sub);
+      if (prev !== undefined) {
         out.push(`${prev} 与 ${sub}`);
         break;
       }

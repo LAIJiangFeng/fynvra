@@ -646,11 +646,19 @@ test('role.skills 的重名检查与包内路径同一口径（σ / ς、NFC / N
   for (const pair of [
     ['σ', 'ς'],
     ['\u00e9', 'e\u0301'],
+    ['\u1e9e', '\u00df'],
+    ['\u0130', 'i\u0307'],
   ]) {
     rejects((_, x) => {
       x.skills = ['demo', ...pair];
     }, /role\.skills 中有只差大小写的技能/);
   }
+});
+
+test('重名同时按小写键比较，保住旧规则（ẞ / ß、İ / i̇）', () => {
+  assert.equal(caseConflicts(['skills/a/\u1e9e.md', 'skills/a/\u00df.md']).length, 1);
+  assert.equal(caseConflicts(['skills/a/\u0130.md', 'skills/a/i\u0307.md']).length, 1);
+  assert.equal(caseConflicts(['skills/\u1e9e/x', 'skills/\u00df/y']).length, 1);
 });
 
 test('重名口径不误伤不同的名字（é / e、σ / s、ö / o）', (t) => {

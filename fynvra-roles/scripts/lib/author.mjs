@@ -33,7 +33,10 @@ const git = (root, args) =>
 // 本 PR 改动到的角色 id（相对 root 的 roles/<id>/）
 // 关掉改名检测：否则把别人的角色挪成新 id 时只列出新路径，被挪走的原角色逃过基线作者检查
 export function changedRoleIds(root, base) {
+  // 关掉 quotePath：否则非 ASCII 路径会被加引号转义，取不出 id
   const out = git(root, [
+    '-c',
+    'core.quotePath=false',
     'diff',
     '--name-only',
     '--no-renames',
