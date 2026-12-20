@@ -7,9 +7,12 @@ export interface BotsState {
   view: BotsView | null;
   /** 读取失败的原因 */
   error: string | null;
+  /** 侧栏里的 Bot 分区是否展开（只在内存里保存，默认展开） */
+  sectionOpen: boolean;
   /** 侧栏里展开了会话列表的 Bot */
   expanded: Readonly<Record<string, boolean>>;
   refresh(): Promise<void>;
+  toggleSection(open?: boolean): void;
   toggle(botId: string, open?: boolean): void;
 }
 
@@ -31,6 +34,7 @@ let requestSeq = 0;
 export const useBotsStore = create<BotsState>()((set) => ({
   view: null,
   error: null,
+  sectionOpen: true,
   expanded: {},
 
   async refresh() {
@@ -39,6 +43,13 @@ export const useBotsStore = create<BotsState>()((set) => ({
     // 过期回包丢弃
     if (request !== requestSeq) return;
     set(result.ok ? { view: result.view, error: null } : { error: result.error });
+  },
+
+  toggleSection(open) {
+    set((state) => {
+      const next = open ?? !state.sectionOpen;
+      return next === state.sectionOpen ? state : { sectionOpen: next };
+    });
   },
 
   toggle(botId, open) {

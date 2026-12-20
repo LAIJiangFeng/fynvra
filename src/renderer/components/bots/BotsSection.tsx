@@ -45,10 +45,12 @@ import { useBotIds } from './useBotIds';
 /** 各工作区的会话列表是否已为 Bot 分区补加载过（整个应用只做一次） */
 let loadedAllWorkspaces = false;
 
-/** 左栏工作区列表下方的「Bot」分区：新建 / 编辑 / 删除 Bot，展开看会话，小助理管理群 */
+/** 左栏顶部的「Bot」分区：新建 / 编辑 / 删除 Bot，展开看会话，小助理管理群 */
 export function BotsSection() {
   const view = useBotsStore((state) => state.view);
   const error = useBotsStore((state) => state.error);
+  const sectionOpen = useBotsStore((state) => state.sectionOpen);
+  const toggleSection = useBotsStore((state) => state.toggleSection);
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
   const t = useT();
@@ -78,38 +80,58 @@ export function BotsSection() {
   }, [anyExpanded, workspaces]);
 
   return (
-    <section className="pb-2">
-      <div className="flex h-10 items-center justify-between pr-2 pl-4">
-        <span className="font-medium text-muted-foreground text-xs">{t('bots.title')}</span>
+    <section className={cn(sectionOpen && 'pb-2')}>
+      <div className="flex h-10 items-center justify-between gap-1 px-2">
+        <button
+          type="button"
+          aria-expanded={sectionOpen}
+          aria-label={t(sectionOpen ? 'bots.collapseSection' : 'bots.expandSection')}
+          onClick={() => toggleSection()}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left font-medium text-muted-foreground text-xs outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn('size-3.5 shrink-0 transition-transform', sectionOpen && 'rotate-90')}
+          />
+          <span className="truncate">{t('bots.title')}</span>
+        </button>
         <Tooltip>
           <TooltipTrigger
             render={<Button variant="ghost" size="icon-xs" aria-label={t('bots.add')} />}
-            onClick={() => setDialog({ bot: null })}
+            onClick={() => {
+              // 收起状态下点「+」，先把分区展开
+              if (!sectionOpen) toggleSection(true);
+              setDialog({ bot: null });
+            }}
           >
             <Plus />
           </TooltipTrigger>
           <TooltipContent>{t('bots.add')}</TooltipContent>
         </Tooltip>
       </div>
-      {error && (
-        <p className="break-all px-4 py-1 text-destructive text-xs">
-          {t('bots.loadFailed', { error })}
-        </p>
+      {sectionOpen && (
+        <>
+          {error && (
+            <p className="break-all px-4 py-1 text-destructive text-xs">
+              {t('bots.loadFailed', { error })}
+            </p>
+          )}
+          {view && view.bots.length === 0 && (
+            <p className="px-4 py-1 text-muted-foreground text-xs">{t('bots.empty')}</p>
+          )}
+          <ul className="flex flex-col gap-0.5 px-2">
+            {view?.bots.map((bot) => (
+              <BotItem
+                key={bot.id}
+                bot={bot}
+                chats={view.chats}
+                onEdit={() => setDialog({ bot })}
+                onGroups={() => setGroupsOpen(true)}
+              />
+            ))}
+          </ul>
+        </>
       )}
-      {view && view.bots.length === 0 && (
-        <p className="px-4 py-1 text-muted-foreground text-xs">{t('bots.empty')}</p>
-      )}
-      <ul className="flex flex-col gap-0.5 px-2">
-        {view?.bots.map((bot) => (
-          <BotItem
-            key={bot.id}
-            bot={bot}
-            chats={view.chats}
-            onEdit={() => setDialog({ bot })}
-            onGroups={() => setGroupsOpen(true)}
-          />
-        ))}
-      </ul>
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
       {groupsOpen && <BotGroupsDialog onClose={() => setGroupsOpen(false)} />}
       <BulkRemoveDialog owns={owns} />

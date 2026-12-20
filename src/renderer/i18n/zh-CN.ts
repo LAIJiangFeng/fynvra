@@ -2068,6 +2068,8 @@ export const zhCN = {
     loadFailed: '读取 Bot 失败：{error}',
     builtin: '内置',
     defaultName: '小助理',
+    expandSection: '展开 Bot 分区',
+    collapseSection: '收起 Bot 分区',
     expandSessions: '展开 {name} 的会话',
     collapseSessions: '收起 {name} 的会话',
     moreActions: '{name} 的更多操作',

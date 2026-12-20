@@ -11,6 +11,7 @@ type Row = { session: SessionSummary; title?: string };
 
 const data = vi.hoisted(() => ({
   view: null as BotsView | null,
+  sectionOpen: true,
   expanded: {} as Record<string, boolean>,
   workspaces: [] as Array<{ id: string; name: string }>,
   lists: {} as Record<string, SessionSummary[]>,
@@ -35,7 +36,9 @@ vi.mock('@/stores/bots', () => {
   const state = () => ({
     view: data.view,
     error: null,
+    sectionOpen: data.sectionOpen,
     expanded: data.expanded,
+    toggleSection: () => {},
     toggle: () => {},
     refresh: async () => {},
   });
@@ -104,6 +107,7 @@ function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummar
 }
 
 beforeEach(() => {
+  data.sectionOpen = true;
   data.expanded = {};
   data.workspaces = [{ id: 'ws', name: 'repo' }];
   data.lists = {};
