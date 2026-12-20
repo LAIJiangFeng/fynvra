@@ -137,6 +137,56 @@ describe('validateRoleManifest', () => {
     expect(result.ok && result.manifest).not.toHaveProperty('extra');
   });
 
+  it('可选字段缺省当空值，不拒绝', () => {
+    const result = validateRoleManifest({
+      schemaVersion: 1,
+      id: 'fullstack-dev-3f9a1c',
+      version: '1.0.0',
+      name: '最小角色',
+      author: 'someone',
+      role: {
+        tools: 'readonly',
+        approvalMode: 'supervised',
+        mcpServers: [
+          { name: 'a', transport: 'stdio', command: 'uvx' },
+          { name: 'b', transport: 'sse', url: 'https://x.test/sse' },
+        ],
+      },
+    });
+    expect(result).toEqual({
+      ok: true,
+      manifest: {
+        schemaVersion: 1,
+        id: 'fullstack-dev-3f9a1c',
+        version: '1.0.0',
+        name: '最小角色',
+        description: '',
+        author: 'someone',
+        changelog: '',
+        role: {
+          tools: 'readonly',
+          approvalMode: 'supervised',
+          skills: [],
+          mcpServers: [
+            { name: 'a', transport: 'stdio', command: 'uvx', args: [], envKeys: [] },
+            { name: 'b', transport: 'sse', url: 'https://x.test/sse', headerKeys: [] },
+          ],
+          plugins: [],
+        },
+      },
+    });
+  });
+
+  it('MCP 的 args 允许重复', () => {
+    const issues = issuesOf((m) => (server(m, 0).args = ['-y', '-p', 'a', '-p', 'b', 'cmd']));
+    expect(issues).toEqual([]);
+  });
+
+  it('插件来源重复时报错', () => {
+    const issues = issuesOf((m) => (m.role.plugins = [{ source: 'npm:a' }, { source: 'npm:a' }]));
+    expect(issues.map((issue) => issue.field)).toEqual(['role.plugins[1].source']);
+  });
+
   it('非对象直接失败', () => {
     expect(validateRoleManifest('x')).toEqual({
       ok: false,

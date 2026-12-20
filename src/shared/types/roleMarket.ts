@@ -396,9 +396,12 @@ export function validateRoleManifest(raw: unknown): RoleManifestResult {
   if (!isRoleMarketId(record.id)) issues.add('id', 'must be a role market id');
   if (!isRoleMarketVersion(record.version)) issues.add('version', 'must be x.y.z[-pre]');
   const name = checkText(issues, record, 'name', 1, 60);
-  const description = checkText(issues, record, 'description', 0, 1000);
+  // description / changelog 可选，缺省当空串（与注册表一致）
+  const description =
+    record.description === undefined ? '' : checkText(issues, record, 'description', 0, 1000);
   const author = checkText(issues, record, 'author', 1, 100);
-  const changelog = checkText(issues, record, 'changelog', 0, 2000);
+  const changelog =
+    record.changelog === undefined ? '' : checkText(issues, record, 'changelog', 0, 2000);
 
   const role = asRecord(record.role);
   if (!role) {
@@ -471,7 +474,10 @@ export function validateRoleManifest(raw: unknown): RoleManifestResult {
       );
       return null;
     }
-    if (sources.has(source)) return null;
+    if (sources.has(source)) {
+      issues.add(`${field}.source`, 'duplicate plugin source');
+      return null;
+    }
     sources.add(source);
     return { source };
   });
