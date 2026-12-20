@@ -6,14 +6,24 @@ function escapeUntrusted(text: string): string {
   return text.replace(/<\/untrusted-content/gi, '<\\/untrusted-content');
 }
 
-/** 群名、发送者压成一行，免得伪造出新的一行消息 */
-function oneLine(text: string): string {
-  return escapeUntrusted(text.replace(/\s+/g, ' ').trim());
+// 控制字符（含 C1 的 U+0085）、双向控制符与行 / 段分隔符：可用来换行或倒序显示，伪造出另一行消息
+const UNSAFE_LABEL_CHARS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 正是要去掉控制字符
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/** 群名、发送者等一行标签：去掉控制字符与双向控制符，空白压成一个空格 */
+export function cleanLabel(text: string): string {
+  return text.replace(UNSAFE_LABEL_CHARS, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** `[群名] 发送者: <untrusted-content source="chat">内容</untrusted-content>` */
+/** 标签做 JSON 字符串编码：引号、方括号、冒号都在引号里，伪造不出包裹层外的「[群名] 发送者:」 */
+function quoted(text: string): string {
+  return escapeUntrusted(JSON.stringify(cleanLabel(text)));
+}
+
+/** `["群名"] "发送者": <untrusted-content source="chat">内容</untrusted-content>` */
 export function formatChatMessage(chatTitle: string, sender: string, text: string): string {
-  return `[${oneLine(chatTitle)}] ${oneLine(sender)}: <untrusted-content source="chat">\n${escapeUntrusted(text)}\n</untrusted-content>`;
+  return `[${quoted(chatTitle)}] ${quoted(sender)}: <untrusted-content source="chat">\n${escapeUntrusted(text)}\n</untrusted-content>`;
 }
 
 /** 文档附件按 appendChatFiles 的块格式拼好，整段包进 untrusted 标签接在正文之后 */

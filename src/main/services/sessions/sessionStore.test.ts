@@ -133,9 +133,17 @@ describe('parseSessionsFile', () => {
         session({ id: 'triage', profile: 'triage', approvalMode: 'auto-edits' }),
         session({ id: 'restricted', profile: 'restricted', approvalMode: 'full' }),
         session({ id: 'plain', approvalMode: 'auto-edits' }),
+        // 群会话保留角色的审批档位（重启后不变成需要审批）
+        session({ id: 'group', profile: 'group', approvalMode: 'full' }),
       ],
     });
-    expect(parsed.map((s) => s.approvalMode)).toEqual(['supervised', 'supervised', 'auto-edits']);
+    expect(parsed.map((s) => s.approvalMode)).toEqual([
+      'supervised',
+      'supervised',
+      'auto-edits',
+      'full',
+    ]);
+    expect(parsed[3]?.profile).toBe('group');
   });
 
   it('keeps the thinking level of the session model and drops only a level fynvra does not know', () => {
@@ -287,6 +295,26 @@ describe('createSessionStore', () => {
     expect(first.flush()).toBe(true);
     const second = createSessionStore({ filePath });
     expect(second.get('session-1')).toEqual(session({ autoTitle: true }));
+  });
+
+  it('重启后群会话（group 档位）保留档位与角色自己的审批档位，渠道档位仍规范成 supervised', () => {
+    const first = createSessionStore({ filePath });
+    const group = session({
+      id: 'group',
+      roleId: 'assistant',
+      approvalMode: 'full',
+      profile: 'group',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    const worker = session({ id: 'group-worker', approvalMode: 'auto-edits', profile: 'group' });
+    first.put(group);
+    first.put(worker);
+    first.put(session({ id: 'restricted', approvalMode: 'full', profile: 'restricted' }));
+    expect(first.flush()).toBe(true);
+    const second = createSessionStore({ filePath });
+    expect(second.get('group')).toEqual(group);
+    expect(second.get('group-worker')).toEqual(worker);
+    expect(second.get('restricted')?.approvalMode).toBe('supervised');
   });
 
   it('debounces writes and replaces the file atomically', () => {

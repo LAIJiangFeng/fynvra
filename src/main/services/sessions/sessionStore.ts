@@ -196,9 +196,15 @@ function parseStoredSession(raw: unknown): StoredSession | null {
   }
   // 档位读不懂就丢整条：退成普通会话会放开安全边界
   if (record.profile !== undefined) {
-    if (record.profile !== 'triage' && record.profile !== 'restricted') return null;
-    // 档位会话的审批由档位规则决定，记录里的档位只作兜底：一律规范成最严格的 supervised
-    session = { ...session, profile: record.profile, approvalMode: 'supervised' };
+    if (record.profile === 'group') {
+      // 群会话的护栏与审批档位无关：保留角色的审批档位（内置 assistant 是 full）
+      session = { ...session, profile: 'group' };
+    } else if (record.profile !== 'triage' && record.profile !== 'restricted') {
+      return null;
+    } else {
+      // 档位会话的审批由档位规则决定，记录里的档位只作兜底：一律规范成最严格的 supervised
+      session = { ...session, profile: record.profile, approvalMode: 'supervised' };
+    }
   }
   // Bot 归属读不懂就丢整条：退成普通会话会让群会话在桌面端变成可写
   if (record.bot !== undefined) {

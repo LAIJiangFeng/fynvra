@@ -107,8 +107,8 @@ export const BOTS_API: Record<string, ApiMethod> = {
       }
       return { connected: record.connected, ...(error ? { error } : {}) };
     },
-    run: (ctx, status) => {
-      service(ctx).setStatus(ctx.pluginId, status);
+    run: async (ctx, status) => {
+      await service(ctx).setStatus(ctx.pluginId, status);
       return null;
     },
   }),

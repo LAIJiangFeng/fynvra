@@ -185,6 +185,9 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
               profile: spec.profile,
               triageHost: triageHost ?? null,
               ...(spec.profileLanguage ? { profileLanguage: spec.profileLanguage } : {}),
+              ...(spec.groupSensitivePaths
+                ? { groupSensitivePaths: spec.groupSensitivePaths }
+                : {}),
             }
           : {}),
         // 项目记忆：只有 spec 带了、不是档位会话且有宿主时才装配

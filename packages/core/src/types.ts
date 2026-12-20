@@ -123,8 +123,11 @@ export interface BotCandidate {
   lastSeenAt: number;
 }
 
-/** 会话档位（渠道插件会话，如群反馈值班）：triage 分诊、restricted 受限值班与其 worker。 */
-export type SessionProfile = 'triage' | 'restricted';
+/**
+ * 会话档位（只由 Main 写入）：triage 分诊、restricted 受限值班与其 worker（渠道插件会话）；
+ * group 是小助理的群会话与它派出的 worker：照常用角色能力，加安全提示词与执行兜底，审批档位取角色自己的。
+ */
+export type SessionProfile = 'triage' | 'restricted' | 'group';
 
 /** 任务状态。合法迁移见 `canTransitionTask`。 */
 export type TaskStatus =
