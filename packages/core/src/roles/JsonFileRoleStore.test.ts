@@ -121,6 +121,21 @@ describe('JsonFileRoleStore', () => {
     expect(await createStore().get(original.id)).toEqual(original);
   });
 
+  it('内置 assistant 可覆盖、保存默认模板即恢复，不能删除', async () => {
+    const original = getBuiltinRole('assistant') as Role;
+    const store = createStore();
+    await store.save({ ...original, systemPrompt: '只答问题', approvalMode: 'supervised' });
+    expect(await createStore().get('assistant')).toMatchObject({
+      systemPrompt: '只答问题',
+      approvalMode: 'supervised',
+      builtin: true,
+    });
+    await store.save(original);
+    expect(await createStore().get('assistant')).toEqual(original);
+    expect((await store.remove('assistant')).ok).toBe(false);
+    expect(await createStore().get('assistant')).toEqual(original);
+  });
+
   it('损坏的内置覆盖文件回退默认并报告，不影响自定义角色', async () => {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'orchestrator.json'), '{ broken');

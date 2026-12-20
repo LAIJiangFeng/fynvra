@@ -66,6 +66,12 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     if (session) session.status = 'idle';
     emitEvent(sessionId, { type: 'agent_settled', aborted: false });
   };
+  /** 同 agentHost.setStatus(idle)：只通知 activity，不发 agent_settled（如手动压缩结束时的 finishRecovery） */
+  const setIdle = (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (session) session.status = 'idle';
+    for (const observer of observers) observer.activity?.(sessionId, 'idle');
+  };
   let nextId = 0;
   const agentHost = {
     create: vi.fn(
@@ -159,6 +165,8 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     roles,
     workspaces,
     emit,
+    emitEvent,
+    setIdle,
     onChanged,
     log,
     filePath,
@@ -255,6 +263,16 @@ describe('小助理与插件', () => {
     expect(view.candidates.map((item) => item.pluginId)).toEqual([OTHER_PLUGIN]);
     expect(view.connectors[0]).toEqual({ pluginId: PLUGIN, name: 'Feishu', connected: false });
     expect(view.connectors[1]?.connected).toBe(true);
+  });
+
+  it('两个连接器同时启动也只建一个小助理', async () => {
+    const t = setup();
+    await Promise.all([
+      t.service.pluginStarted(PLUGIN, ['bot']),
+      t.service.pluginStarted(OTHER_PLUGIN, ['bot']),
+    ]);
+    expect((await t.service.view()).bots.map((bot) => bot.id)).toEqual(['assistant']);
+    expect(JSON.parse(await readFile(t.filePath, 'utf8')).bots).toHaveLength(1);
   });
 
   it('插件进程退出后连接状态清空', async () => {
@@ -394,6 +412,63 @@ describe('群消息', () => {
     expect(replyText(t, 1)).toBe('回复里可能包含密钥，已拦截。');
   });
 
+  it('两个插件的同名群各自开会话，回复只推给消息来源的插件', async () => {
+    const t = setup({ autoReply: (text) => (text.includes('[飞书群]') ? 'A' : 'B') });
+    await ready(t);
+    await t.service.inbound(OTHER_PLUGIN, message({ chatTitle: 'TG 群' }), '/data');
+    await t.service.allowCandidate({ pluginId: OTHER_PLUGIN, chatId: 'g1' });
+    await t.service.inbound(PLUGIN, message({ chatTitle: '飞书群', messageId: 'f1' }), '/data');
+    await t.service.inbound(
+      OTHER_PLUGIN,
+      message({ chatTitle: 'TG 群', messageId: 't1' }),
+      '/data'
+    );
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replies(t)).toEqual([
+      [PLUGIN, 'bots.reply', { chatId: 'g1', replyToMessageId: 'f1', text: 'A' }],
+      [OTHER_PLUGIN, 'bots.reply', { chatId: 'g1', replyToMessageId: 't1', text: 'B' }],
+    ]);
+    expect(t.sessions.map((session) => session.bot?.chat)).toEqual([
+      { pluginId: PLUGIN, chatId: 'g1' },
+      { pluginId: OTHER_PLUGIN, chatId: 'g1' },
+    ]);
+  });
+
+  it('模型临时报错、同轮自动重试成功：按成功处理，回最后一段助手文字', async () => {
+    const t = setup();
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    // agent-runtime 归一化后的 transient 重试序列：失败那次的 message_end 带 errorMessage，
+    // 之后的成功响应清掉暂存错误，结算时没有 error 事件（normalize.ts、ARCHITECTURE「事件归一化」）
+    t.emitEvent(t.rounds[0]?.sessionId ?? '', {
+      type: 'message_end',
+      role: 'assistant',
+      text: '',
+      stopReason: 'error',
+      errorMessage: '529 overloaded',
+    });
+    t.rounds[0]?.reply('改好了');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('改好了');
+  });
+
+  it('群会话正在手动压缩（running，结束时只回到 idle、没有 agent_settled）：空闲后照常投递', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    const group = t.sessions[0];
+    // 桌面端对群会话点了「立即压缩上下文」：agentHost.compact 置 running，finishRecovery 只把状态改回 idle
+    if (group) group.status = 'running';
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(1);
+    t.setIdle(group?.id ?? '');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('ok');
+  });
+
   it('串行：第二条（另一个群）等第一条这一轮结束后才投递', async () => {
     const t = setup();
     await ready(t, ['g1', 'g2']);
@@ -475,6 +550,21 @@ describe('群消息', () => {
     // 回退到 assistant：复用最早那个 assistant 群会话
     expect(t.sessions).toHaveLength(2);
     expect(t.rounds[2]?.sessionId).toBe(t.sessions[0]?.id);
+  });
+
+  it('换工作区后下一条群消息开新会话，旧会话保留', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    await t.service.update({ id: 'assistant', workspaceId: 'ws-2' });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.sessions.map((session) => [session.workspaceId, session.cwd])).toEqual([
+      ['ws-1', '/home/ann/repo'],
+      ['ws-2', '/home/ann/docs'],
+    ]);
+    expect(t.rounds[1]?.sessionId).toBe(t.sessions[1]?.id);
   });
 });
 

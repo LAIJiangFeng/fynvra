@@ -30,6 +30,12 @@ describe('parseAppPluginManifest', () => {
     });
   });
 
+  it('fynvra 词表含 bot（连接器 API），channel 保留', () => {
+    expect(
+      parseAppPluginManifest(manifest({ permissions: ['bot', 'channel'] }))?.permissions
+    ).toEqual(['channel', 'bot']);
+  });
+
   it('kind 不对、host.main 缺失 / 越界 / 反斜杠 / 非 js 时为 null', () => {
     for (const patch of [
       { kind: undefined },
