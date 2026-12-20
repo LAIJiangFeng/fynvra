@@ -580,6 +580,18 @@ describe('validateRolePackage：文件名规则', () => {
     expect(fieldsOf(['skills/a/console.md', 'skills/a/.hidden', 'skills/a/com10'])).toEqual([]);
   });
 
+  it('注册表最终版保留名：上标数字、CONIN$ / CONOUT$、点前带空格', () => {
+    for (const name of ['COM¹', 'lpt³.txt', 'CONIN$', 'conout$.md', 'con .md', 'nul  ']) {
+      expect(fieldsOf([`skills/a/${name}`])).toEqual([`skills/a/${name}`]);
+    }
+    expect(fieldsOf(['skills/a/conin.md', 'skills/a/com0'])).toEqual([]);
+  });
+
+  it('重名按 NFC 规整后转大写比较：σ / ς、NFC / NFD 也算重名', () => {
+    expect(fieldsOf(['skills/a/σ.md', 'skills/a/ς.md'])).toEqual(['skills/a/ς.md']);
+    const nfd = 'skills/a/e\u0301.md';
+    expect(fieldsOf(['skills/a/\u00e9.md', nfd])).toEqual([nfd]);
+  });
   it('整个包里路径不分大小写重名也拒绝', () => {
     expect(fieldsOf(['skills/a/Notes.md', 'skills/a/notes.md'])).toEqual(['skills/a/notes.md']);
     expect(fieldsOf(['skills/a/x/y.md', 'skills/a/X/y.md'])).toEqual(['skills/a/X/y.md']);

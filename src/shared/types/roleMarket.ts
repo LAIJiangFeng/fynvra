@@ -522,7 +522,12 @@ export function formatRoleManifestIssues(issues: readonly RoleManifestIssue[]): 
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 文件名不许含控制字符，匹配它们正是用途
 const BAD_NAME_CHARS = /[\\:*?"<>|\u0000-\u001f\u007f]/;
-const RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const RESERVED_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i;
+
+/** 不分大小写比较包内路径的键：NFC 规整后转大写（与注册表一致，σ / ς、NFC / NFD 也算重名） */
+export function rolePackagePathKey(path: string): string {
+  return path.normalize('NFC').toUpperCase();
+}
 
 /**
  * 包内的文件名 / 目录名在各平台都能落盘：非空，不含 `\ : * ? " < > |` 与控制字符，不是 Windows 保留名，
@@ -561,7 +566,7 @@ export function validateRolePackage(
       issues.add(path, 'invalid file or directory name');
       continue;
     }
-    const key = path.toLowerCase();
+    const key = rolePackagePathKey(path);
     if (seen.has(key)) {
       issues.add(path, 'duplicate path (case-insensitive)');
       continue;

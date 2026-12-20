@@ -645,7 +645,11 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
       const taken = (name: string) =>
         registered.some((entry: SkillEntry) => entry.name.toLowerCase() === name.toLowerCase());
       const base = read.manifest.name.trim() || dir;
-      const name = taken(base) ? `${base} (${manifest.id})` : base;
+      // 与已有技能或本角色先装的技能同名时依次试「名称 (市场id)」「名称 (市场id 2)」…（同 mcpRegistry 的 uniqueName）
+      let name = base;
+      for (let n = 1; taken(name); n += 1) {
+        name = `${base} (${manifest.id}${n === 1 ? '' : ` ${n}`})`;
+      }
       const { added, skipped } = await deps.skills.add([
         {
           name,

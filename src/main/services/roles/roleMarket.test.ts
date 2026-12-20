@@ -485,6 +485,27 @@ describe('安装', () => {
     return market;
   }
 
+  it('多个技能与已有技能同名：依次加「(市场id)」「(市场id 2)」…，不会装失败', async () => {
+    await skills.add([{ name: 'review', path: join(dir, 'mine') }]);
+    const skill = (body: string) => `---\nname: review\ndescription: d\n---\n${body}`;
+    const zip = roleZip(
+      '1.0.0',
+      { 'skills/b/SKILL.md': skill('b'), 'skills/c/SKILL.md': skill('c') },
+      manifest('1.0.0', (m) => {
+        (m.role as Record<string, unknown>).skills = ['review', 'b', 'c'];
+      })
+    );
+    publish([{ version: '1.0.0', zip }]);
+    const market = create();
+    await market.refresh();
+    expect(await install(market)).toMatchObject({ ok: true });
+    expect((await skills.list()).map((entry) => entry.name)).toEqual([
+      'review',
+      `review (${ID})`,
+      `review (${ID} 2)`,
+      `review (${ID} 3)`,
+    ]);
+  });
   it('技能 → MCP → 插件 → 角色：原样保留工具策略与审批档位，记下市场 id', async () => {
     // 用户自己的同名技能和同命令的 MCP
     await skills.add([{ name: 'review', path: join(dir, 'mine') }]);

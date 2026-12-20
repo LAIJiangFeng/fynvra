@@ -24,6 +24,7 @@ import {
   type RolePublishIssue,
   type RolePublishOutcome,
   type RolePublishPreview,
+  rolePackagePathKey,
   rolePublishVersionError,
   roleSkillDirNames,
   validateRoleManifest,
@@ -160,11 +161,11 @@ async function scanSkill(
         scan.issues.push({ code: 'skillBadName', ref, detail: relPath });
         continue;
       }
-      if (seen.has(relPath.toLowerCase())) {
+      if (seen.has(rolePackagePathKey(relPath))) {
         scan.issues.push({ code: 'skillCaseConflict', ref, detail: relPath });
         continue;
       }
-      seen.add(relPath.toLowerCase());
+      seen.add(rolePackagePathKey(relPath));
       const stat = await lstat(child);
       if (stat.isDirectory()) {
         scan.dirs += 1;
