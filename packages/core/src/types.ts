@@ -44,6 +44,8 @@ export interface Role {
   tools: ToolPolicy;
   /** 审批档位。 */
   approvalMode: ApprovalMode;
+  /** 从角色市场安装时记下的市场 id 与版本；导出和复制时去掉。 */
+  market?: { id: string; version: string };
 }
 
 /**
