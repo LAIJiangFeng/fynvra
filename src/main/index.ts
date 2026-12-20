@@ -8,7 +8,12 @@ import { app, BrowserWindow, dialog, session } from 'electron';
 import appIcon from '../../resources/icon.png?asset';
 import { configureMainLocale, translate } from './i18n';
 import { registerIpcHandlers } from './ipc';
-import { getAppPluginRuntime, shutdownAppPlugins, startAppPlugins } from './ipc/appPlugins';
+import {
+  getAppPluginRuntime,
+  getAppPluginService,
+  shutdownAppPlugins,
+  startAppPlugins,
+} from './ipc/appPlugins';
 import { disposeAllBrowsers } from './ipc/browser';
 import { getGitSetup } from './ipc/git';
 import { getMemoryService } from './ipc/memory';
@@ -21,6 +26,9 @@ import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/worksp
 import { connectOrchestration } from './services/agentHost/connectOrchestration';
 import { installCoordinatorWake } from './services/agentHost/coordinatorWake';
 import { installSessionWatchdog } from './services/agentHost/watchdog';
+import { setBotService } from './services/bots/instance';
+import { createBotService } from './services/bots/service';
+import { createBotStore } from './services/bots/store';
 import { createCleanCheckout } from './services/channels/cleanCheckout';
 import { createChannelHost } from './services/channels/host';
 import { setChannelHost } from './services/channels/instance';
@@ -223,6 +231,24 @@ if (!app.requestSingleInstanceLock()) {
       });
       setChannelHost(channelHost);
       setPullRequestBodyExtension('channel', (taskId) => channelHost.pullRequestNote(taskId));
+      // Bot：自建 Bot 的桌面会话，以及连接器插件交来的群消息（只由内置小助理处理）
+      const botService = createBotService({
+        store: createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') }),
+        agentHost,
+        sessions: () => getSessionStore().all(),
+        workspaces: getWorkspaceService(),
+        roles: getRoleStore(),
+        connectors: async () =>
+          (await getAppPluginService().list())
+            .filter((record) => record.permissions.includes('bot'))
+            .map((record) => ({ id: record.id, name: record.name })),
+        knownSecrets: collectAppSecrets,
+        localInfo,
+        emit: (pluginId, event, payload) => getAppPluginRuntime().emit(pluginId, event, payload),
+        onChanged: () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED),
+        attachments: getSessionAttachments(),
+      });
+      setBotService(botService);
 
       // 会话守护（默认关闭）：主 agent 出错或卡住时自动恢复
       installSessionWatchdog({
@@ -237,6 +263,9 @@ if (!app.requestSingleInstanceLock()) {
       await channelHost
         .start()
         .catch((error: unknown) => console.error('[fynvra] 渠道宿主启动失败', error));
+      await botService
+        .load()
+        .catch((error: unknown) => console.error('[fynvra] Bot 数据读取失败', error));
       startProjectMemory();
       agentHost.start();
       // 启动后台静默校验官方 pi CLI 登录态（带 --no-refresh，不阻塞应用主流程启动）

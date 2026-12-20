@@ -1,0 +1,98 @@
+import { IPC_CHANNELS } from '@shared/types/ipc';
+import { describe, expect, it, vi } from 'vitest';
+import type { BotService } from '../services/bots/service';
+
+vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+
+const { createBotHandlers } = await import('./bots');
+
+function fakeService() {
+  return {
+    view: vi.fn(async () => ({ bots: [], chats: [], candidates: [], connectors: [] })),
+    create: vi.fn(async () => ({ ok: true })),
+    update: vi.fn(async () => ({ ok: true })),
+    remove: vi.fn(async () => ({ ok: true })),
+    allowCandidate: vi.fn(async () => ({ ok: true })),
+    ignoreCandidate: vi.fn(async () => ({ ok: true })),
+    setChatActive: vi.fn(async () => ({ ok: true })),
+    removeChat: vi.fn(async () => ({ ok: true })),
+    openSession: vi.fn(async () => ({ ok: true })),
+    newSession: vi.fn(async () => ({ ok: true })),
+  };
+}
+
+function setup() {
+  const service = fakeService();
+  const handlers = createBotHandlers(() => service as unknown as BotService);
+  return { service, invoke: (channel: string, raw?: unknown) => handlers[channel]?.(raw) };
+}
+
+describe('bots IPC', () => {
+  it('注册了全部 bots 请求通道（不含推送）', () => {
+    const handlers = createBotHandlers(() => undefined);
+    const expected = Object.entries(IPC_CHANNELS)
+      .filter(([name]) => name.startsWith('BOTS_') && name !== 'BOTS_CHANGED')
+      .map(([, channel]) => channel)
+      .sort();
+    expect(Object.keys(handlers).sort()).toEqual(expected);
+  });
+
+  it('合法入参收窄后交给服务', async () => {
+    const { service, invoke } = setup();
+    expect(await invoke(IPC_CHANNELS.BOTS_LIST)).toMatchObject({ ok: true, view: { bots: [] } });
+    await invoke(IPC_CHANNELS.BOTS_CREATE, {
+      name: ' Docs ',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    expect(service.create).toHaveBeenCalledWith({
+      name: 'Docs',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: null });
+    expect(service.update).toHaveBeenCalledWith({ id: 'assistant', workspaceId: null });
+    await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
+    expect(service.remove).toHaveBeenCalledWith('bot-1');
+    await invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g', active: false });
+    expect(service.setChatActive).toHaveBeenCalledWith({
+      pluginId: 'p',
+      chatId: 'g',
+      active: false,
+    });
+    await invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, { pluginId: 'p', chatId: 'g' });
+    expect(service.allowCandidate).toHaveBeenCalledWith({ pluginId: 'p', chatId: 'g' });
+    await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
+    expect(service.openSession).toHaveBeenCalledWith('assistant');
+  });
+
+  it('拒绝多余键、非法值与空改动，不调服务', async () => {
+    const { service, invoke } = setup();
+    const bad: [string, unknown][] = [
+      [IPC_CHANNELS.BOTS_LIST, { x: 1 }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', builtin: true }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: '  ', roleId: 'worker' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant' }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
+      [IPC_CHANNELS.BOTS_REMOVE, 'bot-1'],
+      [IPC_CHANNELS.BOTS_REMOVE, { id: 'a/b' }],
+      [IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g' }],
+      [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
+      [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
+      [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
+    ];
+    for (const [channel, raw] of bad) {
+      expect(await invoke(channel, raw)).toMatchObject({ ok: false });
+    }
+    for (const fn of Object.values(service)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('服务未接线时返回错误', async () => {
+    const handlers = createBotHandlers(() => undefined);
+    expect(await handlers[IPC_CHANNELS.BOTS_LIST]?.(undefined)).toMatchObject({ ok: false });
+  });
+});

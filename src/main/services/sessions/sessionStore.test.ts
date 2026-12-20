@@ -109,6 +109,24 @@ describe('parseSessionsFile', () => {
     expect(parsed[2]).not.toHaveProperty('profile');
   });
 
+  it('keeps the bot field (with or without chat) and drops sessions whose bot field is unreadable', () => {
+    const desk = session({ id: 'desk', bot: { id: 'assistant' } });
+    const group = session({
+      id: 'group',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } },
+    });
+    const parsed = parseSessionsFile({
+      sessions: [
+        desk,
+        group,
+        { ...session({ id: 'bad1' }), bot: 'assistant' },
+        { ...session({ id: 'bad2' }), bot: { id: 'assistant', chat: { pluginId: 'p' } } },
+        { ...session({ id: 'extra' }), bot: { id: 'b', note: 'x' } },
+      ],
+    });
+    expect(parsed).toEqual([desk, group, session({ id: 'extra', bot: { id: 'b' } })]);
+  });
+
   it('normalizes the approval mode of profile sessions to supervised', () => {
     const parsed = parseSessionsFile({
       sessions: [

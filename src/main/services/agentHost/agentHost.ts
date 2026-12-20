@@ -8,6 +8,7 @@ import type {
   FynvraSessionEvent,
   FynvraSessionEventBody,
   Role,
+  SessionBotRef,
   SessionProfile,
   ThinkingLevel,
   Workflow,
@@ -247,6 +248,10 @@ export interface CreateSessionInput {
   workspaceId: string;
   roleId: string;
   model?: SessionModelRef;
+  /** Main 内部（Bot 服务）用：会话归属的 Bot；IPC 入参不接受 */
+  bot?: SessionBotRef;
+  /** Main 内部用：固定标题（不再按第一条消息自动取名）；IPC 入参不接受 */
+  title?: string;
 }
 
 export interface TelegramHostDeps {
@@ -2669,14 +2674,15 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         id: newId(),
         workspaceId: workspace.id,
         roleId: role.id,
-        title: role.name,
+        title: input.title ?? role.name,
         cwd: workspace.repoPath,
         status: 'idle',
         createdAt: time,
         updatedAt: time,
         model,
         approvalMode: role.approvalMode,
-        autoTitle: true,
+        ...(input.title === undefined ? { autoTitle: true } : {}),
+        ...(input.bot ? { bot: input.bot } : {}),
       };
       deps.store.put(stored);
       deps.lastModels?.set(workspace.id, model);

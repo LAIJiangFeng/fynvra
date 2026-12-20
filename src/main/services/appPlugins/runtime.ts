@@ -48,6 +48,10 @@ export interface AppPluginRuntimeDeps {
   /** 读包里清单的 host.main；读不到返回 null */
   readMain: (record: AppPluginRecord) => Promise<string | null>;
   onChanged: () => void;
+  /** 进程已启动（Bot 服务据此创建小助理）；抛错只记日志 */
+  onLaunched?: (record: AppPluginRecord) => void | Promise<void>;
+  /** 进程已退出（含主动停止与崩溃） */
+  onExited?: (id: string) => void;
   methods?: Readonly<Record<string, ApiMethod>>;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -110,6 +114,8 @@ export function createAppPluginRuntime(deps: AppPluginRuntimeDeps): AppPluginRun
     entryPathOf,
     readMain,
     onChanged,
+    onLaunched,
+    onExited,
     methods = API_METHODS,
     env = process.env,
     now = Date.now,
@@ -196,6 +202,7 @@ export function createAppPluginRuntime(deps: AppPluginRuntimeDeps): AppPluginRun
       connection.close('plugin process exited');
       if (running.get(id) === entry) running.delete(id);
       markExited();
+      onExited?.(id);
       if (entry.stopping || shuttingDown) {
         onChanged();
         return;
@@ -209,6 +216,11 @@ export function createAppPluginRuntime(deps: AppPluginRuntimeDeps): AppPluginRun
       dataDir,
     });
     onChanged();
+    try {
+      await onLaunched?.(record);
+    } catch (error) {
+      log(id, 'error', `launch hook failed: ${String(error)}`);
+    }
   }
 
   /** 启动前就失败（清单缺失等）：直接停用并记原因，不重试 */
