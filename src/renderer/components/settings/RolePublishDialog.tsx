@@ -76,12 +76,13 @@ function PublishLoader({
   }, [marketPublishCheck, roleId]);
 
   const check = result && 'check' in result ? result.check : null;
-  if (check?.preview && check.issues.length === 0) {
+  if (check?.preview && check.digest && check.issues.length === 0) {
     return (
       <PublishForm
         roleId={roleId}
         check={check}
         preview={check.preview}
+        digest={check.digest}
         onBusyChange={onBusyChange}
       />
     );
@@ -145,11 +146,14 @@ function PublishForm({
   roleId,
   check,
   preview,
+  digest,
   onBusyChange,
 }: {
   roleId: string;
   check: RolePublishCheck;
   preview: RolePublishPreview;
+  /** 可发布检查的摘要，原样传回 Main 比对 */
+  digest: string;
   onBusyChange: (busy: boolean) => void;
 }) {
   const marketPublish = useRolesStore((state) => state.marketPublish);
@@ -160,7 +164,7 @@ function PublishForm({
   const [changelog, setChangelog] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ReactNode>(null);
+  const [error, setError] = useState<{ text: string; issues: RolePublishIssue[] } | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const t = useT();
@@ -180,7 +184,7 @@ function PublishForm({
     setBusy(true);
     onBusyChange(true);
     setError(null);
-    const result = await marketPublish({ roleId, version: trimmed, changelog, asNew });
+    const result = await marketPublish({ roleId, version: trimmed, changelog, asNew, digest });
     setBusy(false);
     onBusyChange(false);
     if (result.ok) {
@@ -188,21 +192,15 @@ function PublishForm({
       setWarning(result.warning ?? null);
       return;
     }
-    setError(
-      <>
-        {result.step
-          ? t('settings.roles.publish.failedAt', {
-              step: stepLabel(result.step),
-              error: result.error,
-            })
-          : t('settings.roles.publish.failed', { error: result.error })}
-        {result.issues && result.issues.length > 0 && (
-          <span className="mt-1 block">
-            {result.issues.map((issue) => publishIssueText(issue, t)).join('；')}
-          </span>
-        )}
-      </>
-    );
+    setError({
+      text: result.step
+        ? t('settings.roles.publish.failedAt', {
+            step: stepLabel(result.step),
+            error: result.error,
+          })
+        : t('settings.roles.publish.failed', { error: result.error }),
+      issues: result.issues ?? [],
+    });
   };
 
   if (url) {
@@ -304,9 +302,10 @@ function PublishForm({
 
       {error && (
         <InlineMessage tone="error" className="break-all">
-          {error}
+          {error.text}
         </InlineMessage>
       )}
+      {error && error.issues.length > 0 && <IssueList issues={error.issues} />}
       {busy && (
         <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
           <Loader2 className="size-4 animate-spin" />

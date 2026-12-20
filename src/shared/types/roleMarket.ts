@@ -773,6 +773,14 @@ export type RolePublishIssueCode =
   | 'promptTooLarge'
   | 'modelInvalid'
   | 'tooMany'
+  /** 技能里有常见的密钥文件名（.env、*.pem、id_rsa、.npmrc…），detail 是相对路径 */
+  | 'secretFile'
+  /** 发布内容里可能有密钥；detail 是位置（`role.json`、`skills/…` 或 `PR`），不带命中的值 */
+  | 'secretContent'
+  /** 发布内容里有本机路径、主机名等本机信息；detail 同上 */
+  | 'localInfo'
+  /** MCP 地址、参数或 git 插件来源的 URL 带账号密码；ref 是 MCP 或插件名 */
+  | 'urlCredentials'
   /** 兜底：契约校验没通过的字段，detail 是字段路径 */
   | 'field';
 
@@ -809,6 +817,8 @@ export interface RolePublishCheck {
   issues: RolePublishIssue[];
   /** 只在 issues 为空时有 */
   preview?: RolePublishPreview;
+  /** 只在 issues 为空时有：确认内容的摘要，发布时原样传回，Main 重算不一致就拒绝 */
+  digest?: string;
 }
 
 export interface RolePublishInput {
@@ -817,6 +827,8 @@ export interface RolePublishInput {
   changelog: string;
   /** true：生成新的市场 id，作为新角色发布 */
   asNew: boolean;
+  /** 可发布检查返回的 digest（64 位小写 hex） */
+  digest: string;
 }
 
 export type RolePublishStep =
@@ -827,8 +839,20 @@ export type RolePublishStep =
   | 'write'
   | 'commit'
   | 'push'
-  | 'pr'
-  | 'save';
+  | 'pr';
+
+/** 发布失败的错误码（文案已在 Main 本地化，码给界面和测试分支用） */
+export type RolePublishErrorCode =
+  | 'notConfigured'
+  | 'ghMissing'
+  | 'ghLoggedOut'
+  | 'contentChanged'
+  | 'otherAuthor'
+  | 'unsafeClone'
+  | 'notFork'
+  | 'prExists'
+  | 'manifestInvalid'
+  | 'notAFile';
 
 export type RolePublishOutcome =
   | {
@@ -838,7 +862,13 @@ export type RolePublishOutcome =
       /** PR 已开好，但写回本机角色的 market 失败 */
       warning?: string;
     }
-  | { ok: false; error: string; step?: RolePublishStep; issues?: RolePublishIssue[] };
+  | {
+      ok: false;
+      error: string;
+      step?: RolePublishStep;
+      code?: RolePublishErrorCode;
+      issues?: RolePublishIssue[];
+    };
 
 /** 默认版本号：上次版本的补丁号加 1；第一次发布为 1.0.0 */
 export function nextRoleVersion(previous?: string): string {
@@ -891,12 +921,15 @@ export function parseRolePublishCheckInput(raw: unknown): { roleId: string } | n
   return isValidRoleId(record.roleId) ? { roleId: record.roleId } : null;
 }
 
-/** `roles:market-publish` 入参：`{ roleId, version, changelog, asNew }`，拒绝多余键 */
+/** `roles:market-publish` 入参：`{ roleId, version, changelog, asNew, digest }`，拒绝多余键 */
 export function parseRolePublishInput(raw: unknown): RolePublishInput | null {
   const record = asRecord(raw);
-  if (!record || !onlyKeys(record, ['roleId', 'version', 'changelog', 'asNew'])) return null;
-  const { roleId, version, changelog, asNew } = record;
+  if (!record || !onlyKeys(record, ['roleId', 'version', 'changelog', 'asNew', 'digest'])) {
+    return null;
+  }
+  const { roleId, version, changelog, asNew, digest } = record;
   if (!isValidRoleId(roleId) || !isRoleMarketVersion(version)) return null;
   if (!isText(changelog, 0, MAX_ROLE_CHANGELOG_LENGTH) || typeof asNew !== 'boolean') return null;
-  return { roleId, version, changelog, asNew };
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return null;
+  return { roleId, version, changelog, asNew, digest };
 }

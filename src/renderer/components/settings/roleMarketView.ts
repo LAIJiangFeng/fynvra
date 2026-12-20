@@ -80,3 +80,16 @@ export function formatPublishSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+
+/**
+ * 发布对话框要打开的角色：只看 id，不看角色内容。发布成功后 Main 会写回 market，角色内容随之变化，
+ * 对话框必须留着显示 PR 链接；内置角色和已删除的角色不打开。
+ */
+export function publishDialogRoleId(
+  publishingId: string | null,
+  roles: readonly { id: string; builtin?: boolean }[]
+): string | null {
+  if (publishingId === null) return null;
+  const role = roles.find((item) => item.id === publishingId);
+  return role && !role.builtin ? publishingId : null;
+}

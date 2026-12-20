@@ -14,7 +14,13 @@ describe('角色领域的 preload API：发布到市场', () => {
     expect(invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, {
       roleId: 'dev',
     });
-    const input = { roleId: 'dev', version: '1.0.1', changelog: '修了提示词', asNew: false };
+    const input = {
+      roleId: 'dev',
+      version: '1.0.1',
+      changelog: '修了提示词',
+      asNew: false,
+      digest: 'a'.repeat(64),
+    };
     await api.marketPublish(input);
     expect(invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.ROLES_MARKET_PUBLISH, input);
     expect(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK).toBe('roles:market-publish-check');

@@ -47,7 +47,6 @@ import { useRolesStore } from '@/stores/roles';
 import { thinkingChoice } from '@/stores/sessions/modelChoice';
 import { useSkillsStore } from '@/stores/skills';
 import { Field, InlineMessage } from './common';
-import { RolePublishDialog } from './RolePublishDialog';
 import {
   normalizeRoleThinking,
   type RoleThinking,
@@ -79,6 +78,7 @@ export function RoleEditor({
   onSaved,
   onCopy,
   onRemoved,
+  onPublish,
 }: {
   initial: Role;
   isNew: boolean;
@@ -88,6 +88,8 @@ export function RoleEditor({
   onSaved: (role: Role) => void;
   onCopy: (role: Role) => void;
   onRemoved: () => void;
+  /** 打开发布对话框；对话框在 RolesSettings 里，不随编辑器重建而卸载 */
+  onPublish?: (roleId: string) => void;
 }) {
   const save = useRolesStore((state) => state.save);
   const remove = useRolesStore((state) => state.remove);
@@ -101,7 +103,6 @@ export function RoleEditor({
   const [saving, setSaving] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
-  const [publishing, setPublishing] = useState(false);
   const id = useId();
   const t = useT();
   const toolPolicyItems = toItems(TOOL_POLICIES, (policy) =>
@@ -340,7 +341,7 @@ export function RoleEditor({
             </Button>
           </>
         )}
-        {!builtin && !isNew && (
+        {!builtin && !isNew && onPublish && (
           <Button
             type="button"
             variant="outline"
@@ -348,7 +349,7 @@ export function RoleEditor({
             onClick={() => {
               // 发布的是已保存的角色：有未保存的改动时先提示保存
               if (dirty) setError(t('settings.roles.publish.saveFirst'));
-              else setPublishing(true);
+              else onPublish?.(initial.id);
             }}
           >
             <Upload />
@@ -393,13 +394,6 @@ export function RoleEditor({
           </div>
         )}
       </div>
-      {!builtin && !isNew && (
-        <RolePublishDialog
-          roleId={initial.id}
-          open={publishing}
-          onClose={() => setPublishing(false)}
-        />
-      )}
       <Dialog open={confirmingReset} onOpenChange={setConfirmingReset}>
         <DialogContent>
           <DialogHeader>

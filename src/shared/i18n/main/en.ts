@@ -211,6 +211,18 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     publishVersionInvalid: 'The version must look like x.y.z',
     publishVersionNotNewer: 'The version must be newer than the last published {version}',
     publishSaveFailed: 'The PR was created, but saving the market id failed: {error}',
+    publishFailed: 'Publishing failed: {error}',
+    publishContentChanged: 'The content to publish has changed; run the check again',
+    publishOtherAuthor:
+      'This market role belongs to another author; publish it as a new role instead',
+    publishUnsafeClone:
+      'The roles folder in the registry repository contains a symlink or an unexpected entry; publishing stopped',
+    publishNotFork:
+      '{repo} is not a fork of the registry repository, so nothing was pushed; rename or delete that repository and try again',
+    publishPrExists: 'A PR already exists for this branch; check it on GitHub',
+    publishManifestInvalid: 'role.json failed the role package check while writing',
+    publishNotAFile:
+      'A skill file became a link or special file after the check; run the check again',
   },
   workflows: {
     readFailed: 'Failed to read workflows: {error}',

@@ -29,8 +29,12 @@ import type {
   RoleResult,
 } from '../../preload/domains/roles';
 import { translate } from '../i18n';
+import { collectLocalInfo } from '../services/channels/localInfo';
 import { freshCommandEnvironment } from '../services/commandNetwork';
-import { nodeExec } from '../services/orchestration/nodeExec';
+import {
+  createWorktreesRootResolver,
+  fallbackWorktreesRoot,
+} from '../services/orchestration/worktreesRoot';
 import { createMarketHttpGet } from '../services/plugins/marketHttp';
 import {
   createRoleMarket,
@@ -43,11 +47,15 @@ import {
   ROLE_MARKET_REPOSITORY,
 } from '../services/roles/roleMarketConfig';
 import { createRolePublisher, type RolePublisher } from '../services/roles/rolePublish';
+import { rolePublishExec } from '../services/roles/rolePublishGit';
+import { collectAppSecrets } from '../services/secrets';
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { getMcpRegistry } from './mcp';
 import { exclusive, getPluginMarket, getPluginRegistry, installPlugin } from './plugins';
 import { getProviderStore } from './providers';
+import { getSettingsFile } from './settings';
 import { getSkillRegistry } from './skills';
+import { getWorkspaceService } from './workspaces';
 
 let store: RoleStore | null = null;
 
@@ -98,7 +106,23 @@ export function getRoleMarket(): RoleMarket {
 
 let publisher: RolePublisher | null = null;
 
-/** 发布到市场：仓库地址与临时目录都由 Main 决定，外部命令用编排的 nodeExec（execFile，不经 shell） */
+/** 本机信息上下文（同编排 / 渠道的推送闸门）：主目录、userData、各工作区与 worktrees 根，加主机名 */
+function publishLocalInfo() {
+  const workspaceService = getWorkspaceService();
+  const workspaces = workspaceService.list().flatMap((item) => workspaceService.get(item.id) ?? []);
+  const userDataPath = app.getPath('userData');
+  return collectLocalInfo({
+    userDataPath,
+    workspaces,
+    worktreesRoot: createWorktreesRootResolver({
+      fallbackRoot: fallbackWorktreesRoot(userDataPath),
+      configured: () => getSettingsFile().read().preferences.worktreesRoot,
+      repoPaths: () => workspaces.map((workspace) => workspace.repoPath),
+    }),
+  });
+}
+
+/** 发布到市场：仓库地址与临时目录都由 Main 决定，外部命令用 execFile（不经 shell） */
 function getRolePublisher(): RolePublisher {
   publisher ??= createRolePublisher({
     repository: ROLE_MARKET_REPOSITORY,
@@ -106,7 +130,9 @@ function getRolePublisher(): RolePublisher {
     skills: getSkillRegistry(),
     mcp: getMcpRegistry(),
     plugins: { list: () => getPluginRegistry().list() },
-    exec: nodeExec,
+    knownSecrets: collectAppSecrets,
+    localInfo: publishLocalInfo,
+    exec: rolePublishExec,
     tmpRoot: tmpdir,
     onRoleSaved: () => sendToAllWindows(IPC_CHANNELS.ROLES_CHANGED),
   });
@@ -220,7 +246,10 @@ function registerRoleMarketHandlers(): void {
       try {
         return await getRolePublisher().publish(input);
       } catch (error) {
-        return { ok: false, error: translate('roles.saveFailed', { error: errorMessage(error) }) };
+        return {
+          ok: false,
+          error: translate('roles.publishFailed', { error: errorMessage(error) }),
+        };
       }
     }
   );

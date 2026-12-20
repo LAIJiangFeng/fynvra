@@ -11,10 +11,30 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   http: vi.fn(),
   exec: vi.fn(),
+  publishThrows: false,
 }));
 
 // 发布用的外部命令换成间谍：注册表仓库未配置时一个命令都不能调
-vi.mock('../services/orchestration/nodeExec', () => ({ nodeExec: mocks.exec }));
+vi.mock('../services/roles/rolePublishGit', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  rolePublishExec: mocks.exec,
+}));
+
+// 发布兜底：让 publish 抛错，验证 IPC 返回「发布失败」而不是「保存失败」
+vi.mock('../services/roles/rolePublish', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/roles/rolePublish')>();
+  return {
+    ...actual,
+    createRolePublisher: (deps: Parameters<typeof actual.createRolePublisher>[0]) => {
+      const real = actual.createRolePublisher(deps);
+      return {
+        check: real.check,
+        publish: (input: Parameters<typeof real.publish>[0]) =>
+          mocks.publishThrows ? Promise.reject(new Error('boom')) : real.publish(input),
+      };
+    },
+  };
+});
 
 // 角色市场未配置时不能发任何网络请求：HTTP 客户端换成间谍
 vi.mock('../services/plugins/marketHttp', async (importOriginal) => ({
@@ -204,11 +224,18 @@ describe('roles IPC', () => {
     ]) {
       expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, raw)).toEqual(invalid);
     }
-    const ok = { roleId: 'tester', version: '1.0.0', changelog: '', asNew: false };
+    const ok = {
+      roleId: 'tester',
+      version: '1.0.0',
+      changelog: '',
+      asNew: false,
+      digest: 'a'.repeat(64),
+    };
     for (const raw of [
       { ...ok, repository: 'evil/repo' },
       { ...ok, version: 'latest' },
       { ...ok, asNew: 1 },
+      { ...ok, digest: 'xyz' },
       { roleId: 'tester', version: '1.0.0' },
     ]) {
       expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH, raw)).toEqual(invalid);
@@ -233,8 +260,9 @@ describe('roles IPC', () => {
         version: '1.0.0',
         changelog: '首发',
         asNew: false,
+        digest: 'a'.repeat(64),
       })
-    ).toEqual({ ok: false, step: 'check', error: '注册表仓库未配置' });
+    ).toEqual({ ok: false, step: 'check', code: 'notConfigured', error: '注册表仓库未配置' });
     expect(mocks.exec).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
   });
@@ -255,6 +283,24 @@ describe('roles IPC', () => {
     });
     expect(mocks.exec).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('发布：意外异常时兜底文案是「发布失败」', async () => {
+    mocks.publishThrows = true;
+    try {
+      expect(
+        await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH, {
+          roleId: 'tester',
+          version: '1.0.0',
+          changelog: '',
+          asNew: false,
+          digest: 'a'.repeat(64),
+        })
+      ).toEqual({ ok: false, error: '发布失败：boom' });
+    } finally {
+      mocks.publishThrows = false;
+    }
+    expect(mocks.exec).not.toHaveBeenCalled();
   });
 
   it('remove：内置角色不可删；自定义角色删文件并广播', async () => {

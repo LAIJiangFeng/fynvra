@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import type { ExecFn, Role } from '@fynvra/core';
+import { basename, dirname, join } from 'node:path';
+import type { Role } from '@fynvra/core';
 import type { SkillEntry } from '@shared/types/llm';
 import type { PluginEntry } from '@shared/types/plugins';
 import {
@@ -20,10 +20,21 @@ import {
   contractMcpServer,
   contractPluginSource,
   createRolePublisher,
+  gateIssues,
   generateRoleMarketId,
+  isSecretFileName,
   type RolePublisherDeps,
+  type RolePublishGate,
+  rolePublishDigest,
   rolePullRequestBody,
 } from './rolePublish';
+import {
+  isSafeRoleDir,
+  type RolePublishExec,
+  RolePublishWriteError,
+  rolePublishBranch,
+  submitRolePullRequest,
+} from './rolePublishGit';
 
 let root: string;
 
@@ -622,27 +633,203 @@ describe('可发布检查', () => {
   });
 });
 
+describe('推送闸门（可发布检查的拒绝项）', () => {
+  const known = 'known-app-secret-value-42';
+  const gate: RolePublishGate = {
+    known: [known],
+    local: { paths: ['/Users/alice'], hostName: 'alice-mbp', windows: false },
+  };
+
+  it('密钥文件名：.env / .env.*、证书私钥、ssh 私钥、包管理器凭据拒绝；示例文件放行', () => {
+    for (const name of [
+      '.env',
+      '.ENV',
+      '.env.local',
+      '.env.production',
+      'server.pem',
+      'tls.KEY',
+      'cert.p12',
+      'cert.pfx',
+      'id_rsa',
+      'id_dsa',
+      'id_ecdsa',
+      'id_ed25519',
+      '.npmrc',
+      '.pypirc',
+      '.netrc',
+      '.git-credentials',
+    ]) {
+      expect(isSecretFileName(name), name).toBe(true);
+    }
+    for (const name of [
+      '.env.example',
+      '.env.sample',
+      '.env.template',
+      'SKILL.md',
+      'id_rsa.pub',
+      'keys.md',
+      'env.md',
+    ]) {
+      expect(isSecretFileName(name), name).toBe(false);
+    }
+  });
+
+  it('技能里的密钥文件、含密钥或本机信息的文本文件逐条拒绝；只报路径和类别，不带命中的值', async () => {
+    const skill = await makeSkill('gate', {
+      'SKILL.md': '# ok',
+      '.env': 'TOKEN=x',
+      '.env.example': 'TOKEN=',
+      'keys/id_ed25519': 'x',
+      'notes.md': `token: ${known}`,
+      'ref/gh.md': `use ghp_${'a'.repeat(36)}`,
+      'paths.md': 'see /Users/alice/projects/x',
+      'host.md': 'built on alice-mbp',
+    });
+    // 二进制文件（前 8 KB 有 NUL）不扫内容
+    await writeFile(
+      join(skill.path, 'blob.bin'),
+      Buffer.concat([Buffer.alloc(1), Buffer.from(known)])
+    );
+    const built = await buildRolePublication(
+      { ...baseRole, skillIds: [skill.id], mcpServerIds: [] },
+      { skills: [skill], mcp: [], plugins: [] },
+      meta,
+      gate
+    );
+    expect(built.issues).toEqual(
+      expect.arrayContaining([
+        { code: 'secretFile', ref: '技能 gate', detail: '.env' },
+        { code: 'secretFile', ref: '技能 gate', detail: 'keys/id_ed25519' },
+        { code: 'secretContent', detail: 'skills/gate/notes.md' },
+        { code: 'secretContent', detail: 'skills/gate/ref/gh.md' },
+        { code: 'localInfo', detail: 'skills/gate/paths.md' },
+        { code: 'localInfo', detail: 'skills/gate/host.md' },
+      ])
+    );
+    expect(built.issues).toHaveLength(6);
+    expect(built.digest).toBeUndefined();
+    expect(JSON.stringify(built.issues)).not.toContain(known);
+    expect(JSON.stringify(built.issues)).not.toContain('alice');
+  });
+
+  it('role.json 过闸门：MCP 参数里的 POSIX 本机路径、提示词里的已知密钥都拒绝', async () => {
+    const built = await buildRolePublication(
+      { ...baseRole, systemPrompt: `key ${known}` },
+      {
+        skills: [],
+        mcp: [stdio({ args: ['-y', 'srv', '--root=/Users/alice/x'], env: {} })],
+        plugins: [],
+      },
+      meta,
+      gate
+    );
+    expect(built.issues).toEqual([
+      { code: 'secretContent', detail: 'role.json' },
+      { code: 'localInfo', detail: 'role.json' },
+    ]);
+    expect(gateIssues('nothing here', 'PR', gate)).toEqual([]);
+  });
+
+  it('带账号密码的 URL：MCP 地址、MCP 参数、git 插件来源一律拒绝，不把它放进 detail', async () => {
+    expect(
+      contractMcpServer({
+        id: 'h',
+        name: 'remote',
+        transport: 'http',
+        url: 'https://user:pass@mcp.example.com/x',
+        enabled: true,
+      })
+    ).toEqual({ ok: false, issues: [{ code: 'urlCredentials', ref: 'remote' }] });
+    expect(contractMcpServer(stdio({ args: ['-y', 'srv', 'postgres://u:p@db:5432/x'] }))).toEqual({
+      ok: false,
+      issues: [{ code: 'urlCredentials', ref: 'filesystem' }],
+    });
+    expect(contractPluginSource(plugin('git', 'https://u:tok@github.com/a/b@v1'))).toEqual({
+      ok: false,
+      code: 'urlCredentials',
+    });
+    const built = await buildRolePublication(
+      { ...baseRole, mcpServerIds: [], pluginIds: ['p-git'] },
+      { skills: [], mcp: [], plugins: [plugin('git', 'https://u:tok@github.com/a/b')] },
+      meta
+    );
+    expect(built.issues).toEqual([{ code: 'urlCredentials', ref: '插件 git' }]);
+  });
+
+  it('digest：文件顺序无关；id / version / changelog / author 不影响；内容或文件变了就变', () => {
+    const manifest = (patch: object = {}) => ({
+      schemaVersion: 1 as const,
+      id: 'a-000000',
+      version: '1.0.0',
+      name: 'n',
+      description: '',
+      author: 'x',
+      changelog: '',
+      role: {
+        tools: 'all' as const,
+        approvalMode: 'full' as const,
+        skills: [],
+        mcpServers: [],
+        plugins: [],
+      },
+      ...patch,
+    });
+    const files = [
+      { path: 'skills/a/SKILL.md', sha256: '1'.repeat(64) },
+      { path: 'skills/a/b.md', sha256: '2'.repeat(64) },
+    ];
+    const base = rolePublishDigest(manifest(), files);
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    expect(rolePublishDigest(manifest(), [...files].reverse())).toBe(base);
+    expect(
+      rolePublishDigest(
+        manifest({ id: 'b-111111', version: '2.0.0', changelog: 'x', author: 'y' }),
+        files
+      )
+    ).toBe(base);
+    expect(rolePublishDigest(manifest({ name: 'm' }), files)).not.toBe(base);
+    expect(rolePublishDigest(manifest(), files.slice(1))).not.toBe(base);
+  });
+});
+
 // ---------------------------------------------------------------- gh / git 流程
 
-type Call = { cmd: string; args: readonly string[]; cwd: string };
+type Call = {
+  cmd: string;
+  args: readonly string[];
+  cwd: string;
+  env?: Readonly<Record<string, string>>;
+};
+
+const FORK_VIEW = JSON.stringify({
+  nameWithOwner: 'octocat/roles',
+  parent: { name: 'roles', owner: { login: 'fynvra' } },
+});
 
 function fakeExec(
-  overrides: (call: Call) => { code: number; stdout?: string; stderr?: string } | undefined = () =>
-    undefined
+  overrides: (
+    call: Call
+  ) =>
+    | { code: number; stdout?: string; stderr?: string }
+    | undefined
+    | Promise<{ code: number; stdout?: string; stderr?: string } | undefined> = () => undefined
 ) {
   const calls: Call[] = [];
   let snapshot: { roleJson: string; files: string[] } | null = null;
-  const exec: ExecFn = async (cmd, args, cwd) => {
-    const call = { cmd, args, cwd };
+  const exec: RolePublishExec = async (cmd, args, cwd, env) => {
+    const call = { cmd, args, cwd, ...(env ? { env } : {}) };
     calls.push(call);
-    const custom = overrides(call);
+    const custom = await overrides(call);
     if (custom) return { stdout: '', stderr: '', ...custom };
     if (cmd === 'gh' && args[0] === 'api') return { code: 0, stdout: 'octocat\n', stderr: '' };
+    if (cmd === 'gh' && args[0] === 'repo' && args[1] === 'view') {
+      return { code: 0, stdout: FORK_VIEW, stderr: '' };
+    }
     if (cmd === 'gh' && args[0] === 'pr') {
       return { code: 0, stdout: 'https://github.com/fynvra/roles/pull/7\n', stderr: '' };
     }
     if (cmd === 'git' && args[2] === 'add') {
-      const roleDir = join(args[1] ?? '', ...(args[3] ?? '').split('/'));
+      const roleDir = join(args[1] ?? '', ...(args.at(-1) ?? '').split('/'));
       const files = await readdir(roleDir, { recursive: true });
       snapshot = {
         roleJson: await readFile(join(roleDir, 'role.json'), 'utf8'),
@@ -672,11 +859,14 @@ describe('发布流程（假执行器）', () => {
     version: '1.1.0',
     changelog: '修了提示词',
     asNew: false,
+    // 空串：setup 包装的 publish 先跑一次检查，填上检查返回的 digest
+    digest: '',
   };
   const published = { ...baseRole, market: { id: 'my-dev-3f9a1c', version: '1.0.0' } };
+  const branch = 'role/my-dev-3f9a1c-1.1.0-abcdef';
 
   async function setup(
-    exec: ExecFn,
+    exec: RolePublishExec,
     patch: Partial<RolePublisherDeps> = {},
     role: Role = published
   ) {
@@ -685,12 +875,14 @@ describe('发布流程（假执行器）', () => {
     const tmp = join(root, 'tmp');
     await mkdir(tmp, { recursive: true });
     let saved = 0;
-    const publisher = createRolePublisher({
+    const real = createRolePublisher({
       repository: 'fynvra/roles',
       roles,
       skills: { list: async () => [skill] },
       mcp: { list: async () => [stdio()] },
       plugins: { list: async () => [] },
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
       exec,
       tmpRoot: () => tmp,
       onRoleSaved: () => {
@@ -700,6 +892,15 @@ describe('发布流程（假执行器）', () => {
       sleep: async () => {},
       ...patch,
     });
+    // 模拟界面：先检查，再把检查返回的 digest 原样传回
+    const publisher = {
+      check: real.check,
+      publish: async (value: RolePublishInput) => {
+        if (value.digest !== '') return real.publish(value);
+        const checked = await real.check(value.roleId);
+        return real.publish({ ...value, digest: (checked.ok && checked.check.digest) || '' });
+      },
+    };
     return { publisher, roles, tmp, saved: () => saved };
   }
 
@@ -709,6 +910,7 @@ describe('发布流程（假执行器）', () => {
     expect(await publisher.publish(input)).toEqual({
       ok: false,
       step: 'check',
+      code: 'notConfigured',
       error: '注册表仓库未配置',
     });
     expect(fake.calls).toEqual([]);
@@ -726,24 +928,29 @@ describe('发布流程（假执行器）', () => {
       url: 'https://github.com/fynvra/roles/pull/7',
       market: { id: 'my-dev-3f9a1c', version: '1.1.0' },
     });
-    const repoDir = fake.calls.find((call) => call.args[0] === 'clone')?.args[4] ?? '';
-    const branch = 'role/my-dev-3f9a1c-1.1.0';
+    const repoDir = fake.calls.find((call) => call.args[0] === 'clone')?.args.at(-1) ?? '';
     expect(fake.calls.map((call) => [call.cmd, ...call.args])).toEqual([
       ['gh', '--version'],
-      ['gh', 'auth', 'status'],
+      ['gh', 'auth', 'status', '--hostname', 'github.com'],
       ['gh', 'api', 'user', '--jq', '.login'],
       ['gh', 'repo', 'fork', 'fynvra/roles', '--clone=false'],
-      ['git', 'clone', '--depth', '1', 'https://github.com/fynvra/roles.git', repoDir],
+      ['gh', 'repo', 'view', 'octocat/roles', '--json', 'parent,nameWithOwner'],
+      [
+        'git',
+        'clone',
+        '-c',
+        'core.symlinks=false',
+        '--depth',
+        '1',
+        'https://github.com/fynvra/roles.git',
+        repoDir,
+      ],
       ['git', '-C', repoDir, 'checkout', '-b', branch],
-      ['git', '-C', repoDir, 'add', 'roles/my-dev-3f9a1c'],
+      ['git', '-C', repoDir, 'add', '--all', '--', 'roles/my-dev-3f9a1c'],
       [
         'git',
         '-C',
         repoDir,
-        '-c',
-        'user.name=octocat',
-        '-c',
-        'user.email=octocat@users.noreply.github.com',
         '-c',
         'commit.gpgsign=false',
         'commit',
@@ -768,8 +975,6 @@ describe('发布流程（假执行器）', () => {
         'create',
         '--repo',
         'fynvra/roles',
-        '--base',
-        'main',
         '--head',
         `octocat:${branch}`,
         '--title',
@@ -778,6 +983,21 @@ describe('发布流程（假执行器）', () => {
         expect.stringContaining('修了提示词'),
       ],
     ]);
+    // 所有命令的 cwd 都是同一个专属空目录：不是 tmpdir 本身，也不是克隆目录或其上级
+    const work = fake.calls[0]?.cwd ?? '';
+    expect(fake.calls.every((call) => call.cwd === work)).toBe(true);
+    expect(work).not.toBe(tmp);
+    expect(dirname(work)).toBe(tmp);
+    expect(repoDir.startsWith(work)).toBe(false);
+    // 提交身份用 noreply，只给 commit 这一条
+    const commit = fake.calls.find((call) => call.args.includes('commit'));
+    expect(commit?.env).toEqual({
+      GIT_AUTHOR_NAME: 'octocat',
+      GIT_AUTHOR_EMAIL: 'octocat@users.noreply.github.com',
+      GIT_COMMITTER_NAME: 'octocat',
+      GIT_COMMITTER_EMAIL: 'octocat@users.noreply.github.com',
+    });
+    expect(fake.calls.filter((call) => call.env !== undefined)).toHaveLength(1);
     const body = fake.calls.at(-1)?.args.at(-1) ?? '';
     expect(body).toContain('npx -y @modelcontextprotocol/server-filesystem');
     expect(body).toContain('`full`');
@@ -845,11 +1065,12 @@ describe('发布流程（假执行器）', () => {
     expect(await a.publisher.publish(input)).toMatchObject({
       ok: false,
       step: 'gh',
+      code: 'ghMissing',
       error: expect.stringContaining('未安装 gh'),
     });
     expect(missing.calls).toHaveLength(1);
 
-    const throwing: ExecFn = async () => {
+    const throwing: RolePublishExec = async () => {
       throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
     };
     const b = await setup(throwing);
@@ -860,6 +1081,7 @@ describe('发布流程（假执行器）', () => {
     expect(await c.publisher.publish(input)).toMatchObject({
       ok: false,
       step: 'gh',
+      code: 'ghLoggedOut',
       error: 'gh 未登录，请先在终端运行 gh auth login',
     });
     expect(loggedOut.calls).toHaveLength(2);
@@ -868,7 +1090,7 @@ describe('发布流程（假执行器）', () => {
   it('fork 已存在算成功；推送失败会重试，最终失败时清理临时目录且不写回 market', async () => {
     let pushes = 0;
     const fake = fakeExec((call) => {
-      if (call.args[0] === 'repo') return { code: 1, stderr: 'octocat/roles already exists' };
+      if (call.args[1] === 'fork') return { code: 1, stderr: 'octocat/roles already exists' };
       if (call.args.includes('push')) {
         pushes += 1;
         return { code: 1, stderr: 'remote: https://user:token@github.com denied' };
@@ -974,14 +1196,14 @@ describe('发布流程（假执行器）', () => {
     }
   );
 
-  it('临时目录建不出来：停在 clone，不调用 git，不写回 market', async () => {
+  it('临时工作目录建不出来：停在 check，不调用任何命令，不写回 market', async () => {
     const fake = fakeExec();
     const missing = join(root, 'missing-tmp');
     const { publisher, roles, saved } = await setup(fake.exec, { tmpRoot: () => missing });
     const result = await publisher.publish(input);
-    expect(result).toMatchObject({ ok: false, step: 'clone' });
+    expect(result).toMatchObject({ ok: false, step: 'check' });
     expect(result.ok ? '' : result.error).toContain('mkdtemp');
-    expect(fake.calls.some((call) => call.cmd === 'git')).toBe(false);
+    expect(fake.calls).toEqual([]);
     expect(existsSync(missing)).toBe(false);
     expect(roles.current().market).toEqual(published.market);
     expect(saved()).toBe(0);
@@ -1001,7 +1223,7 @@ describe('发布流程（假执行器）', () => {
     });
     const { publisher, roles, tmp, saved } = await setup(fake.exec);
     const result = await publisher.publish(input);
-    expect(result).toMatchObject({ ok: false, step: 'write' });
+    expect(result).toMatchObject({ ok: false, step: 'write', code: 'notAFile' });
     expect(fake.calls.at(-1)?.args[2]).toBe('checkout');
     expect(await readdir(tmp)).toEqual([]);
     expect(roles.current().market).toEqual(published.market);
@@ -1013,14 +1235,14 @@ describe('发布流程（假执行器）', () => {
     const fake = fakeExec((call) => {
       if (call.args[0] === 'clone') {
         // 模拟上游仓库里已有的上一版与其他角色
-        const roleDir = join(call.args[4] ?? '', 'roles', 'my-dev-3f9a1c');
+        const roleDir = join(call.args.at(-1) ?? '', 'roles', 'my-dev-3f9a1c');
         mkdirSync(join(roleDir, 'skills', 'old'), { recursive: true });
         writeFileSync(join(roleDir, 'skills', 'old', 'SKILL.md'), 'old');
         mkdirSync(join(roleDir, 'skills', 'pdf'), { recursive: true });
         writeFileSync(join(roleDir, 'skills', 'pdf', 'stale.md'), 'stale');
         writeFileSync(join(roleDir, 'README.md'), '# readme');
-        writeFileSync(join(roleDir, 'role.json'), '{"version":"1.0.0"}');
-        const other = join(call.args[4] ?? '', 'roles', 'other-123456');
+        writeFileSync(join(roleDir, 'role.json'), '{"version":"1.0.0","author":"OctoCat"}');
+        const other = join(call.args.at(-1) ?? '', 'roles', 'other-123456');
         mkdirSync(other, { recursive: true });
         writeFileSync(join(other, 'role.json'), '{}');
       }
@@ -1102,6 +1324,7 @@ describe('发布流程（假执行器）', () => {
       expect(await publisher.publish(input), repository).toEqual({
         ok: false,
         step: 'check',
+        code: 'notConfigured',
         error: '注册表仓库未配置',
       });
       expect(fake.calls).toEqual([]);
@@ -1183,6 +1406,187 @@ describe('发布流程（假执行器）', () => {
     expect(saved()).toBe(0);
   });
 
+  it('上游克隆里 roles/<id> 是链接：拒绝写入，不提交不推送，链接指向的目录不受影响', async () => {
+    const elsewhere = join(root, 'victim');
+    await mkdir(join(elsewhere, 'skills', 'keep'), { recursive: true });
+    await writeFile(join(elsewhere, 'skills', 'keep', 'x.md'), 'keep');
+    const fake = fakeExec(async (call) => {
+      if (call.args[0] === 'clone') {
+        const roles = join(call.args.at(-1) ?? '', 'roles');
+        await mkdir(roles, { recursive: true });
+        await symlink(elsewhere, join(roles, 'my-dev-3f9a1c'), 'junction');
+      }
+      return undefined;
+    });
+    const { publisher, tmp, saved } = await setup(fake.exec);
+    expect(await publisher.publish(input)).toMatchObject({
+      ok: false,
+      step: 'write',
+      code: 'unsafeClone',
+      error: '注册表仓库里的 roles 目录含符号链接或类型不对，已停止发布',
+    });
+    expect(fake.calls.at(-1)?.args[2]).toBe('checkout');
+    expect(existsSync(join(elsewhere, 'skills', 'keep', 'x.md'))).toBe(true);
+    expect(await readdir(tmp)).toEqual([]);
+    expect(saved()).toBe(0);
+  });
+
+  it('isSafeRoleDir：逐级确认 roles、roles/<id>、skills 是目录，role.json 是文件；不存在算安全', async () => {
+    const repo = join(root, 'repo');
+    await mkdir(repo, { recursive: true });
+    expect(await isSafeRoleDir(repo, 'x-000000')).toBe(true);
+    // core.symlinks=false 时链接被检出成普通文件：类型不对同样拒绝
+    await writeFile(join(repo, 'roles'), 'target');
+    expect(await isSafeRoleDir(repo, 'x-000000')).toBe(false);
+    await rm(join(repo, 'roles'));
+    await mkdir(join(repo, 'roles', 'x-000000'), { recursive: true });
+    await symlink(root, join(repo, 'roles', 'x-000000', 'skills'), 'junction');
+    expect(await isSafeRoleDir(repo, 'x-000000')).toBe(false);
+    await rm(join(repo, 'roles', 'x-000000', 'skills'));
+    await mkdir(join(repo, 'roles', 'x-000000', 'role.json'));
+    expect(await isSafeRoleDir(repo, 'x-000000')).toBe(false);
+    await rm(join(repo, 'roles', 'x-000000', 'role.json'), { recursive: true });
+    await writeFile(join(repo, 'roles', 'x-000000', 'role.json'), '{}');
+    expect(await isSafeRoleDir(repo, 'x-000000')).toBe(true);
+  });
+
+  it('上游已有这个 id 且作者不是当前登录名：停下，提示作为新角色发布', async () => {
+    const fake = fakeExec((call) => {
+      if (call.args[0] === 'clone') {
+        const roleDir = join(call.args.at(-1) ?? '', 'roles', 'my-dev-3f9a1c');
+        mkdirSync(roleDir, { recursive: true });
+        writeFileSync(join(roleDir, 'role.json'), '{"author":"someone-else"}');
+      }
+      return undefined;
+    });
+    const { publisher, saved } = await setup(fake.exec);
+    expect(await publisher.publish(input)).toMatchObject({
+      ok: false,
+      step: 'write',
+      code: 'otherAuthor',
+      error: '这个市场角色属于其他作者，请选择作为新角色发布',
+    });
+    expect(fake.calls.some((call) => call.args.includes('push'))).toBe(false);
+    expect(saved()).toBe(0);
+  });
+
+  it('<login>/<仓库名> 不是上游的 fork：报错，不克隆不推送', async () => {
+    for (const stdout of [
+      JSON.stringify({ nameWithOwner: 'octocat/roles', parent: null }),
+      JSON.stringify({
+        nameWithOwner: 'octocat/roles',
+        parent: { name: 'roles', owner: { login: 'evil' } },
+      }),
+      'not json',
+    ]) {
+      const fake = fakeExec((call) => (call.args[1] === 'view' ? { code: 0, stdout } : undefined));
+      const { publisher } = await setup(fake.exec);
+      expect(await publisher.publish(input), stdout).toMatchObject({
+        ok: false,
+        step: 'fork',
+        code: 'notFork',
+        error: 'octocat/roles 不是注册表仓库的 fork，已停止推送；请改名或删除这个仓库后重试',
+      });
+      expect(fake.calls.some((call) => call.cmd === 'git')).toBe(false);
+    }
+  });
+
+  it('同一版本重试：分支名带随机后缀，不 force push；PR 已存在时明确提示', async () => {
+    expect(rolePublishBranch('my-dev-3f9a1c', '1.1.0', '0a1b2c')).toBe(
+      'role/my-dev-3f9a1c-1.1.0-0a1b2c'
+    );
+    const hexes = ['111111', '222222'];
+    const branches: string[] = [];
+    for (const hex of hexes) {
+      const fake = fakeExec();
+      const { publisher } = await setup(fake.exec, { randomHex: () => hex });
+      await publisher.publish(input);
+      const push = fake.calls.find((call) => call.args.includes('push'));
+      expect(push?.args.some((arg) => arg.startsWith('-f') || arg.includes('force'))).toBe(false);
+      branches.push(push?.args.at(-1) ?? '');
+    }
+    expect(branches).toEqual([
+      'HEAD:refs/heads/role/my-dev-3f9a1c-1.1.0-111111',
+      'HEAD:refs/heads/role/my-dev-3f9a1c-1.1.0-222222',
+    ]);
+
+    const exists = fakeExec((call) =>
+      call.args[0] === 'pr'
+        ? { code: 1, stderr: 'a pull request for branch "x" into branch "main" already exists' }
+        : undefined
+    );
+    const { publisher, saved } = await setup(exists.exec);
+    expect(await publisher.publish(input)).toMatchObject({
+      ok: false,
+      step: 'pr',
+      code: 'prExists',
+      error: '这个分支已经有 PR 了，请到 GitHub 上查看',
+    });
+    expect(saved()).toBe(0);
+  });
+
+  it('digest 不一致（检查之后内容变了）：拒绝并提示重新检查，不调用命令', async () => {
+    const fake = fakeExec();
+    const { publisher } = await setup(fake.exec);
+    expect(await publisher.publish({ ...input, digest: 'f'.repeat(64) })).toEqual({
+      ok: false,
+      step: 'check',
+      code: 'contentChanged',
+      error: '要发布的内容已变化，请重新检查',
+    });
+    // 检查之后改了技能文件
+    const checked = await publisher.check('my-dev');
+    const digest = checked.ok ? (checked.check.digest ?? '') : '';
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    await writeFile(join(root, 'skills', 'pdf', 'SKILL.md'), '# changed');
+    expect(await publisher.publish({ ...input, digest })).toMatchObject({ code: 'contentChanged' });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('PR 标题和正文也过闸门：更新说明里有已知密钥时拒绝，不调用命令', async () => {
+    const fake = fakeExec();
+    const secret = 'known-app-secret-value-42';
+    const { publisher } = await setup(fake.exec, { knownSecrets: async () => [secret] });
+    const result = await publisher.publish({ ...input, changelog: `换了 key ${secret}` });
+    expect(result).toMatchObject({
+      ok: false,
+      step: 'check',
+      // 更新说明同时写进 role.json 和 PR 正文，两处都报
+      issues: [
+        { code: 'secretContent', detail: 'role.json' },
+        { code: 'secretContent', detail: 'PR' },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('write 步骤的可预期失败映射成错误码和文案，不落成未知错误', async () => {
+    const tmp = join(root, 'tmp-write');
+    await mkdir(tmp, { recursive: true });
+    for (const [code, text] of [
+      ['manifestInvalid', '写入时 role.json 没有通过角色包规范校验'],
+      ['notAFile', '技能文件在检查之后变成了链接或特殊文件，请重新检查'],
+    ] as const) {
+      const fake = fakeExec();
+      const result = await submitRolePullRequest(
+        { exec: fake.exec, tmpRoot: tmp, randomHex: () => 'abcdef' },
+        {
+          repository: 'fynvra/roles',
+          marketId: 'my-dev-3f9a1c',
+          version: '1.1.0',
+          title: 't',
+          body: 'b',
+          write: async () => {
+            throw new RolePublishWriteError(code);
+          },
+        }
+      );
+      expect(result).toEqual({ ok: false, step: 'write', code, error: text });
+      expect(await readdir(tmp)).toEqual([]);
+    }
+  });
+
   it('默认的随机后缀：纯中文名称第一次发布得到 role-<6 位 hex>，并写回本机角色', async () => {
     const fake = fakeExec();
     const { publisher, roles } = await setup(fake.exec, { randomHex: undefined }, baseRole);
@@ -1191,6 +1595,6 @@ describe('发布流程（假执行器）', () => {
     const id = result.ok ? result.market.id : '';
     expect(id).toMatch(/^role-[0-9a-f]{6}$/);
     expect(roles.current().market).toEqual({ id, version: '1.0.0' });
-    expect(fake.calls.find((call) => call.args[2] === 'add')?.args[3]).toBe(`roles/${id}`);
+    expect(fake.calls.find((call) => call.args[2] === 'add')?.args.at(-1)).toBe(`roles/${id}`);
   });
 });

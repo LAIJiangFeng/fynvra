@@ -1364,7 +1364,6 @@ export const zhCN = {
           commit: '提交',
           push: '推送',
           pr: '创建 PR',
-          save: '保存角色',
         },
         issues: {
           builtin: '内置角色不能发布',
@@ -1390,6 +1389,10 @@ export const zhCN = {
           promptTooLarge: '提示词不能超过 64 KB',
           modelInvalid: '模型设置不符合规范：{detail}',
           tooMany: '技能、MCP 或插件最多 50 个：{detail}',
+          secretFile: '技能「{ref}」里有密钥文件，请删掉或移出技能目录：{detail}',
+          secretContent: '「{detail}」里可能有密钥，请删掉后再发布',
+          localInfo: '「{detail}」里有本机路径、主机名等本机信息，请删掉后再发布',
+          urlCredentials: '「{ref}」的地址或参数里带了账号密码，请改用 env / header 传入',
           field: '不符合角色包规范：{detail}',
         },
       },

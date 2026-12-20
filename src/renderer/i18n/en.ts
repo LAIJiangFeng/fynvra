@@ -1415,7 +1415,6 @@ export const en: MessagesShape<typeof zhCN> = {
           commit: 'commit',
           push: 'push',
           pr: 'open PR',
-          save: 'save role',
         },
         issues: {
           builtin: 'Built-in roles cannot be published',
@@ -1441,6 +1440,13 @@ export const en: MessagesShape<typeof zhCN> = {
           promptTooLarge: 'The prompt must be at most 64 KB',
           modelInvalid: 'The model setting is invalid: {detail}',
           tooMany: 'At most 50 skills, MCP servers or plugins: {detail}',
+          secretFile:
+            'Skill "{ref}" contains a secret file; delete it or move it out of the skill folder: {detail}',
+          secretContent: '"{detail}" may contain a secret; remove it before publishing',
+          localInfo:
+            '"{detail}" contains local machine info such as paths or the host name; remove it before publishing',
+          urlCredentials:
+            'The URL or arguments of "{ref}" contain a user name or password; pass them through env or headers instead',
           field: 'Does not meet the role package rules: {detail}',
         },
       },

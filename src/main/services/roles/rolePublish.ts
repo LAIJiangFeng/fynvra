@@ -1,10 +1,9 @@
 // 「发布到市场」（ARCHITECTURE「角色市场 · 发布」）：用本机角色及其引用的技能、MCP、插件生成将要发布的 role.json
 // 和文件列表，按契约 v1 做可发布检查；通过后经 rolePublishGit 向注册表仓库开 PR，成功后把 market 写回本机角色。
 // 原样发布：提示词、工具策略、审批档位不改不降。发布内容里不出现 env / header 的值、本机路径、providerId、本机角色 id。
-import { randomBytes } from 'node:crypto';
-import { copyFile, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { ExecFn } from '@fynvra/core';
 import { isBuiltinRoleId, type Role, type RoleStore } from '@fynvra/core';
 import type { SkillEntry } from '@shared/types/llm';
 import type { PluginEntry } from '@shared/types/plugins';
@@ -34,8 +33,14 @@ import { translate } from '../../i18n';
 import type { StoredMcpServer } from '../mcp/mcpRegistry';
 import { errorCode, MAX_UNZIPPED_BYTES, MAX_ZIP_ENTRIES } from '../plugins/market';
 import { toSlug } from '../providers/jsonRegistry';
+import { findLocalInfo, type LocalInfoContext, scanSecrets } from '../secrets';
 import { contractGitSource } from './roleMarket';
-import { isRoleRegistryRepository, submitRolePullRequest } from './rolePublishGit';
+import {
+  isRoleRegistryRepository,
+  type RolePublishExec,
+  RolePublishWriteError,
+  submitRolePullRequest,
+} from './rolePublishGit';
 
 /** 检查阶段 role.json 里还不知道的作者（gh 登录名），先用占位 */
 const PENDING_AUTHOR = 'author';
@@ -45,11 +50,58 @@ export function generateRoleMarketId(name: string, hex: string): string {
   return `${toSlug(name, 'role').slice(0, 57).replace(/-+$/, '')}-${hex}`;
 }
 
+/** 文本里有带账号密码的 URL（`scheme://user[:pass]@…`） */
+export function hasUrlCredentials(text: string): boolean {
+  return /[a-z][a-z0-9+.-]*:\/\/[^/\s?#@]*@/i.test(text);
+}
+
+const SECRET_FILE_NAMES = new Set([
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.git-credentials',
+]);
+
+/** 常见的密钥文件名：.env / .env.*（.example、.sample、.template 结尾的放行）、证书私钥、ssh 私钥、包管理器凭据 */
+export function isSecretFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower === '.env') return true;
+  if (lower.startsWith('.env.')) return !/\.(example|sample|template)$/.test(lower);
+  return /\.(pem|key|p12|pfx)$/.test(lower) || SECRET_FILE_NAMES.has(lower);
+}
+
+/** 推送闸门（ARCHITECTURE §7.14）：已知密钥和本机信息 */
+export interface RolePublishGate {
+  known: readonly string[];
+  local: LocalInfoContext;
+}
+
+/** 一段将要公开的文本过闸门；只报位置，不带命中的值。用户名不查（同 pushGateError，避免误报） */
+export function gateIssues(
+  text: string,
+  location: string,
+  gate: RolePublishGate
+): RolePublishIssue[] {
+  const issues: RolePublishIssue[] = [];
+  if (scanSecrets(text, gate.known).hit) issues.push({ code: 'secretContent', detail: location });
+  if (findLocalInfo(text, { ...gate.local, userName: undefined }).hit) {
+    issues.push({ code: 'localInfo', detail: location });
+  }
+  return issues;
+}
+
 /** 插件 → 契约来源：市场插件 `market:<id>`，npm 原样，git 转成 `git:https://…[#ref]`；本地插件不能发布 */
 export function contractPluginSource(
   entry: Pick<PluginEntry, 'kind' | 'source' | 'market'>
-): { ok: true; source: string } | { ok: false; code: 'pluginLocal' | 'pluginSource' } {
+):
+  | { ok: true; source: string }
+  | { ok: false; code: 'pluginLocal' | 'pluginSource' | 'urlCredentials' } {
   if (entry.kind === 'local') return { ok: false, code: 'pluginLocal' };
+  if (hasUrlCredentials(entry.source)) return { ok: false, code: 'urlCredentials' };
   const source =
     entry.kind === 'market'
       ? entry.market
@@ -85,6 +137,8 @@ export function contractMcpServer(
     const args = server.args ?? [];
     for (const arg of args) {
       if (isLocalPathArg(arg)) issues.push({ code: 'mcpLocalPath', ref, detail: arg });
+      // 参数本身就是密钥，不进 detail
+      else if (hasUrlCredentials(arg)) issues.push({ code: 'urlCredentials', ref });
     }
     const envKeys = Object.keys(server.env ?? {});
     for (const key of envKeys) {
@@ -103,7 +157,8 @@ export function contractMcpServer(
     };
   }
   const url = server.url ?? '';
-  if (!isHttps(url)) issues.push({ code: 'mcpNotHttps', ref, detail: url });
+  if (hasUrlCredentials(url)) issues.push({ code: 'urlCredentials', ref });
+  else if (!isHttps(url)) issues.push({ code: 'mcpNotHttps', ref, detail: url });
   const headerKeys = Object.keys(server.headers ?? {});
   for (const key of headerKeys) {
     if (!isRoleSecretKey(key)) issues.push({ code: 'mcpInvalid', ref, detail: key });
@@ -170,6 +225,8 @@ async function scanSkill(
       if (stat.isDirectory()) {
         scan.dirs += 1;
         await walk(child, parts);
+      } else if (stat.isFile() && isSecretFileName(name)) {
+        scan.issues.push({ code: 'secretFile', ref, detail: relPath });
       } else if (stat.isFile()) {
         scan.files.push({
           path: `${ROLE_SKILLS_DIR}/${dir}/${relPath}`,
@@ -221,6 +278,30 @@ export interface RolePublication {
   manifest: RoleManifest;
   files: PublishFile[];
   preview: RolePublishPreview;
+  /** 只在 issues 为空时有，见 rolePublishDigest */
+  digest?: string;
+}
+
+const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+
+/**
+ * 确认内容的摘要：规范化的 role.json 加按路径排序的「文件路径 + sha256」。
+ * 规范化去掉 id / version / changelog / author：这几项检查时还不知道，发布时才定，作者在对话框里另行确认。
+ */
+export function rolePublishDigest(
+  manifest: RoleManifest,
+  files: readonly { path: string; sha256: string }[]
+): string {
+  const { name, description, role } = manifest;
+  const lines = files
+    .map((file) => `${file.path}\t${file.sha256}`)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return sha256(`${JSON.stringify({ name, description, role })}\n${lines.join('\n')}`);
+}
+
+/** 文本文件：前 8 KB 里没有 NUL 字节 */
+function isTextBuffer(data: Buffer): boolean {
+  return !data.subarray(0, 8192).includes(0);
 }
 
 interface Sources {
@@ -236,7 +317,9 @@ interface Sources {
 export async function buildRolePublication(
   role: Role,
   sources: Sources,
-  meta: { id: string; version: string; changelog: string; author: string }
+  meta: { id: string; version: string; changelog: string; author: string },
+  /** 推送闸门；发布流程总是传，只有映射规则的单元测试省略 */
+  gate?: RolePublishGate
 ): Promise<RolePublication> {
   const issues: RolePublishIssue[] = [];
   if (isBuiltinRoleId(role.id) || role.builtin) issues.push({ code: 'builtin' });
@@ -291,7 +374,8 @@ export async function buildRolePublication(
       issues.push({
         code: mapped.code,
         ref: entry.name,
-        detail: entry.kind === 'local' ? undefined : entry.source,
+        // 带账号密码的来源不进界面
+        detail: mapped.code === 'pluginSource' ? entry.source : undefined,
       });
   }
 
@@ -320,6 +404,29 @@ export async function buildRolePublication(
     },
   };
 
+  const manifestJson = manifestText(manifest);
+  // 技能文件：算 sha256（进 digest），文本文件过闸门；超限时不读
+  const hashes: { path: string; sha256: string }[] = [];
+  const oversized = issues.some(
+    (issue) => issue.code === 'skillTooLarge' || issue.code === 'packageTooLarge'
+  );
+  if (gate) issues.push(...gateIssues(manifestJson, ROLE_MANIFEST_FILE, gate));
+  if (!oversized) {
+    for (const file of files) {
+      let data: Buffer;
+      try {
+        data = await readFile(file.abs);
+      } catch (error) {
+        issues.push({ code: 'skillDirMissing', detail: `${file.path}: ${errorCode(error)}` });
+        continue;
+      }
+      hashes.push({ path: file.path, sha256: sha256(data) });
+      if (gate && isTextBuffer(data)) {
+        issues.push(...gateIssues(data.toString('utf8'), file.path, gate));
+      }
+    }
+  }
+
   if (issues.length === 0) {
     const checked = validateRoleManifest(manifest);
     if (!checked.ok)
@@ -334,11 +441,12 @@ export async function buildRolePublication(
     }
   }
 
-  const manifestSize = Buffer.byteLength(manifestText(manifest));
+  const manifestSize = Buffer.byteLength(manifestJson);
   return {
     issues,
     manifest,
     files,
+    ...(issues.length === 0 ? { digest: rolePublishDigest(manifest, hashes) } : {}),
     preview: {
       files: [
         { path: ROLE_MANIFEST_FILE, size: manifestSize },
@@ -402,7 +510,11 @@ export interface RolePublisherDeps {
   skills: { list(): Promise<SkillEntry[]> };
   mcp: { list(): Promise<StoredMcpServer[]> };
   plugins: { list(): Promise<PluginEntry[]> };
-  exec: ExecFn;
+  /** 已知密钥（生产为 collectAppSecrets）；读取失败照常抛出，发布随之失败 */
+  knownSecrets: () => Promise<readonly string[]>;
+  /** 本机信息（生产为 collectLocalInfo） */
+  localInfo: () => Promise<LocalInfoContext>;
+  exec: RolePublishExec;
   tmpRoot: () => string;
   /** 角色的 market 写回后广播 */
   onRoleSaved: () => void;
@@ -432,28 +544,46 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
     return { skills, mcp, plugins };
   }
 
+  async function gate(): Promise<RolePublishGate> {
+    const [known, local] = await Promise.all([deps.knownSecrets(), deps.localInfo()]);
+    return { known, local };
+  }
+
   async function check(roleId: string) {
     const role = await deps.roles.get(roleId);
     if (!role) return { ok: false as const, error: translate('roles.notFound') };
-    const built = await buildRolePublication(role, await sources(), {
-      id: role.market?.id ?? generateRoleMarketId(role.name, '000000'),
-      version: nextRoleVersion(role.market?.version),
-      changelog: '',
-      author: PENDING_AUTHOR,
-    });
+    const built = await buildRolePublication(
+      role,
+      await sources(),
+      {
+        id: role.market?.id ?? generateRoleMarketId(role.name, '000000'),
+        version: nextRoleVersion(role.market?.version),
+        changelog: '',
+        author: PENDING_AUTHOR,
+      },
+      await gate()
+    );
     const result: RolePublishCheck = {
       repositoryConfigured: configured(),
       name: role.name,
       ...(role.market ? { market: { ...role.market } } : {}),
       issues: built.issues,
-      ...(built.issues.length === 0 ? { preview: built.preview } : {}),
+      ...(built.issues.length === 0 && built.digest
+        ? { preview: built.preview, digest: built.digest }
+        : {}),
     };
     return { ok: true as const, check: result };
   }
 
   async function doPublish(input: RolePublishInput): Promise<RolePublishOutcome> {
-    if (!configured())
-      return { ok: false, step: 'check', error: translate('roles.publishNotConfigured') };
+    if (!configured()) {
+      return {
+        ok: false,
+        step: 'check',
+        code: 'notConfigured',
+        error: translate('roles.publishNotConfigured'),
+      };
+    }
     const role = await deps.roles.get(input.roleId);
     if (!role) return { ok: false, step: 'check', error: translate('roles.notFound') };
     const update = !input.asNew && role.market !== undefined;
@@ -471,32 +601,52 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
     }
     const marketId =
       update && role.market ? role.market.id : generateRoleMarketId(role.name, randomHex());
-    const built = await buildRolePublication(role, await sources(), {
-      id: marketId,
-      version: input.version,
-      changelog: input.changelog,
-      author: PENDING_AUTHOR,
-    });
-    if (built.issues.length > 0) {
+    const publishGate = await gate();
+    const built = await buildRolePublication(
+      role,
+      await sources(),
+      {
+        id: marketId,
+        version: input.version,
+        changelog: input.changelog,
+        author: PENDING_AUTHOR,
+      },
+      publishGate
+    );
+    const title = pullRequestTitle(built.manifest, update);
+    const body = rolePullRequestBody(built.manifest);
+    // PR 标题和正文同样公开，也过闸门
+    const issues = [...built.issues, ...gateIssues(`${title}\n${body}`, 'PR', publishGate)];
+    if (issues.length > 0) {
+      return { ok: false, step: 'check', error: translate('roles.publishIssues'), issues };
+    }
+    // 作者确认过的内容和将要推送的必须一致（比如期间技能生成了缓存或日志）
+    if (built.digest !== input.digest) {
       return {
         ok: false,
         step: 'check',
-        error: translate('roles.publishIssues'),
-        issues: built.issues,
+        code: 'contentChanged',
+        error: translate('roles.publishContentChanged'),
       };
     }
     const result = await submitRolePullRequest(
-      { exec: deps.exec, tmpRoot: deps.tmpRoot(), ...(deps.sleep ? { sleep: deps.sleep } : {}) },
+      {
+        exec: deps.exec,
+        tmpRoot: deps.tmpRoot(),
+        randomHex,
+        ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      },
       {
         repository: deps.repository,
         marketId,
         version: input.version,
-        title: pullRequestTitle(built.manifest, update),
-        body: rolePullRequestBody(built.manifest),
+        title,
+        body,
         write: async (repoDir, login) => {
           const manifest: RoleManifest = { ...built.manifest, author: login };
           // 作者名换成登录名后再按契约校验一次
-          if (!validateRoleManifest(manifest).ok) throw new Error('manifest-invalid');
+          if (!validateRoleManifest(manifest).ok)
+            throw new RolePublishWriteError('manifestInvalid');
           const roleDir = join(repoDir, 'roles', marketId);
           // 新版本：先删掉原有的技能文件再写
           await rm(join(roleDir, ROLE_SKILLS_DIR), { recursive: true, force: true });
@@ -504,7 +654,7 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
           await writeFile(join(roleDir, ROLE_MANIFEST_FILE), manifestText(manifest));
           for (const file of built.files) {
             // 检查之后文件可能被换成链接：复制前再确认一次是普通文件
-            if (!(await lstat(file.abs)).isFile()) throw new Error('not-a-file');
+            if (!(await lstat(file.abs)).isFile()) throw new RolePublishWriteError('notAFile');
             const target = join(roleDir, ...file.path.split('/'));
             await mkdir(dirname(target), { recursive: true });
             await copyFile(file.abs, target);
@@ -512,7 +662,14 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
         },
       }
     );
-    if (!result.ok) return { ok: false, step: result.step, error: result.error };
+    if (!result.ok) {
+      return {
+        ok: false,
+        step: result.step,
+        error: result.error,
+        ...(result.code ? { code: result.code } : {}),
+      };
+    }
 
     const market = { id: marketId, version: input.version };
     try {

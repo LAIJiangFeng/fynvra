@@ -5,6 +5,7 @@ import {
   defaultLocalRoleId,
   formatPublishSize,
   mcpDisplayLine,
+  publishDialogRoleId,
   roleMarketAction,
   roleMarketNeedsRefresh,
 } from './roleMarketView';
@@ -117,5 +118,21 @@ describe('formatPublishSize', () => {
     expect(formatPublishSize(512)).toBe('512 B');
     expect(formatPublishSize(1536)).toBe('1.5 KB');
     expect(formatPublishSize(5 * 1024 * 1024)).toBe('5.0 MB');
+  });
+});
+
+describe('publishDialogRoleId', () => {
+  it('发布成功写回 market 后角色内容变了，对话框仍按 id 留着（PR 链接和提示不丢）', () => {
+    const before = [{ id: 'dev', name: 'A' }];
+    const after = [{ id: 'dev', name: 'A', market: { id: 'a-000000', version: '1.0.0' } }];
+    expect(publishDialogRoleId('dev', before)).toBe('dev');
+    // 对话框 key 用的就是这个 id：写回前后相同，组件不会重挂载
+    expect(publishDialogRoleId('dev', after)).toBe(publishDialogRoleId('dev', before));
+  });
+
+  it('没在发布、内置角色、角色已删除：不打开', () => {
+    expect(publishDialogRoleId(null, [{ id: 'dev' }])).toBeNull();
+    expect(publishDialogRoleId('worker', [{ id: 'worker', builtin: true }])).toBeNull();
+    expect(publishDialogRoleId('ghost', [{ id: 'dev' }])).toBeNull();
   });
 });

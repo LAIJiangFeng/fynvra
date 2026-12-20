@@ -692,13 +692,24 @@ describe('发布 IPC 入参', () => {
     expect(parseRolePublishCheckInput('dev')).toBeNull();
   });
 
-  it('publish：拒绝多余键、非法版本、超长说明、非布尔 asNew', () => {
-    const ok = { roleId: 'dev', version: '1.0.0', changelog: '首发', asNew: false };
+  it('publish：拒绝多余键、非法版本、超长说明、非布尔 asNew、非 64 位 hex 的 digest', () => {
+    const ok = {
+      roleId: 'dev',
+      version: '1.0.0',
+      changelog: '首发',
+      asNew: false,
+      digest: 'a'.repeat(64),
+    };
     expect(parseRolePublishInput(ok)).toEqual(ok);
     expect(parseRolePublishInput({ ...ok, repository: 'evil/repo' })).toBeNull();
     expect(parseRolePublishInput({ ...ok, version: 'v1' })).toBeNull();
     expect(parseRolePublishInput({ ...ok, changelog: 'x'.repeat(2001) })).toBeNull();
     expect(parseRolePublishInput({ ...ok, asNew: 'yes' })).toBeNull();
     expect(parseRolePublishInput({ ...ok, roleId: 'Dev' })).toBeNull();
+    for (const digest of [undefined, 'a'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), 1]) {
+      expect(parseRolePublishInput({ ...ok, digest })).toBeNull();
+    }
+    const { digest: _omit, ...noDigest } = ok;
+    expect(parseRolePublishInput(noDigest)).toBeNull();
   });
 });
