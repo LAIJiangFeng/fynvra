@@ -2,7 +2,14 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { COMMIT_RE, MAX_PACKAGE_SIZE, validateIndex } from './contract.mjs';
+import {
+  COMMIT_RE,
+  MAX_INDEX_BYTES,
+  MAX_PACKAGE_SIZE,
+  MAX_UNZIPPED_BYTES,
+  MAX_ZIP_ENTRIES,
+  validateIndex,
+} from './contract.mjs';
 import { loadRevoked, loadRoles, REGISTRY_ROOT } from './roles.mjs';
 import { compareVersions } from './semver.mjs';
 import { sha256, signBytes } from './sign.mjs';
@@ -22,6 +29,23 @@ function sameEntries(zipBuf, entries) {
   if (old.length !== entries.length) return false;
   const map = new Map(old.map((e) => [e.path, e.data]));
   return entries.every((e) => map.get(e.path)?.equals(e.data));
+}
+
+// 客户端解压时的条目数与解压总量上限；超出返回原因，否则返回 null
+export function packageLimitProblem(entries) {
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    return `角色包有 ${entries.length} 个文件，超过客户端上限 ${MAX_ZIP_ENTRIES}`;
+  }
+  const total = entries.reduce((n, e) => n + e.data.length, 0);
+  if (total > MAX_UNZIPPED_BYTES) return `角色包解压后 ${total} 字节，超过客户端上限 200 MB`;
+  return null;
+}
+
+// 客户端下载 roles-index.json 的上限
+export function indexSizeProblem(bytes) {
+  return bytes.length > MAX_INDEX_BYTES
+    ? `roles-index.json 共 ${bytes.length} 字节，超过客户端上限 2 MB`
+    : null;
 }
 
 function writeFile(out, rel, buf) {
@@ -82,6 +106,11 @@ export function build({ root = REGISTRY_ROOT, out, prev, commit, keyPem, now = n
     const { id, version } = r.role;
     const where = `${id}@${version}`;
     const entries = roleEntries(r);
+    const limit = packageLimitProblem(entries);
+    if (limit) {
+      problems.push(`${where}: ${limit}`);
+      continue;
+    }
     const zip = createZip(entries);
     if (zip.length > MAX_PACKAGE_SIZE) {
       problems.push(`${where}: 角色包超过 50 MB`);
@@ -134,6 +163,8 @@ export function build({ root = REGISTRY_ROOT, out, prev, commit, keyPem, now = n
   if (errs.length) throw new Error(`生成的索引不符合契约：\n  ${errs.join('\n  ')}`);
 
   const bytes = Buffer.from(`${JSON.stringify(index, null, 2)}\n`, 'utf8');
+  const tooBig = indexSizeProblem(bytes);
+  if (tooBig) throw new Error(tooBig);
   writeFile(out, 'roles-index.json', bytes);
   const signed = Boolean(keyPem?.trim());
   if (signed) writeFile(out, 'roles-index.json.sig', `${signBytes(bytes, keyPem)}\n`);

@@ -5,7 +5,7 @@ import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from './lib/build.mjs';
+import { build, indexSizeProblem, packageLimitProblem } from './lib/build.mjs';
 import { validateIndex } from './lib/contract.mjs';
 import { makeRegistry, ROLE_ID, tmp, validRole } from './lib/fixture.mjs';
 import { sha256 } from './lib/sign.mjs';
@@ -270,4 +270,14 @@ test('CI 与本地构建配置', () => {
   const pkg = JSON.parse(readFileSync(join(SCRIPTS, '..', 'package.json'), 'utf8'));
   assert.doesNotMatch(pkg.scripts.build, /\.build/);
   assert.doesNotMatch(readFileSync(join(SCRIPTS, '..', 'README.md'), 'utf8'), /--out \.build/);
+});
+
+test('客户端上限：条目数、解压总量、索引大小', () => {
+  const small = { data: { length: 1 } };
+  assert.equal(packageLimitProblem(Array(20_000).fill(small)), null);
+  assert.match(packageLimitProblem(Array(20_001).fill(small)), /20000/);
+  assert.equal(packageLimitProblem([{ data: { length: 200 * 1024 * 1024 } }]), null);
+  assert.match(packageLimitProblem([{ data: { length: 200 * 1024 * 1024 + 1 } }]), /200 MB/);
+  assert.equal(indexSizeProblem({ length: 2 * 1024 * 1024 }), null);
+  assert.match(indexSizeProblem({ length: 2 * 1024 * 1024 + 1 }), /2 MB/);
 });

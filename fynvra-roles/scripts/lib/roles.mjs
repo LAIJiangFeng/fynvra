@@ -3,6 +3,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  caseConflicts,
+  entryNameProblem,
   isRoleId,
   MAX_README_SIZE,
   MAX_SKILL_SIZE,
@@ -29,6 +31,11 @@ function walkSkill(dir, rel, label, errs, out) {
   for (const name of sortedNames(dir)) {
     const abs = join(dir, name);
     const r = `${rel}/${name}`;
+    const bad = entryNameProblem(name);
+    if (bad) {
+      errs.push(`${label}/${JSON.stringify(r)}: ${bad}`);
+      continue;
+    }
     // Windows 的目录联接（junction）也会被 lstat 识别为符号链接
     const st = lstatSync(abs);
     if (st.isSymbolicLink()) errs.push(`${label}/${r}: 不允许符号链接`);
@@ -55,6 +62,9 @@ function loadSkills(roleDir, label, skills, errs) {
       else present.push(name);
     }
   }
+  const lower = skills.map((s) => s.toLowerCase());
+  const dupCase = skills.find((s, i) => skills[lower.indexOf(lower[i])] !== s);
+  if (dupCase) errs.push(`${label}/role.json: role.skills 中有只差大小写的技能 ${dupCase}`);
   for (const s of skills) {
     if (!present.includes(s)) errs.push(`${label}/skills/${s}: role.skills 引用了不存在的技能目录`);
   }
@@ -110,6 +120,9 @@ export function loadRoles(root = REGISTRY_ROOT) {
       ? role.role.skills.filter((s) => typeof s === 'string')
       : [];
     const files = loadSkills(abs, label, skills, errs);
+    for (const c of caseConflicts(['role.json', ...files.map((f) => f.path)])) {
+      errs.push(`${label}: 包内路径只差大小写：${c}`);
+    }
     const readmeFile = join(abs, 'README.md');
     const readme = existsSync(readmeFile) ? readmeFile : null;
     const readmeSize = readme ? lstatSync(readme).size : 0;

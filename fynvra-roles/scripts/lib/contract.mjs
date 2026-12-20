@@ -2,7 +2,8 @@
 // 所有校验函数都返回错误信息数组（空数组表示通过），不抛异常，方便一次性列出全部问题。
 
 export const ROLE_ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*-[0-9a-f]{6}$/;
-export const VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+// 预发布标识按 . 分段，每段不能为空（拒绝 1.0.0-a.、1.0.0-.a）
+export const VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
 export const COMMIT_RE = /^[0-9a-f]{40}$/;
 export const SHA256_RE = /^[0-9a-f]{64}$/;
 export const PATH_RE = /^[A-Za-z0-9._/-]+$/;
@@ -25,7 +26,38 @@ export const MAX_SYSTEM_PROMPT_BYTES = 64 * 1024;
 export const MAX_SKILL_SIZE = 5 * 1024 * 1024;
 export const MAX_PACKAGE_SIZE = 50 * 1024 * 1024;
 export const MAX_README_SIZE = 256 * 1024;
+// 以下三项是客户端的硬上限（plugins/market.ts、roles/roleMarket.ts），超出客户端装不上
+export const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
+export const MAX_ZIP_ENTRIES = 20_000;
+export const MAX_INDEX_BYTES = 2 * 1024 * 1024;
 const MAX_LIST = 50;
+
+// 包内文件名或目录名的问题：客户端 entrySegments 遇到 \ : 或 \0 一律拒绝，其余控制字符也不允许
+export function entryNameProblem(name) {
+  if (/[\\:]/.test(name) || CONTROL_RE.test(name)) return '文件名或目录名不能含 \\、: 或控制字符';
+  return null;
+}
+
+// 包内路径（含各级目录）转小写后的冲突：Windows 客户端不分大小写，会报 duplicate-entry 或写坏文件
+// 返回冲突描述数组，如 ['skills/a/Notes.md 与 skills/a/notes.md']
+export function caseConflicts(paths) {
+  const seen = new Map();
+  const out = [];
+  for (const p of paths) {
+    const segs = p.split('/');
+    for (let i = 1; i <= segs.length; i++) {
+      const sub = segs.slice(0, i).join('/');
+      const key = sub.toLowerCase();
+      const prev = seen.get(key);
+      if (prev === undefined) seen.set(key, sub);
+      else if (prev !== sub) {
+        out.push(`${prev} 与 ${sub}`);
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 // 这些字段一旦出现就给出明确原因，而不是笼统的「未知字段」
 const FORBIDDEN = {
@@ -50,6 +82,11 @@ function checkStr(errs, where, v, min, max, re) {
   const n = v.length;
   if (n < min || n > max) return errs.push(`${where}: 长度须在 ${min}–${max} 之间（当前 ${n}）`);
   if (re && !re.test(v)) errs.push(`${where}: 格式不合法 ${JSON.stringify(v)}`);
+}
+
+// 去掉首尾空白后不能为空（与客户端一致）
+function checkNotBlank(errs, where, v) {
+  if (typeof v === 'string' && v.length && !v.trim()) errs.push(`${where}: 不能只有空白`);
 }
 
 function checkHttps(errs, where, v) {
@@ -217,8 +254,10 @@ export function validateRole(r, dirName) {
   else if (r.id !== dirName) errs.push(`${w}: id ${r.id} 与目录名 ${dirName} 不一致`);
   if (!isVersion(r.version)) errs.push(`${w}: version 不合法 ${JSON.stringify(r.version)}`);
   checkStr(errs, `${w}: name`, r.name, 1, 60);
+  checkNotBlank(errs, `${w}: name`, r.name);
   if (r.description !== undefined) checkStr(errs, `${w}: description`, r.description, 0, 1000);
   checkStr(errs, `${w}: author`, r.author, 1, 100);
+  checkNotBlank(errs, `${w}: author`, r.author);
   if (r.changelog !== undefined) checkStr(errs, `${w}: changelog`, r.changelog, 0, 2000);
 
   const role = r.role;
@@ -343,8 +382,10 @@ export function validateIndex(idx, versionCompare) {
     else if (ids.has(r.id)) errs.push(`${w}.id: ${r.id} 重复`);
     ids.add(r.id);
     checkStr(errs, `${w}.name`, r.name, 1, 60);
+    checkNotBlank(errs, `${w}.name`, r.name);
     checkStr(errs, `${w}.description`, r.description, 0, 1000);
     checkStr(errs, `${w}.author`, r.author, 1, 100);
+    checkNotBlank(errs, `${w}.author`, r.author);
     if (!Array.isArray(r.versions) || r.versions.length === 0) {
       errs.push(`${w}.versions: 必须是非空数组`);
       continue;

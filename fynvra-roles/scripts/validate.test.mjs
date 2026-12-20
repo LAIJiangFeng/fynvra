@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { isValidPath, isVersion } from './lib/contract.mjs';
+import { caseConflicts, entryNameProblem, isValidPath, isVersion } from './lib/contract.mjs';
 import { makeRegistry, validRole } from './lib/fixture.mjs';
 import { loadRevoked, loadRoles } from './lib/roles.mjs';
 
@@ -356,4 +356,58 @@ test('长度按 UTF-16 .length 计数', () => {
   rejects((r) => {
     r.name = '😀'.repeat(31);
   }, /name/);
+});
+
+test('技能文件名不能含 \\、: 或控制字符（客户端 entrySegments 会拒绝）', () => {
+  for (const n of ['a:b.md', 'a\\b.md', 'a\0b', 'a\nb', 'a\u007fb']) {
+    assert.ok(entryNameProblem(n), JSON.stringify(n));
+  }
+  assert.equal(entryNameProblem('Notes.md'), null);
+  // 能在当前系统建出来时，再走一遍完整校验
+  const { root, roleDir } = makeRegistry();
+  try {
+    writeFileSync(join(roleDir, 'skills', 'demo', 'a:b.md'), 'x');
+  } catch {
+    return;
+  }
+  // Windows 上 a:b.md 会写成 NTFS 备用流而不报错，此时目录里没有这个文件
+  if (!readdirSync(join(roleDir, 'skills', 'demo')).includes('a:b.md')) return;
+  assert.ok(loadRoles(root).errors.some((e) => /不能含/.test(e)));
+});
+
+test('包内路径转小写后不能重复', () => {
+  assert.deepEqual(caseConflicts(['role.json', 'skills/a/SKILL.md', 'skills/a/x.md']), []);
+  assert.equal(caseConflicts(['skills/a/Notes.md', 'skills/a/notes.md']).length, 1);
+  // 目录与目录、文件与目录只差大小写也算冲突
+  assert.equal(caseConflicts(['skills/Foo/SKILL.md', 'skills/foo/SKILL.md']).length, 1);
+  assert.equal(caseConflicts(['skills/a/x', 'skills/a/X/y']).length, 1);
+  // 大小写敏感的文件系统上走一遍完整校验
+  const { root, roleDir } = makeRegistry();
+  writeFileSync(join(roleDir, 'skills', 'demo', 'Notes.md'), 'a');
+  writeFileSync(join(roleDir, 'skills', 'demo', 'notes.md'), 'b');
+  if (readdirSync(join(roleDir, 'skills', 'demo')).length === 3) {
+    assert.ok(loadRoles(root).errors.some((e) => /只差大小写/.test(e)));
+  }
+  rejects((_, x) => {
+    x.skills = ['demo', 'Demo'];
+  }, /只差大小写/);
+});
+
+test('预发布标识每段不能为空', () => {
+  for (const v of ['1.0.0-a.', '1.0.0-.a', '1.0.0-', '1.0.0-a..b']) {
+    assert.equal(isVersion(v), false, v);
+  }
+  assert.equal(isVersion('1.0.0-rc.1'), true);
+  rejects((r) => {
+    r.version = '1.0.0-a.';
+  }, /version/);
+});
+
+test('name、author 去掉首尾空白后不能为空', () => {
+  rejects((r) => {
+    r.name = '   ';
+  }, /name: 不能只有空白/);
+  rejects((r) => {
+    r.author = '\t';
+  }, /author: 不能只有空白/);
 });
