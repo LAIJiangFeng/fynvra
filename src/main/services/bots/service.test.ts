@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getBuiltinRole, type Role, type SessionBotRef } from '@fynvra/core';
+import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } from '@fynvra/core';
 import type { BotInboundMessage } from '@shared/types/appPluginApi';
 import type { SessionSummary } from '@shared/types/chat';
 import type { Workspace } from '@shared/types/workspace';
@@ -371,6 +371,37 @@ describe('群管理', () => {
     ]);
   });
 
+  it('候选超过上限时按 lastSeenAt 丢最久没出现的，而不是按数组位置', async () => {
+    const t = setup();
+    const candidates = Array.from({ length: MAX_BOT_CANDIDATES }, (_, i) => ({
+      pluginId: PLUGIN,
+      chatId: `c${i}`,
+      type: 'group',
+      title: `群${i}`,
+      lastSeenAt: i + 1,
+    }));
+    await writeFile(
+      t.filePath,
+      JSON.stringify({ version: 1, bots: [], chats: [], candidates }),
+      'utf8'
+    );
+    t.clock.now = 5000;
+    // c0 在数组最前，但刚出现过（只记在内存里）
+    await t.service.inbound(PLUGIN, message({ chatId: 'c0', chatTitle: '群0' }), '/data');
+    t.clock.now = 6000;
+    await t.service.inbound(PLUGIN, message({ chatId: 'new' }), '/data');
+    const disk = JSON.parse(await readFile(t.filePath, 'utf8')).candidates as Array<{
+      chatId: string;
+      lastSeenAt: number;
+    }>;
+    expect(disk).toHaveLength(MAX_BOT_CANDIDATES);
+    const ids = disk.map((item) => item.chatId);
+    expect(ids).not.toContain('c1');
+    expect(ids).toContain('c0');
+    expect(disk.find((item) => item.chatId === 'c0')?.lastSeenAt).toBe(5000);
+    expect(ids.at(-1)).toBe('new');
+  });
+
   it('别的插件同名 chatId 不算已允许', async () => {
     const t = setup();
     await ready(t);
@@ -562,6 +593,89 @@ describe('群消息', () => {
     t.rounds[1]?.reply('好了');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
     expect(replyText(t, 1)).toBe('好了');
+  });
+
+  it.each([
+    [
+      'worker 里会话启动失败（session-error）',
+      (t: Setup, id: string) => {
+        // 同 agentHost 的 session-error：只推 error(host) 并把状态置 error
+        t.emitEvent(id, { type: 'error', source: 'host', message: 'model not found' });
+        const group = t.sessions.find((session) => session.id === id);
+        if (group) group.status = 'error';
+      },
+    ],
+    [
+      '这一轮进行中会话被删除',
+      (t: Setup, id: string) => {
+        t.sessions.splice(
+          t.sessions.findIndex((session) => session.id === id),
+          1
+        );
+        t.setActivity(id, 'abort');
+      },
+    ],
+    [
+      '桌面端中止这一轮（只有 abort、没有 agent_settled）',
+      (t: Setup, id: string) => {
+        const group = t.sessions.find((session) => session.id === id);
+        if (group) group.status = 'idle';
+        t.setActivity(id, 'abort');
+      },
+    ],
+    ['跑过之后静默回到 idle、没有 agent_settled', (t: Setup, id: string) => t.setIdle(id)],
+  ] as const)('%s：回通用失败提示，下一条照常处理', async (_name, end) => {
+    const t = setup();
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    end(t, t.rounds[0]?.sessionId ?? '');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1), { timeout: 3_000 });
+    expect(replyText(t, 0)).toBe('抱歉，这条消息处理失败了，请稍后再试。');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(2), { timeout: 3_000 });
+    t.rounds[1]?.reply('好了');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('好了');
+    expect(t.observers.size).toBe(0);
+  });
+
+  it('正常一轮不误判：settled 先到、状态后回 idle，按成功回复', async () => {
+    const t = setup();
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    const id = t.rounds[0]?.sessionId ?? '';
+    // 真实 worker 的顺序：agent_settled 时状态仍是 running，随后才回 idle
+    t.emitEvent(id, { type: 'message_end', role: 'assistant', text: '改好了' });
+    t.emitEvent(id, { type: 'agent_settled', aborted: false });
+    t.setIdle(id);
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('改好了');
+  });
+
+  it('正常一轮不误判：prompt 刚返回时状态短暂是 idle，之后才 running 并结算', async () => {
+    const t = setup();
+    await ready(t);
+    const original = t.agentHost.prompt.getMockImplementation();
+    t.agentHost.prompt.mockImplementationOnce(async (sessionId: string, text: string) => {
+      const result = await (original as NonNullable<typeof original>)(sessionId, text);
+      const group = t.sessions.find((session) => session.id === sessionId);
+      if (group) group.status = 'idle';
+      return result;
+    });
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    const id = t.rounds[0]?.sessionId ?? '';
+    // 还没开始：idle 通知与 1 秒兜底重查都不能判成「已结束」
+    t.setActivity(id, 'idle');
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(replies(t)).toHaveLength(0);
+    const group = t.sessions.find((session) => session.id === id);
+    if (group) group.status = 'running';
+    t.rounds[0]?.reply('好了');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('好了');
   });
 
   it('附件全被拒且正文为空：不给模型发消息，回一句简短提示，继续处理下一条', async () => {

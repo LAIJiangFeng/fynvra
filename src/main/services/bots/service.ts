@@ -221,27 +221,64 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return scanSecrets(sanitized, known).hit ? null : sanitized;
   }
 
-  /** 订阅一个会话的下一轮：记下最后一段助手文字，agent_settled 时结算 */
+  /**
+   * 订阅一个会话的下一轮：记下最后一段助手文字，agent_settled 时结算（正常路径）。
+   * 没有 agent_settled 也要能结束，结果为 null（按失败处理）：
+   * - 会话被删除（get 为 undefined）、状态变成 error（回合开始前失败、worker 里会话启动失败都只置 error）、
+   *   收到 activity abort（桌面端中止、删除）：立即结束；
+   * - 状态回到 idle：只有 start() 之后观察到过 running / waiting-approval 才算结束，
+   *   避免 prompt 刚返回、这一轮还没真正开始时把 idle 误判成「已结束」。
+   * worker 总是先发 agent_settled 再改状态，正常的一轮总是先走 settled，Promise 只认第一次结果。
+   * error 状态没有 activity 通知，靠 start() 后每秒重查兜底。
+   */
   function watchRound(sessionId: string) {
-    let stop: () => void = () => undefined;
-    const done = new Promise<RoundResult>((resolve) => {
-      let text = '';
-      let failed = false;
-      stop = agentHost.observe({
-        event: ({ sessionId: id, event }) => {
-          if (id !== sessionId) return;
-          if (event.type === 'message_end' && event.role === 'assistant') {
-            // 带 errorMessage 的是中途失败的那次请求，可能被同轮重试救回：只不取文字，失败只看 error 事件与 aborted
-            if (!event.errorMessage && event.text.trim()) text = event.text;
-          } else if (event.type === 'error' && event.source !== 'compaction') {
-            failed = true;
-          } else if (event.type === 'agent_settled') {
-            resolve({ aborted: event.aborted, failed, text });
-          }
-        },
-      });
+    let finish: (result: RoundResult | null) => void = () => undefined;
+    const done = new Promise<RoundResult | null>((resolve) => {
+      finish = resolve;
     });
-    return { done, stop: () => stop() };
+    let started = false;
+    let sawBusy = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let text = '';
+    let failed = false;
+    const check = () => {
+      if (!started) return;
+      const status = agentHost.get(sessionId)?.status;
+      if (status === undefined || status === 'error') finish(null);
+      else if (status === 'running' || status === 'waiting-approval') sawBusy = true;
+      else if (sawBusy) finish(null);
+    };
+    const unsubscribe = agentHost.observe({
+      event: ({ sessionId: id, event }) => {
+        if (id !== sessionId) return;
+        if (event.type === 'message_end' && event.role === 'assistant') {
+          // 带 errorMessage 的是中途失败的那次请求，可能被同轮重试救回：只不取文字，失败只看 error 事件与 aborted
+          if (!event.errorMessage && event.text.trim()) text = event.text;
+        } else if (event.type === 'error' && event.source !== 'compaction') {
+          failed = true;
+        } else if (event.type === 'agent_settled') {
+          finish({ aborted: event.aborted, failed, text });
+        }
+      },
+      activity: (id, action) => {
+        if (id !== sessionId) return;
+        if (action === 'abort') finish(null);
+        else if (action === 'idle') check();
+      },
+    });
+    return {
+      done,
+      /** prompt 成功后调用：先按当前状态判一次，再开始兜底重查 */
+      start() {
+        started = true;
+        check();
+        timer = setInterval(check, IDLE_RECHECK_MS);
+      },
+      stop() {
+        clearInterval(timer);
+        unsubscribe();
+      },
+    };
   }
 
   const isBusy = (sessionId: string) => {
@@ -282,7 +319,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
     try {
       const sent = await agentHost.prompt(sessionId, text, images.length > 0 ? images : undefined);
       if (!sent.ok) throw new Error(sent.error);
+      round.start();
       const result = await round.done;
+      if (!result) throw new Error('round ended without agent_settled');
       if (result.aborted) throw new Error('round aborted');
       if (result.failed) throw new Error('round failed');
       if (!result.text.trim()) throw new Error('round ended without a reply');
@@ -516,10 +555,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
         };
         const saved = await save((current) => ({
           ...current,
+          // 先合入内存里的 lastSeenAt 再按它排序截断：超限时丢最久没出现的
           candidates: [
-            ...current.candidates.filter((item) => !sameChat(item, ref)),
+            ...current.candidates.filter((item) => !sameChat(item, ref)).map(withSeen),
             candidate,
-          ].slice(-MAX_BOT_CANDIDATES),
+          ]
+            .sort((a, b) => a.lastSeenAt - b.lastSeenAt)
+            .slice(-MAX_BOT_CANDIDATES),
         }));
         if (!saved.ok) log(saved.error);
         return { accepted: false, reason: 'candidate' };
