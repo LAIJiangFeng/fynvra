@@ -36,6 +36,14 @@ vi.mock('../services/roles/rolePublish', async (importOriginal) => {
   };
 });
 
+// 显式注入空配置，覆盖「暂未开放」和「仓库未配置」分支，确保不发网络请求也不调用外部命令
+vi.mock('../services/roles/roleMarketConfig', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/roles/roleMarketConfig')>()),
+  ROLE_MARKET_BASE_URL: '',
+  ROLE_MARKET_PUBLIC_KEYS: [],
+  ROLE_MARKET_REPOSITORY: '',
+}));
+
 // 角色市场未配置时不能发任何网络请求：HTTP 客户端换成间谍
 vi.mock('../services/plugins/marketHttp', async (importOriginal) => ({
   ...(await importOriginal<object>()),
