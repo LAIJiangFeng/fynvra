@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isValidRoleId, parseRole } from './parseRole';
+import { isRoleMarketId, isValidRoleId, parseRole } from './parseRole';
 
 const valid = {
   id: 'test-engineer',
@@ -79,6 +79,17 @@ describe('parseRole', () => {
     });
   });
 
+  it('保留合法的 market，丢弃其中多余的键', () => {
+    const result = parseRole({
+      ...valid,
+      market: { id: 'fullstack-dev-3f9a1c', version: '1.0.0-beta.1', extra: 1 },
+    });
+    expect(result.ok && result.role.market).toEqual({
+      id: 'fullstack-dev-3f9a1c',
+      version: '1.0.0-beta.1',
+    });
+  });
+
   it('name 去首尾空白，id 列表去重并保持顺序', () => {
     const result = parseRole({ ...valid, name: '  Dev  ', skillIds: ['a', 'b', 'a'] });
     expect(result.ok && result.role.name).toBe('Dev');
@@ -129,10 +140,34 @@ describe('parseRole', () => {
     ['tools 非法', { ...valid, tools: 'root' }, 'role.tools'],
     ['缺 approvalMode', { ...valid, approvalMode: undefined }, 'role.approvalMode'],
     ['approvalMode 非法', { ...valid, approvalMode: 'yolo' }, 'role.approvalMode'],
+    ['market 非对象', { ...valid, market: 'x' }, 'role.market'],
+    ['market.id 非法', { ...valid, market: { id: 'dev', version: '1.0.0' } }, 'role.market.id'],
+    [
+      'market.version 非法',
+      { ...valid, market: { id: 'dev-3f9a1c', version: '1.0' } },
+      'role.market.version',
+    ],
   ])('坏输入：%s', (_label, input, field) => {
     const result = parseRole(input);
     expect(result.ok).toBe(false);
     expect(!result.ok && result.error).toContain(field);
+  });
+});
+
+describe('isRoleMarketId', () => {
+  it('slug 加 6 位 hex，总长不超过 64', () => {
+    for (const id of ['fullstack-dev-3f9a1c', 'role-3f9a1c', `${'a'.repeat(57)}-3f9a1c`]) {
+      expect(isRoleMarketId(id)).toBe(true);
+    }
+    for (const id of [
+      '3f9a1c',
+      'dev-3F9A1C',
+      'dev-3f9a1',
+      'Dev-3f9a1c',
+      `${'a'.repeat(58)}-3f9a1c`,
+    ]) {
+      expect(isRoleMarketId(id)).toBe(false);
+    }
   });
 });
 
