@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { authorErrors } from './lib/author.mjs';
-import { makeRegistry, ROLE_ID, validRole } from './lib/fixture.mjs';
+import { authorErrors, changedRoleIds } from './lib/author.mjs';
+import { makeRegistry, ROLE_ID, tmp, validRole } from './lib/fixture.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-author.mjs', import.meta.url));
+const CHECK_YML = fileURLToPath(new URL('../.github/workflows/check.yml', import.meta.url));
+
+// check.yml 里名为 name 的那一步 run: | 块的脚本（去掉缩进）
+function stepScript(name) {
+  const yml = readFileSync(CHECK_YML, 'utf8').replace(/\r\n/g, '\n');
+  const step = yml.split(/^ {6}- /m).find((s) => s.startsWith(`name: ${name}\n`));
+  const block = step?.split(/^ {8}run: \|\n/m)[1];
+  assert.ok(block, `check.yml 里没有「${name}」这一步的 run 脚本`);
+  const lines = block.split('\n');
+  const end = lines.findIndex((l) => l.trim() !== '' && !l.startsWith(' '.repeat(10)));
+  return (end < 0 ? lines : lines.slice(0, end)).map((l) => l.slice(10)).join('\n');
+}
+
+// 运行 check.yml 用的 bash；Windows 上取 Git 自带的 Git Bash（PATH 里的 bash 可能是 WSL），找不到返回 null
+function findBash() {
+  if (process.platform !== 'win32') return 'bash';
+  try {
+    // git --exec-path 形如 <Git 安装目录>/mingw64/libexec/git-core
+    const dir = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+    const bash = resolve(dir, '..', '..', '..', 'bin', 'bash.exe');
+    return existsSync(bash) ? bash : null;
+  } catch {
+    return null;
+  }
+}
 
 // 在注册表临时目录里建 git 仓库：提交基线（main）后切到 pr 分支；没有 git 时返回 null
 function initRepo(root) {
@@ -173,4 +198,51 @@ test('check.yml 把 PR 作者和基线分支传给 check-author.mjs', () => {
   // 浅克隆没有 origin/<基线>，git diff 基线...HEAD 会失败
   const checkout = steps.find((s) => s.includes('actions/checkout'));
   assert.match(checkout ?? '', /fetch-depth: 0/);
+});
+
+test('PR 只在技能目录里新增中文文件名：changedRoleIds 取对 id，审核报告不误报 roles/ 以外的改动', (t) => {
+  const { root, roleDir } = makeRegistry();
+  // 审核报告步骤在注册表根目录运行 scripts/scan.mjs
+  cpSync(dirname(SCRIPT), join(root, 'scripts'), { recursive: true });
+  const git = initRepo(root);
+  if (!git) return t.skip('没有可用的 git');
+  // 仓库级打开 quotePath（git 默认值），不受本机全局配置影响：不关掉时中文路径输出成 "roles/…\344…"
+  git('config', 'core.quotePath', 'true');
+  // 审核报告比较的是 origin/<基线>...HEAD
+  git('update-ref', 'refs/remotes/origin/main', 'main');
+  writeFileSync(join(roleDir, 'skills', 'demo', '中文说明.md'), '说明\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'add');
+  assert.deepEqual(changedRoleIds(root, 'origin/main'), [ROLE_ID]);
+
+  const bash = findBash();
+  if (!bash) return t.skip('没有可用的 bash（Windows 上需要 Git Bash）');
+  // 按 GitHub Actions 的方式（bash --noprofile --norc -eo pipefail <脚本>）运行审核报告，返回 Summary 内容
+  const report = () => {
+    const dir = tmp();
+    const script = join(dir, 'report.sh');
+    const summary = join(dir, 'summary.md');
+    writeFileSync(script, stepScript('审核报告'));
+    writeFileSync(summary, '');
+    const r = spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+      cwd: root,
+      env: { ...process.env, BASE_REF: 'main', GITHUB_STEP_SUMMARY: summary },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    return readFileSync(summary, 'utf8');
+  };
+  const only = report();
+  assert.ok(only.includes(ROLE_ID), `审核报告没有列出改动的角色：\n${only}`);
+  assert.ok(
+    !only.includes('roles/ 以外的改动'),
+    `只改了 roles/ 却报告了 roles/ 以外的改动：\n${only}`
+  );
+  // 对照：再改一个 roles/ 以外的中文文件名，这一节要出现，路径原样列出
+  writeFileSync(join(root, '说明.md'), '说明\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'other');
+  const other = report();
+  assert.ok(other.includes('## ⚠️ roles/ 以外的改动'), other);
+  assert.ok(other.split('\n').includes('说明.md'), other);
 });
