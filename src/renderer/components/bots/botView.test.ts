@@ -11,6 +11,7 @@ import {
   isGroupSession,
   knownBotIds,
   sessionsOfBot,
+  unloadedWorkspaceIds,
   workspaceSessions,
 } from './botView';
 
@@ -68,6 +69,12 @@ describe('会话按 Bot 分组与过滤', () => {
     expect(
       sessionsOfBot({ ws: [plain, older, orphan], ws2: [newer] }, 'b1').map((s) => s.id)
     ).toEqual(['newer', 'older']);
+  });
+
+  it('展开 Bot 时只补加载还没加载过的工作区（含加载后为空列表的也算已加载）', () => {
+    expect(unloadedWorkspaceIds(['ws', 'old', 'empty'], { ws: [plain], empty: [] })).toEqual([
+      'old',
+    ]);
   });
 
   it('群会话只读，按群名显示；群已移除时没有群名', () => {

@@ -11,9 +11,8 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { formatRelativeTime } from '@/components/chat/format';
-import { StatusDot } from '@/components/chat/SessionBadges';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BulkRemoveDialog, SessionRow } from '@/components/chat/SessionList';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -24,18 +23,27 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useNow } from '@/hooks/useNow';
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
 import { callBots, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
-import { selectStatusOf, useSessionsStore } from '@/stores/sessions';
+import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { BotDialog } from './BotDialog';
 import { BotGroupsDialog } from './BotGroupsDialog';
-import { canRemoveBot, groupChatTitle, isGroupSession, sessionsOfBot } from './botView';
+import {
+  canRemoveBot,
+  groupChatTitle,
+  ownedByBot,
+  sessionsOfBot,
+  unloadedWorkspaceIds,
+} from './botView';
 import { notifyBot } from './notify';
+import { useBotIds } from './useBotIds';
+
+/** 各工作区的会话列表是否已为 Bot 分区补加载过（整个应用只做一次） */
+let loadedAllWorkspaces = false;
 
 /** 左栏工作区列表下方的「Bot」分区：新建 / 编辑 / 删除 Bot，展开看会话，小助理管理群 */
 export function BotsSection() {
@@ -44,6 +52,30 @@ export function BotsSection() {
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
   const t = useT();
+  const anyExpanded = useBotsStore((state) => Object.values(state.expanded).some(Boolean));
+  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const botIds = useBotIds();
+  const lists = useSessionsStore((state) => state.sessionsByWorkspace);
+  // Bot 分区里的会话点删除时，由这里的确认框接管（工作区列表里的不包含它们）
+  const owns = useCallback(
+    (sessionId: string) =>
+      Object.values(lists).some((list) =>
+        list.some((session) => session.id === sessionId && ownedByBot(session, botIds))
+      ),
+    [lists, botIds]
+  );
+
+  // 首次展开任意 Bot 时把没加载过的工作区都加载一遍：Bot 换过工作区，旧工作区里的会话也要显示
+  useEffect(() => {
+    if (!anyExpanded || loadedAllWorkspaces || workspaces.length === 0) return;
+    loadedAllWorkspaces = true;
+    const sessions = useSessionsStore.getState();
+    for (const id of unloadedWorkspaceIds(
+      workspaces.map((workspace) => workspace.id),
+      sessions.sessionsByWorkspace
+    ))
+      void sessions.loadSessions(id);
+  }, [anyExpanded, workspaces]);
 
   return (
     <section className="pb-2">
@@ -80,6 +112,7 @@ export function BotsSection() {
       </ul>
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
       {groupsOpen && <BotGroupsDialog onClose={() => setGroupsOpen(false)} />}
+      <BulkRemoveDialog owns={owns} />
     </section>
   );
 }
@@ -252,47 +285,15 @@ function BotItem({
             <p className="px-2 py-1 text-muted-foreground text-xs">{t('bots.noSessions')}</p>
           )}
           {sessions.map((session) => (
-            <BotSessionRow key={session.id} session={session} chats={chats} />
+            <SessionRow
+              key={session.id}
+              session={session}
+              // 群会话按群名显示；群已移除时退回会话标题
+              title={groupChatTitle(session, chats) ?? session.title}
+            />
           ))}
         </li>
       )}
     </>
-  );
-}
-
-function BotSessionRow({ session, chats }: { session: SessionSummary; chats: BotChat[] }) {
-  const active = useSessionsStore(
-    (state) => state.workspaceId === session.workspaceId && state.activeSessionId === session.id
-  );
-  const status = useSessionsStore(selectStatusOf(session.id));
-  const select = useSessionsStore((state) => state.selectSession);
-  const now = useNow();
-  const t = useT();
-  const group = isGroupSession(session);
-  // 群会话按群名显示；群已移除时退回会话标题
-  const title = (group && groupChatTitle(session, chats)) || session.title;
-  return (
-    <button
-      type="button"
-      aria-current={active ? 'true' : undefined}
-      onClick={() => void select(session.id, session.workspaceId)}
-      className={cn(
-        'mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
-        active && 'bg-sidebar-accent text-sidebar-accent-foreground'
-      )}
-    >
-      <StatusDot status={status} awaitingWorkers={session.awaitingWorkers} />
-      <span className="min-w-0 flex-1 truncate" title={title}>
-        {title}
-      </span>
-      {group && (
-        <Badge variant="outline" className="px-1 py-0 font-normal text-[10px] leading-4">
-          {t('bots.group')}
-        </Badge>
-      )}
-      <span className="shrink-0 text-muted-foreground text-xs">
-        {formatRelativeTime(session.updatedAt, now, t)}
-      </span>
-    </button>
   );
 }

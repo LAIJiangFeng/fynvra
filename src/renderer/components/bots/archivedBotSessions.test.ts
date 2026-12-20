@@ -57,17 +57,17 @@ function setup(initial: SessionSummary[]) {
 
 /**
  * 侧栏里能不能找到这个会话：Bot 分区（BotsSection 用 sessionsOfBot 收集），
- * 或工作区会话列表 / 它的「已归档」分组（SessionList 用 workspaceSessions 过滤）。
- * 修复时如果把已归档的 Bot 会话放到了别的地方，这里同步换成那里用的函数
+ * 或工作区会话列表（SessionList 用 workspaceSessions 过滤）/ 它的「已归档」分组（不过滤，含 Bot 的会话）
  */
 function findable(state: SessionsState, sessionId: string): boolean {
   const inBotSection = bots.some((bot) =>
     sessionsOfBot(state.sessionsByWorkspace, bot.id).some((item) => item.id === sessionId)
   );
-  const inWorkspace = [state.sessionsByWorkspace[WS], state.archivedByWorkspace[WS]].some((list) =>
-    workspaceSessions(list ?? [], botIds).some((item) => item.id === sessionId)
+  const inWorkspace = workspaceSessions(state.sessionsByWorkspace[WS] ?? [], botIds).some(
+    (item) => item.id === sessionId
   );
-  return inBotSection || inWorkspace;
+  const inArchived = (state.archivedByWorkspace[WS] ?? []).some((item) => item.id === sessionId);
+  return inBotSection || inWorkspace || inArchived;
 }
 
 describe('归档后的 Bot 会话仍能在侧栏找到', () => {
@@ -86,6 +86,26 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
 
     expect(findable(store.getState(), 'mine')).toBe(true);
     expect(findable(store.getState(), 'group')).toBe(true);
+  });
+
+  it('「归档闲置会话」只归档工作区列表里看得见的会话，不连带 Bot 分区的', async () => {
+    const { api, store } = setup([
+      session('plain'),
+      session('mine', { bot: { id: custom.id } }),
+      session('group', { bot: { id: assistant.id, chat: { pluginId: 'p', chatId: 'c' } } }),
+    ]);
+    await store.getState().loadSessions(WS);
+    // SessionList 传的是 workspaceSessions 过滤后的 id
+    const visible = workspaceSessions(store.getState().sessionsByWorkspace[WS] ?? [], botIds);
+    await store.getState().archiveIdleSessions(
+      WS,
+      visible.map((item) => item.id)
+    );
+
+    expect(api.archive.mock.calls.map(([id]) => id)).toEqual(['plain']);
+    expect(sessionsOfBot(store.getState().sessionsByWorkspace, custom.id).map((s) => s.id)).toEqual(
+      ['mine']
+    );
   });
 
   it('已归档的 Bot 会话（如被「通用 → 会话」的自动归档归档）仍能在侧栏找到', async () => {

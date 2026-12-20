@@ -40,6 +40,14 @@ export function sessionsOfBot(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/** 还没加载过会话列表的工作区：展开 Bot 时补加载，Bot 换过工作区后旧工作区里的会话也能收集到 */
+export function unloadedWorkspaceIds(
+  workspaceIds: readonly string[],
+  lists: Readonly<Record<string, unknown>>
+): string[] {
+  return workspaceIds.filter((id) => !(id in lists));
+}
+
 /** 小助理的群会话：桌面端只读 */
 export function isGroupSession(session: Pick<SessionSummary, 'bot'> | undefined): boolean {
   return session?.bot?.chat !== undefined;

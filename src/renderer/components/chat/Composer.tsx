@@ -40,6 +40,7 @@ import {
   useState,
 } from 'react';
 import { isGroupSession } from '@/components/bots/botView';
+import { GroupReadOnlyComposer } from '@/components/bots/GroupReadOnlyComposer';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -794,19 +795,7 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const hasQueue = queue.length > 0;
 
   if (groupReadOnly) {
-    return (
-      <div className="shrink-0 px-4 pb-6">
-        <div className="mx-auto max-w-3xl">
-          <Textarea
-            disabled
-            rows={1}
-            aria-label={t('chat.message')}
-            placeholder={t('bots.groupReadOnly')}
-            className="min-h-21 resize-none px-4 py-3"
-          />
-        </div>
-      </div>
-    );
+    return <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={() => void abort()} />;
   }
 
   return (

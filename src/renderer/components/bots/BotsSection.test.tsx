@@ -44,7 +44,11 @@ vi.mock('@/stores/sessions', () => {
   useSessionsStore.getState = () => state;
   return { useSessionsStore, selectStatusOf: () => () => 'idle' };
 });
-vi.mock('@/components/chat/SessionBadges', () => ({ StatusDot: () => null }));
+vi.mock('@/components/chat/SessionList', () => ({
+  SessionRow: () => null,
+  BulkRemoveDialog: () => null,
+}));
+vi.mock('./useBotIds', () => ({ useBotIds: () => null }));
 vi.mock('./BotDialog', () => ({ BotDialog: () => null }));
 vi.mock('./BotGroupsDialog', () => ({ BotGroupsDialog: () => null }));
 
