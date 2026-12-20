@@ -152,7 +152,7 @@ async function commandPathRefusal(
   for (const text of stringsOf(rest)) {
     for (const word of text.split(/\s+/)) if (word) steps.push({ kind: 'word', word });
   }
-  for (const step of steps) {
+  for (const step of steps.flatMap(withFragments)) {
     if (step.kind === 'write') {
       if (step.target !== undefined && NULL_DEVICES.has(step.target.toLowerCase())) continue;
       const target = step.target === undefined ? undefined : resolveShellWord(current, step.target);
@@ -183,16 +183,36 @@ async function commandPathRefusal(
       const parts = step.word.split(/[=,<>]/).map((raw) => raw.replace(/^-[\w-]+:/, ''));
       if (/^-[^-]/.test(step.word)) parts.push(step.word.slice(2));
       for (const part of parts) {
-        if (SLASH_SWITCH.test(part) || !looksLikePath(expandVariables(part))) continue;
+        if (SLASH_SWITCH.test(part)) continue;
+        // 所有词都过文件名规则（`cat id_rsa`、`curl -F f=@server.key`），说明文字与搜索模式除外
+        if (!step.text && namedSensitive(part.replace(/^@/, ''))) return SENSITIVE_COMMAND;
+        if (!looksLikePath(expandVariables(part))) continue;
         // 普通词里的其他变量按通配符处理：只检查变量之前的字面前缀
         const target = resolveShellWord(current, part);
         if (target.absolute === undefined) return UNRESOLVED_COMMAND;
         if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
-        if (namedSensitive(part)) return SENSITIVE_COMMAND;
       }
     }
   }
   return undefined;
+}
+
+/**
+ * 带花括号的词：除了原步骤（取 `{` 之前的字面前缀），再把按 `{` `}` `,` 拆出的每个片段当作独立的词检查
+ * （`cat {~/.ssh/id_rsa,x}`、`cp a {../outside/b,c}`）。cd 的片段只检查不切换目录，按搜索参数处理
+ */
+function withFragments(step: ShellStep): ShellStep[] {
+  const word = step.kind === 'write' || step.kind === 'cd' ? step.target : step.word;
+  if (word === undefined || !word.includes('{')) return [step];
+  const fragments = word.split(/[{},]/).filter(Boolean);
+  const extra: ShellStep[] = fragments.map((fragment) =>
+    step.kind === 'write'
+      ? { kind: 'write', target: fragment }
+      : step.kind === 'cd'
+        ? { kind: 'search', word: fragment }
+        : { ...step, word: fragment }
+  );
+  return step.kind === 'cd' ? [...extra, step] : [step, ...extra];
 }
 
 /** 像路径的词（变量已展开）：带分隔符、以 `~` / `.` 开头或带盘符；URL 与选项不算 */
@@ -270,7 +290,7 @@ async function inGitDir(context: GuardContext, absolute: string | undefined): Pr
   return isInside(path.join(context.realCwd, '.git'), real);
 }
 
-/** 文件名规则（`*.key`、`id_*`、`.env` 等），只用在像路径的词、搜索参数与写入目标上；带 `:` 的段与 `HEAD~1` 不按文件名判 */
+/** 文件名规则（`*.key`、`id_*`、`.env` 等），用在命令里除说明文字与搜索模式外的所有词上；带 `:` 的段与 `HEAD~1` 不按文件名判 */
 function namedSensitive(word: string): boolean {
   return sensitiveName(
     word

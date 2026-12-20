@@ -85,14 +85,15 @@ const GIT_CONFIG_ENV = /GIT_CONFIG_(COUNT|PARAMETERS|KEY_|VALUE_)/i;
  * - cd：切换目录（`unknown` 表示去处算不出，如 popd、`cd -`）；
  * - write：删除 / 移动 / 复制 / 写文件类命令的目标与重定向目标；
  * - search：搜索 / 列目录 / 读文件类程序的参数（都按路径处理）；
- * - word：其余的词。
+ * - word：其余的词；`text` 表示是说明文字（git 的 `-m`、gh 的 `--title` / `--body` 等的取值，含同在引号里的后续词）或 grep 类的搜索模式，
+ *   不按文件名规则判。
  * 启发式：分段与 {@link groupForbiddenAction} 相同，引号里的空格也切词。同一段里的 cd 在该段的词之后生效。
  */
 export type ShellStep =
   | { kind: 'cd'; target: string | undefined; unknown?: true }
   | { kind: 'write'; target: string | undefined }
   | { kind: 'search'; word: string; pattern?: true }
-  | { kind: 'word'; word: string };
+  | { kind: 'word'; word: string; text?: true };
 
 /** 删除类（含 PowerShell 别名） */
 const DELETE_PROGRAMS = new Set([
@@ -166,6 +167,11 @@ const GREP_PROGRAMS = new Set([
   'sls',
 ]);
 const PATTERN_OPTION = /^(-[a-zA-Z]*[ef]|--regexp|--file|-pattern)(=|:|$)/i;
+/** 取值是说明文字的选项（可连写 `-mxxx` / `--message=xxx`）；按程序区分：`cp -t`、`git commit -t` 的取值是路径 */
+const PROSE_OPTIONS = new Map<string, RegExp>([
+  ['git', /^(?:-m|--message(?==|$))/],
+  ['gh', /^(?:-[tb]|--(?:title|body)(?==|$))/],
+]);
 const CD_PROGRAMS = new Set([
   'cd',
   'chdir',
@@ -265,20 +271,30 @@ export function shellSteps(command: string): ShellStep[] {
   const steps: ShellStep[] = [];
   // 句柄重定向（2>&1、*>&1、>&-）去掉；`&>`、`>&file`、`>|` 都是写文件
   const prepared = command.replace(/[\d*]*>&(\d+|-)/g, ' ').replace(/&>>?|>&|>\|/g, ' > ');
-  for (const { words: raw, isolated } of splitSegments(prepared, true)) {
+  for (const { words: raw, joined: rawJoined, isolated } of splitSegments(prepared, true)) {
     const words: string[] = [];
+    const joined: boolean[] = [];
     for (let index = 0; index < raw.length; index++) {
       const word = raw[index] as string;
+      const inQuote = rawJoined[index] === true;
       const at = word.indexOf('>');
       if (at < 0) {
         // PowerShell / cmd 的 cd..、cd\：拆成 cd 加去处
         const cd = word.match(/^(cd|chdir)([.\\/].*)$/i);
-        if (cd) words.push(cd[1] as string, cd[2] as string);
-        else words.push(word);
+        if (cd) {
+          words.push(cd[1] as string, cd[2] as string);
+          joined.push(inQuote, false);
+        } else {
+          words.push(word);
+          joined.push(inQuote);
+        }
         continue;
       }
       const before = word.slice(0, at);
-      if (before !== '' && !/^[\d*]+$/.test(before)) words.push(before);
+      if (before !== '' && !/^[\d*]+$/.test(before)) {
+        words.push(before);
+        joined.push(inQuote);
+      }
       let target: string | undefined = word.slice(at).replace(/^>+/, '');
       if (target === '') target = raw[++index];
       // 没有目标的 > 不算写入（shell 会报语法错）：提交说明里的 <a@b>、Promise<void>、-->
@@ -287,11 +303,16 @@ export function shellSteps(command: string): ShellStep[] {
     }
     let cd: ShellStep | undefined;
     const subcommands = new Set<number>();
+    // 本段里是说明文字或搜索模式的词的下标（按段标记，免得把后一段的词算进前一段的说明）
+    const texts = new Set<number>();
     for (const [index, word] of words.entries()) {
-      steps.push({ kind: 'word', word });
+      steps.push(texts.has(index) ? { kind: 'word', word, text: true } : { kind: 'word', word });
       if (subcommands.has(index)) continue;
       const program = groupProgramName(word);
       const rest = words.slice(index + 1);
+      for (const at of textIndexes(program, rest, joined.slice(index + 1))) {
+        texts.add(index + 1 + at);
+      }
       if (program === 'git') {
         const at = gitSubcommandIndex(rest);
         if (at >= 0) subcommands.add(index + 1 + at);
@@ -329,6 +350,42 @@ export function shellSteps(command: string): ShellStep[] {
     if (cd && isolated) steps.push({ kind: 'cd', target: undefined, unknown: true });
   }
   return steps;
+}
+
+/**
+ * rest 里不按文件名规则判的词的下标：说明选项的取值（选项后的一个词，或连写的选项词本身），加上与它同在一对引号里的
+ * 后续词（`joined`）；引号外的后续词是独立参数（`git stash push -m wip id_rsa`），`--` 之后全按路径。
+ * 另有 grep 类程序没用 -e / -f 等给出模式时的第一个位置参数（同 {@link searchArgs}）
+ */
+function textIndexes(program: string, rest: string[], joined: boolean[]): number[] {
+  if (GREP_PROGRAMS.has(program) && !rest.some((arg) => PATTERN_OPTION.test(arg))) {
+    const at = rest.findIndex((arg) => !arg.startsWith('-'));
+    return at < 0 ? [] : [at];
+  }
+  const option = PROSE_OPTIONS.get(program);
+  if (!option) return [];
+  const indexes: number[] = [];
+  // value：下一个词是选项的取值；prose：上一个词是说明，引号未闭合时下一个词仍是
+  let value = false;
+  let prose = false;
+  for (const [at, word] of rest.entries()) {
+    if (value || (prose && joined[at])) {
+      indexes.push(at);
+      value = false;
+      prose = true;
+      continue;
+    }
+    prose = false;
+    if (word === '--') break;
+    const match = word.startsWith('-') ? option.exec(word) : null;
+    if (!match) continue;
+    // 连写的取值（`-mxxx`、`--body=xxx`）所在的词本身也是说明
+    if (word.length > match[0].length) {
+      indexes.push(at);
+      prose = true;
+    } else value = true;
+  }
+  return indexes;
 }
 
 const toWrites = (targets: Array<string | undefined>): ShellStep[] =>
@@ -515,10 +572,11 @@ function searchArgs(program: string, rest: string[]): ShellStep[] {
 }
 
 /**
- * group 档位的分隔符：shell 分隔符，以及词两端的花括号（`{ … }` 代码块）；词中间的花括号是 bash 的花括号展开，
- * 留在词里按通配符处理（`~/.cod{e,}x`）
+ * group 档位的分隔符：shell 分隔符，以及词两端的花括号（`{ … }` 代码块）；词中间的花括号与词两端不含空白、
+ * 带逗号的 `{a,b}` 是 bash 的花括号展开，留在词里（`~/.cod{e,}x`、`{~/.ssh/id_rsa,x}`），由调用方逐片段检查
  */
-const GROUP_SEPARATORS = /([\r\n;&|()]|(?<![^\s;&|(){}])[{}]|[{}](?![^\s;&|(){}]))/;
+const GROUP_SEPARATORS =
+  /([\r\n;&|()]|(?<![^\s;&|(){}])\{(?![^\s{}]*,[^\s{}]*\})|\{(?![^\s;&|(){}])|(?<![^\s;&|(){}])\}|(?<!\{[^\s{}]*,[^\s{}]*)\}(?![^\s;&|(){}]))/;
 
 function segments(command: string, group = false): string[][] {
   return splitSegments(command, group).map((segment) => segment.words);
@@ -527,27 +585,39 @@ function segments(command: string, group = false): string[][] {
 /**
  * 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上。
  * `group` 时反引号不当分隔符，而是和 `^`、所有引号一起从词里去掉（转义符与引号拼接：`"g"it`、`--fo''rce`），
- * `${NAME}` 先改写成 `$NAME`（免得被花括号切开）；`isolated` 表示这段在 `( … )` 里或挨着管道 `|`
+ * `${NAME}` 先改写成 `$NAME`（免得被花括号切开）；`isolated` 表示这段在 `( … )` 里或挨着管道 `|`；
+ * `joined` 表示这个词与前一个词同在一对引号里（引号里的空格也切词，说明文字靠它定界）
  */
 function splitSegments(
   command: string,
   group: boolean
-): Array<{ words: string[]; isolated: boolean }> {
+): Array<{ words: string[]; joined: boolean[]; isolated: boolean }> {
   let text = command.replace(/[`\\]\r?\n/g, ' ');
   if (group) text = text.replace(/\$\{((?:env:)?\w+)\}/gi, '$$$1');
   // 带捕获组切分：偶数下标是段，奇数下标是分隔符
   const parts = text.split(group ? GROUP_SEPARATORS : /([\r\n;&|(){}`])/);
-  const result: Array<{ words: string[]; isolated: boolean }> = [];
+  const result: Array<{ words: string[]; joined: boolean[]; isolated: boolean }> = [];
   let depth = 0;
   for (let index = 0; index < parts.length; index += 2) {
-    const words = (parts[index] as string)
-      .split(/\s+/)
-      .map((word) => (group ? word.replace(/[\^`"']/g, '') : word.replace(/^["']+|["']+$/g, '')))
-      .filter(Boolean);
+    const words: string[] = [];
+    const joined: boolean[] = [];
+    let open: string | undefined;
+    for (const raw of (parts[index] as string).split(/\s+/)) {
+      const inQuote = open !== undefined;
+      for (const char of raw) {
+        if (open === undefined) {
+          if (char === '"' || char === "'") open = char;
+        } else if (char === open) open = undefined;
+      }
+      const word = group ? raw.replace(/[\^`"']/g, '') : raw.replace(/^["']+|["']+$/g, '');
+      if (word === '') continue;
+      words.push(word);
+      joined.push(inQuote);
+    }
     const after = parts[index + 1];
     if (words.length > 0) {
       const isolated = depth > 0 || parts[index - 1] === '|' || after === '|';
-      result.push({ words, isolated });
+      result.push({ words, joined, isolated });
     }
     if (after === '(') depth++;
     else if (after === ')') depth = Math.max(0, depth - 1);

@@ -948,7 +948,7 @@ interface MemoryHost {
 
         写入目标按真实路径在工作区的 `.git` 里（含 `.git` 本身）也拒，写工具同样，防止直接改 `.git/config` 设 mirror 或 push refspec。目标（带通配符时取字面前缀）按真实路径必须在工作区内，解析不了就拒（`/dev/null`、`NUL`、`$null` 与 `2>&1` 这类句柄重定向放行）。按此规则，从工作区外复制进工作区也会被拦。
       - 敏感根与上级目录：cd 的去处、搜索类程序（`rg` `grep` `egrep` `fgrep` `ag` `ack` `findstr` `find` `fd` `ls` `dir` `tree` `du` `Get-ChildItem`/`gci` `Select-String`/`sls` `cat` `type` `gc` `Get-Content` `more` `less` `head` `tail` `tar` `zip` `7z` `Compress-Archive`）的每个非开关参数，以及命令和 git / git_readonly / run_checks 参数里像路径的词，解析后等于敏感根、是其上级或落在其中就拒（豁免同上：可读根，或 cwd 本身在该敏感根里时的 cwd 之内）。单独的 `/`、`\` 与 `/<字母>` 是 cmd 风格开关（`cmd /c`、`taskkill /f`、提交说明里的 ` / `），只在搜索类程序的参数里按路径算。
-      - 参数里的字符串提到敏感根（绝对路径、`~`，或展开上述变量后的写法）也拒；文件名规则（`*.key`、`id_*`、`.env` 等）只用在像路径的词（含短选项紧跟的取值 `-T~/x`、`=` / `:` 之后的部分）、搜索类参数（grep 类的搜索模式除外）与写入目标上，`rg "event.key" src`、`git commit -m "fix: refresh id_token"` 照常；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
+      - 参数里的字符串提到敏感根（绝对路径、`~`，或展开上述变量后的写法）也拒；文件名规则（`*.key`、`id_*`、`.env` 等）用在所有词上（含不带路径的 `cat id_rsa`、`git add server.key`、短选项紧跟的取值 `-T~/x`、`=` / `:` 之后的部分与去掉 `@` 的 `f=@server.key`），只有两种词例外：**说明文字**——git 的 `-m` / `--message`、gh 的 `-t` / `--title` / `-b` / `--body` 的取值（选项后的一个词或连写的 `-mxxx` / `--body=xxx`，加上与它同在一对引号里的后续词；按段标记，引号外的后续词、`--` 之后的词与后一段的词照常检查）；以及 grep 类程序的搜索模式。`rg "event.key" src`、`git commit -m "fix: refresh id_token"` 照常，`git commit -m x; cat id_rsa`、`git stash push -m wip id_rsa` 拒绝。说明文字仍过路径检查。带 `{` 的词除了取 `{` 之前的字面前缀，还按 `{` `}` `,` 拆成片段逐个按完整规则检查（写入目标、cd 去处、普通词各自的规则），词两端不含空白、带逗号的 `{a,b}` 算花括号展开而不是代码块（`cat {~/.ssh/id_rsa,x}`、`cp a {../outside/b,c}` 拒绝）；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
     - 已接受的局限（拦不住）：
 
       | 局限 | 例子 |
@@ -961,6 +961,8 @@ interface MemoryHost {
       | MCP / 插件工具自身的行为 | 工具内部读写什么由工具决定 |
       | 图片不做预检 | 图片里的文字指令只靠执行兜底 |
       | 清单之外的写文件程序 | 上表与删除 / 移动 / 复制 / 写文件类之外的程序（如 `rsync`、`dd of=`、`unzip -d`） |
+      | 整体提交 | `git add -A` / `git add .` 会把工作区里的密钥文件一起提交（命令里没有文件名）；密钥文件请写进 `.gitignore` |
+      | 说明文字与搜索模式不过文件名规则 | 说明里写的文件名不拦；取值不是说明的同名选项（如 `git log -m`）后的一个词也当说明 |
 
     - 已知的误拦（宁可多拦，拒绝理由里的提示让模型自己改写）：
 
