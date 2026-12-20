@@ -114,4 +114,36 @@ describe('Main command proxy wiring', () => {
       FORCE_COLOR: '0',
     });
   });
+
+  it('run_checks 不再裁剪环境变量：就是命令环境（密钥类变量照常带上），只多 NO_COLOR / FORCE_COLOR', async () => {
+    configureCommandNetwork(() => ({
+      mode: 'manual',
+      url: 'http://127.0.0.1:7890',
+      gitCompatibility: true,
+    }));
+    vi.stubEnv('GITHUB_TOKEN', 'fake-token');
+    const stream = () =>
+      Object.assign(new EventEmitter(), {
+        setEncoding() {
+          return this;
+        },
+      });
+    try {
+      const child = Object.assign(new EventEmitter(), { stdout: stream(), stderr: stream() });
+      mocks.spawn.mockReturnValueOnce(child);
+      const pending = createShellRunner()('/repo', 'pnpm test');
+      child.emit('close', 0);
+      await pending;
+      const env = mocks.spawn.mock.calls.at(-1)?.[1].env;
+      expect(pick(env, ['GITHUB_TOKEN', 'HTTP_PROXY'])).toEqual({
+        GITHUB_TOKEN: 'fake-token',
+        HTTP_PROXY: 'http://127.0.0.1:7890',
+      });
+      // 完整比较只输出布尔值，失败时不泄露环境变量
+      const expected = { ...savedCommandEnvironment(), NO_COLOR: '1', FORCE_COLOR: '0' };
+      expect(isDeepStrictEqual(env, expected)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
