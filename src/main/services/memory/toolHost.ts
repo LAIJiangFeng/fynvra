@@ -1,7 +1,8 @@
 import type { SessionProfile } from '@fynvra/core';
 import {
-  admissibleExcerpt,
-  admissibleFact,
+  checkAdmissibleExcerpt,
+  checkAdmissibleFact,
+  checkVerifiedExcerpt,
   compatibleFacts,
   directiveBody,
   factParts,
@@ -9,7 +10,6 @@ import {
   globalPreference,
   groundedFact,
   type MemoryWitness,
-  verifiedExcerpt,
   verifyDirective,
 } from './evidence';
 import { jaccard, rankDocs } from './search';
@@ -109,6 +109,90 @@ function storeError(error: unknown, id?: number): string {
   }
 }
 
+/** 校验自动写入（add / update）的证据与正文：从新到旧遍历可信用户消息或核验已结算任务报告 */
+function verifyAutoEvidence(
+  content: string,
+  checkFiles: string[],
+  newFiles: string[],
+  evidence: string | undefined,
+  requireEvidence: boolean,
+  store: MemoryStore,
+  taskId: string | undefined,
+  taskWitness: MemoryWitness | undefined,
+  userMessages: readonly MemoryWitness[]
+): { ok: true; witness: MemoryWitness } | { ok: false; error: string } {
+  if (requireEvidence && !evidence) {
+    return {
+      ok: false,
+      error: 'automatic update requires evidence from a recent user message or settled task report',
+    };
+  }
+  if (taskId) {
+    if (!taskWitness) {
+      return { ok: false, error: 'no settled successful task report found for this taskId' };
+    }
+    const factCheck = checkAdmissibleFact(content, checkFiles, store);
+    if (!factCheck.ok) return factCheck;
+    const excerptCheck = checkVerifiedExcerpt(taskWitness, content, evidence, 'task');
+    if (!excerptCheck.ok) return { ok: false, error: excerptCheck.error };
+    const admissibleCheck = checkAdmissibleExcerpt(excerptCheck.excerpt, store);
+    if (!admissibleCheck.ok) return admissibleCheck;
+    if (newFiles.some((file) => !excerptCheck.excerpt.replace(/\\/gu, '/').includes(file))) {
+      return { ok: false, error: 'each path in files must appear in evidence' };
+    }
+    return { ok: true, witness: taskWitness };
+  }
+
+  if (userMessages.length === 0) {
+    return {
+      ok: false,
+      error:
+        'no verified recent user message found; pass evidence verbatim from a recent user message',
+    };
+  }
+
+  const factCheck = checkAdmissibleFact(content, checkFiles, store);
+  if (!factCheck.ok) return factCheck;
+
+  let matchedWitness: MemoryWitness | undefined;
+  let matchedExcerpt: string | undefined;
+  let specificFailure: string | undefined;
+  let fallbackFailure: string | undefined;
+
+  // 从新到旧遍历最近的可信用户消息，取第一条通过 verifiedExcerpt 的消息作为证据来源
+  for (let index = userMessages.length - 1; index >= 0; index -= 1) {
+    const candidate = userMessages[index];
+    const check = checkVerifiedExcerpt(candidate, content, evidence, 'user');
+    if (check.ok) {
+      matchedWitness = candidate;
+      matchedExcerpt = check.excerpt;
+      break;
+    }
+    if (check.matchedText) {
+      specificFailure ??= check.error;
+    } else {
+      fallbackFailure ??= check.error;
+    }
+  }
+
+  if (!matchedWitness || !matchedExcerpt) {
+    return {
+      ok: false,
+      error:
+        specificFailure ??
+        fallbackFailure ??
+        'evidence is not a verbatim excerpt from a recent user message',
+    };
+  }
+
+  const admissibleCheck = checkAdmissibleExcerpt(matchedExcerpt, store);
+  if (!admissibleCheck.ok) return admissibleCheck;
+  if (newFiles.some((file) => !matchedExcerpt.replace(/\\/gu, '/').includes(file))) {
+    return { ok: false, error: 'each path in files must appear in evidence' };
+  }
+  return { ok: true, witness: matchedWitness };
+}
+
 export function createMemoryToolHost(ctx: MemoryToolContext) {
   async function write(
     caller: MemoryCaller,
@@ -122,18 +206,32 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
     const content = input.content;
     const files = input.files ?? [];
     const reject = (error: string): MemoryToolResult => ({ ok: false, error });
-    const witness = input.taskId
+    const taskWitness = input.taskId
       ? await ctx.taskWitness?.(caller, input.taskId).catch(() => undefined)
-      : (await ctx.recentUserMessages(caller.sessionId).catch(() => [])).at(-1);
+      : undefined;
+    const userMessages = input.taskId
+      ? []
+      : await ctx.recentUserMessages(caller.sessionId).catch(() => []);
+    const latestUserWitness = userMessages.at(-1);
     if (signal?.aborted || !ctx.enabled()) return reject('project memory write cancelled');
     // 即使只是删除，也在密钥不可读时拒绝工具写入。
     store.redact('');
     if (files.some((file) => store.redact(file) !== file)) return reject('sensitive file path');
 
-    if (input.quote !== undefined) {
+    const explicitDirective =
+      input.quote !== undefined &&
+      !!latestUserWitness &&
+      verifyDirective(latestUserWitness.text, input.quote, input.action, global);
+
+    // delete 与 global 必须匹配最新可信用户指令；add / update 仅在命中有「记住」指令时按用户固定处理，否则降级为自动写入
+    if (input.quote !== undefined && (input.action === 'delete' || global || explicitDirective)) {
       const { quote, action } = input;
-      if (!witness || !verifyDirective(witness.text, quote, action, global)) {
-        return reject('quote must match the current user’s explicit remember or forget request');
+      if (!explicitDirective) {
+        return reject(
+          global
+            ? 'global memory requires an explicit cross-project remember or forget request in quote'
+            : 'quote must match the current user’s explicit forget request'
+        );
       }
       const existing = input.id === undefined ? undefined : store.get(projectKey, input.id);
       const body = directiveBody(quote, action, global);
@@ -218,34 +316,42 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
     }
 
     const category = input.category;
-    if (global || (input.action !== 'add' && input.action !== 'update')) {
-      return reject('an explicit user quote is required');
+    if (global) {
+      return reject(
+        'global memory requires an explicit cross-project remember or forget request in quote'
+      );
+    }
+    if (input.action !== 'add' && input.action !== 'update') {
+      return reject('deleting a memory entry requires an explicit user forget request in quote');
     }
 
-    // 自动更新仅限本项目内未固定的自动条目（pinned === 0 && source_kind === 'agent'），且须提供当前会话证据
+    // add / update 带了非「记住」指令的 quote 时，把 quote 当作 evidence（已有 evidence 时优先用 evidence）
+    const autoEvidence = input.evidence ?? input.quote;
+
+    // 自动更新仅限本项目内未固定的自动条目（pinned === 0 && source_kind === 'agent'），且须提供当前会话或任务证据
     if (input.action === 'update') {
       const existing = input.id === undefined ? undefined : store.get(projectKey, input.id);
       if (!existing) return reject(notFound(input.id ?? 0));
       if (existing.pinned !== 0 || existing.source_kind !== 'agent') {
-        return reject('an explicit user quote is required');
+        return reject(
+          'pinned or user-confirmed entries require an explicit user remember quote to update'
+        );
       }
       const nextContent = content ?? existing.content;
       const nextFiles = input.files ?? parseFiles(existing.files);
-      const excerpt =
-        witness && input.evidence
-          ? verifiedExcerpt(witness, nextContent, input.evidence)
-          : undefined;
-      if (
-        !witness ||
-        !excerpt ||
-        !admissibleFact(nextContent, nextFiles, store) ||
-        !admissibleExcerpt(excerpt, store) ||
-        files.some((file) => !excerpt.replace(/\\/gu, '/').includes(file))
-      ) {
-        return reject(
-          'no verifiable, concise project fact in the current user message or settled task report'
-        );
-      }
+      const verified = verifyAutoEvidence(
+        nextContent,
+        nextFiles,
+        files,
+        autoEvidence,
+        true,
+        store,
+        input.taskId,
+        taskWitness,
+        userMessages
+      );
+      if (!verified.ok) return reject(verified.error);
+      const { witness } = verified;
       const updated = store.transaction(() => {
         const next = store.update(projectKey, existing.id, {
           ...(content !== undefined ? { content } : {}),
@@ -263,21 +369,20 @@ export function createMemoryToolHost(ctx: MemoryToolContext) {
       return { ok: true, result: { status: 'updated', memory: detail(updated) } };
     }
 
-    const excerpt =
-      witness && content ? verifiedExcerpt(witness, content, input.evidence) : undefined;
-    if (
-      !witness ||
-      !excerpt ||
-      !content ||
-      !category ||
-      !admissibleFact(content, files, store) ||
-      !admissibleExcerpt(excerpt, store) ||
-      files.some((file) => !excerpt.replace(/\\/gu, '/').includes(file))
-    ) {
-      return reject(
-        'no verifiable, concise project fact in the current user message or settled task report'
-      );
-    }
+    if (!content || !category) return reject('add needs category and content');
+    const verified = verifyAutoEvidence(
+      content,
+      files,
+      files,
+      autoEvidence,
+      false,
+      store,
+      input.taskId,
+      taskWitness,
+      userMessages
+    );
+    if (!verified.ok) return reject(verified.error);
+    const { witness } = verified;
     return store.transaction(() => {
       const hash = contentHash(content);
       const existing = store.findByHash(projectKey, hash);

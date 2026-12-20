@@ -109,6 +109,9 @@ describe('project_memory_feedback', () => {
 describe('project_memory_write', () => {
   it('passes a normalized add', async () => {
     const host = memoryHost();
+    const writeTool = tool(host, MEMORY_WRITE_TOOL_NAME);
+    expect(writeTool.description).toContain('recent user message');
+    expect(writeTool.description).toContain('Never ask the user to say');
     const result = await run(host, MEMORY_WRITE_TOOL_NAME, {
       action: 'ADD',
       category: 'workflow',
