@@ -31,8 +31,17 @@ const git = (root, args) =>
   execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 // 本 PR 改动到的角色 id（相对 root 的 roles/<id>/）
+// 关掉改名检测：否则把别人的角色挪成新 id 时只列出新路径，被挪走的原角色逃过基线作者检查
 export function changedRoleIds(root, base) {
-  const out = git(root, ['diff', '--name-only', '--relative', `${base}...HEAD`, '--', 'roles/']);
+  const out = git(root, [
+    'diff',
+    '--name-only',
+    '--no-renames',
+    '--relative',
+    `${base}...HEAD`,
+    '--',
+    'roles/',
+  ]);
   const ids = out
     .split('\n')
     .map((p) => p.split('/')[1])
