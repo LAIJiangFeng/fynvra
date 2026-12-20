@@ -886,6 +886,74 @@ describe('等待空闲的兜底重查', () => {
   });
 });
 
+describe('一轮的结算只认第一次结果', () => {
+  const FAILED = '抱歉，这条消息处理失败了，请稍后再试。';
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      'agent_settled 先到，同一时刻又来 abort 与 aborted 结算',
+      async (t: Setup, id: string) => {
+        t.rounds[0]?.reply('改好了');
+        t.setActivity(id, 'abort');
+        t.emitEvent(id, { type: 'agent_settled', aborted: true });
+      },
+      '改好了',
+    ],
+    [
+      'activity abort 先到，同一时刻又来助手文字与正常结算',
+      async (t: Setup, id: string) => {
+        t.setActivity(id, 'abort');
+        t.rounds[0]?.reply('迟到的半截文字');
+      },
+      FAILED,
+    ],
+    [
+      '状态变成 error（没有通知，靠 1 秒兜底重查发现）',
+      async (t: Setup, id: string) => {
+        const group = t.sessions.find((session) => session.id === id);
+        if (group) group.status = 'error';
+        await vi.advanceTimersByTimeAsync(1_000);
+      },
+      FAILED,
+    ],
+  ] as const)(
+    '%s：只回一次，之后再来的事件不再回复，计时器和订阅都已清理',
+    async (_name, first, expected) => {
+      const t = setup();
+      await ready(t);
+      vi.useFakeTimers();
+      await t.service.inbound(PLUGIN, message(), '/data');
+      await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+      // 这一轮已开始：一个订阅、一个兜底重查计时器
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      expect(t.observers.size).toBe(1);
+      const id = t.rounds[0]?.sessionId ?? '';
+
+      await first(t, id);
+      await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+      expect(replyText(t, 0)).toBe(expected);
+      expect(t.observers.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 结果生效之后：再来结算、abort、idle、error 状态，时钟再走 5 秒，都不会触发第二次回复
+      t.emitEvent(id, { type: 'message_end', role: 'assistant', text: '又一段文字' });
+      t.emitEvent(id, { type: 'agent_settled', aborted: false });
+      t.setActivity(id, 'abort');
+      t.setIdle(id);
+      const group = t.sessions.find((session) => session.id === id);
+      if (group) group.status = 'error';
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(replies(t)).toHaveLength(1);
+      expect(t.observers.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+});
+
 describe('桌面会话', () => {
   it('打开：复用最近一次桌面会话（不含群会话），角色 / 工作区变了就新建；新建总是新开', async () => {
     const t = setup({ autoReply: () => 'ok' });
