@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,36 @@ test('同样内容两次构建的包字节相同，包内只有 role.json 和 sk
   build({ root, out, commit: C1 });
   const entries = readZip(readFileSync(join(out, pa.path))).map((e) => e.path);
   assert.deepEqual(entries, ['role.json', 'skills/demo/SKILL.md']);
+});
+
+test('确定性：文件时间、role.json 排版和 commit 不同，包字节仍相同', () => {
+  const { root, roleDir } = makeRegistry();
+  const a = build({ root, out: tmp(), commit: C1 }).index.roles[0].versions[0].package;
+
+  // 改文件时间，并把 role.json 改成 4 空格缩进 + CRLF
+  const t = new Date('2001-02-03T04:05:06Z');
+  utimesSync(join(roleDir, 'skills', 'demo', 'SKILL.md'), t, t);
+  writeFileSync(
+    join(roleDir, 'role.json'),
+    JSON.stringify(validRole(), null, 4).replace(/\n/g, '\r\n')
+  );
+  const out = tmp();
+  const b = build({ root, out, commit: C2 }).index.roles[0].versions[0].package;
+  assert.equal(b.sha256, a.sha256);
+  assert.equal(b.size, a.size);
+
+  // 包里的 role.json 就是完整的 role.json 内容
+  const entry = readZip(readFileSync(join(out, b.path))).find((e) => e.path === 'role.json');
+  assert.deepEqual(JSON.parse(entry.data.toString('utf8')), validRole());
+});
+
+test('不传 commit 时取 git rev-parse HEAD（构建仓库里的示例角色）', () => {
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: SCRIPTS }).toString().trim();
+  const { index } = build({ out: tmp() });
+  assert.ok(index.roles.length > 0);
+  for (const r of index.roles) {
+    for (const v of r.versions) assert.equal(v.commit, head);
+  }
 });
 
 test('sequence 递增、历史版本保留、已删除角色保留、revoked 写进索引', () => {
@@ -126,6 +157,30 @@ test('签名往返：gen-key、构建签名后 verify 通过，改一个字节�
   writeFileSync(pkg, zip);
   const pub = readFileSync(pubFile, 'utf8');
   assert.ok(verifyDist(out, pub).errors.some((e) => /sha256/.test(e)));
+});
+
+test('verify：公钥不匹配、readme 被篡改时失败', () => {
+  const gen = () =>
+    generateKeyPairSync('ed25519', {
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+  const k1 = gen();
+  const k2 = gen();
+  const { root } = makeRegistry();
+  const out = tmp();
+  const { index, signed } = build({ root, out, commit: C1, keyPem: k1.privateKey });
+  assert.equal(signed, true);
+  assert.deepEqual(verifyDist(out, k1.publicKey).errors, []);
+  assert.match(verifyDist(out, k2.publicKey).errors.join('\n'), /签名无效/);
+
+  const readme = index.roles[0].versions[0].readme.path;
+  writeFileSync(join(out, readme), '# 被改过\n');
+  const errs = verifyDist(out, k1.publicKey).errors;
+  assert.ok(
+    errs.some((e) => e.includes(readme)),
+    errs.join('\n')
+  );
 });
 
 test('没有私钥时只构建不签名', () => {

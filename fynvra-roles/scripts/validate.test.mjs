@@ -38,6 +38,27 @@ test('id 与目录名不一致', () => {
   }, /与目录名/);
 });
 
+test('市场 id 的格式与长度（不超过 64）', () => {
+  // 最短形式 role-<6 位 hex>，以及正好 64 个字符，都合法
+  for (const id of ['role-3f9a1c', `${'a'.repeat(57)}-abc123`]) {
+    assert.deepEqual(loadRoles(makeRegistry({ ...validRole(), id }).root).errors, [], id);
+  }
+  // 缺 6 位 hex 后缀、大写、下划线、65 个字符
+  for (const id of [
+    'my-role',
+    'role-ABC123',
+    'My-role-abc123',
+    'my_role-abc123',
+    `${'a'.repeat(58)}-abc123`,
+  ]) {
+    const errs = loadRoles(makeRegistry({ ...validRole(), id }).root).errors;
+    assert.ok(
+      errs.some((e) => /市场 id/.test(e)),
+      `${id} 应当被拒绝：\n${errs.join('\n')}`
+    );
+  }
+});
+
 test('providerId、instructionFileId 与未知字段', () => {
   rejects((_, x) => {
     x.model.providerId = 'anthropic';
@@ -88,6 +109,7 @@ test('MCP 参数不能是本机路径', () => {
 });
 
 test('MCP 参数允许重复的选项（契约只限制个数、长度和本机路径）', () => {
+  // npx -p a -p b、uvx --with a --with b、mcp-remote 多个 --header 都是常见的合法写法
   assert.deepEqual(
     errorsFor((_, x) => {
       x.mcpServers[0].args = ['-y', '-p', 'pkg-a', '-p', 'pkg-b', 'cmd'];
@@ -113,6 +135,20 @@ test('MCP 传输方式与字段', () => {
   rejects((_, x) => {
     x.mcpServers[1].name = x.mcpServers[0].name;
   }, /重复/);
+  rejects((_, x) => {
+    x.mcpServers[0].name = 'a\nb';
+  }, /控制字符/);
+  // sse 与 http 同样只接受 https
+  assert.deepEqual(
+    errorsFor((_, x) => {
+      x.mcpServers[1].transport = 'sse';
+    }),
+    []
+  );
+  rejects((_, x) => {
+    x.mcpServers[1].transport = 'sse';
+    x.mcpServers[1].url = 'http://mcp.example.com/sse';
+  }, /https/);
 });
 
 test('env / header 只能写键名', () => {
@@ -134,6 +170,10 @@ test('env / header 只能写键名', () => {
   rejects((_, x) => {
     x.mcpServers[0].envKeys = ['K', 'K'];
   }, /重复/);
+  // args 不再去重后，headerKeys 仍然要去重
+  rejects((_, x) => {
+    x.mcpServers[1].headerKeys = ['H', 'H'];
+  }, /重复/);
 });
 
 test('插件来源', () => {
@@ -151,6 +191,21 @@ test('插件来源', () => {
     rejects((_, x) => {
       x.plugins = [{ source }];
     }, /source/);
+  }
+  // 三种合法写法：不带版本 / 带标签的 npm 包，不带 ref 的 git 地址
+  for (const source of [
+    'npm:pi-foo',
+    'npm:pi-foo@latest',
+    'git:https://github.com/example/pi-bar.git',
+    'market:com.example.foo-bar',
+  ]) {
+    assert.deepEqual(
+      errorsFor((_, x) => {
+        x.plugins = [{ source }];
+      }),
+      [],
+      source
+    );
   }
 });
 
@@ -236,6 +291,12 @@ test('revoked.json 校验', () => {
     JSON.stringify([{ id: 'bad id', versions: ['x'], reason: 'r' }])
   );
   assert.ok(loadRevoked(root).errors.length >= 2);
+  // 同一条撤回里的版本号不能重复
+  writeFileSync(
+    join(root, 'revoked.json'),
+    JSON.stringify([{ id: 'test-role-abc123', versions: ['1.0.0', '1.0.0'], reason: 'r' }])
+  );
+  assert.match(loadRevoked(root).errors.join('\n'), /重复/);
   writeFileSync(
     join(root, 'revoked.json'),
     JSON.stringify([{ id: 'test-role-abc123', versions: 'all', reason: '有问题' }])
