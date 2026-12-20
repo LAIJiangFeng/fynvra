@@ -96,7 +96,7 @@ export interface PluginMarket {
 
 type InstalledApp = AppPluginRecord;
 
-interface MarketCache {
+export interface MarketCache {
   version: 1;
   maxSequence: number;
   fetchedAt: number;
@@ -105,19 +105,19 @@ interface MarketCache {
 }
 
 /** 带错误码的失败（message 即错误码） */
-class MarketError extends Error {
+export class MarketError extends Error {
   constructor(readonly code: string) {
     super(code);
   }
 }
 
-function errorCode(error: unknown): string {
+export function errorCode(error: unknown): string {
   if (error instanceof MarketError || error instanceof MarketHttpError) return error.code;
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return typeof code === 'string' ? code : 'unknown';
 }
 
-function sha256Hex(bytes: Uint8Array): string {
+export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
@@ -155,7 +155,7 @@ function verifiedIndex(
   }
 }
 
-function parseCache(text: string): MarketCache | null {
+export function parseCache(text: string): MarketCache | null {
   try {
     const record = asRecord(JSON.parse(text));
     if (record?.version !== 1) return null;
@@ -171,7 +171,7 @@ function parseCache(text: string): MarketCache | null {
   }
 }
 
-interface ZipEntry {
+export interface ZipEntry {
   segments: string[];
   /** null 表示目录条目 */
   data: Uint8Array | null;

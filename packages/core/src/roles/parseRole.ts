@@ -12,6 +12,18 @@ import type { Role } from '../types';
 export type ParseRoleResult = { ok: true; role: Role } | { ok: false; error: string };
 
 const ROLE_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const ROLE_MARKET_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*-[0-9a-f]{6}$/;
+const ROLE_MARKET_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/** 角色市场 id（契约 v1）：`<slug>-<6 位 hex>`，总长不超过 64；不是本机角色 id。 */
+export function isRoleMarketId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && ROLE_MARKET_ID_PATTERN.test(value);
+}
+
+/** 角色市场版本号：`x.y.z[-pre]`，不超过 64 字符（同插件市场）。 */
+export function isRoleMarketVersion(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && ROLE_MARKET_VERSION_PATTERN.test(value);
+}
 
 /**
  * 角色 id 是否为合法 slug：小写字母、数字、`-`，1–64 字符，不以 `-` 开头或结尾。
@@ -92,6 +104,15 @@ function readModel(value: unknown): NonNullable<Role['model']> {
   return { providerId, modelId, thinking };
 }
 
+function readMarket(value: unknown): NonNullable<Role['market']> {
+  check(isRecord(value), 'role.market must be an object');
+  const id = field(value, 'id');
+  check(isRoleMarketId(id), 'role.market.id must be a role market id');
+  const version = field(value, 'version');
+  check(isRoleMarketVersion(version), 'role.market.version must be x.y.z[-pre]');
+  return { id, version };
+}
+
 function readRole(input: unknown): Role {
   check(isRecord(input), 'role must be an object');
   const id = field(input, 'id');
@@ -123,6 +144,8 @@ function readRole(input: unknown): Role {
   check(isToolPolicy(tools), `role.tools must be one of ${oneOf(TOOL_POLICIES)}`);
   const approvalMode = field(input, 'approvalMode');
   check(isApprovalMode(approvalMode), `role.approvalMode must be one of ${oneOf(APPROVAL_MODES)}`);
+  const rawMarket = field(input, 'market');
+  const market = rawMarket === undefined ? undefined : readMarket(rawMarket);
 
   // 按 §4 字段顺序构造，落盘的 JSON 也保持这个顺序
   return {
@@ -140,5 +163,6 @@ function readRole(input: unknown): Role {
     pluginIds,
     tools,
     approvalMode,
+    ...(market === undefined ? {} : { market }),
   };
 }

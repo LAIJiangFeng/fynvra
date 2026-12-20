@@ -9,6 +9,13 @@ const mocks = vi.hoisted(() => ({
   userData: '',
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   send: vi.fn(),
+  http: vi.fn(),
+}));
+
+// 角色市场未配置时不能发任何网络请求：HTTP 客户端换成间谍
+vi.mock('../services/plugins/marketHttp', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createMarketHttpGet: () => mocks.http,
 }));
 
 vi.mock('electron', () => ({
@@ -121,6 +128,50 @@ describe('roles IPC', () => {
     expect(disk).not.toHaveProperty('builtin');
     expect(mocks.send).toHaveBeenCalledWith(IPC_CHANNELS.ROLES_CHANGED);
     expect(existsSync(join(mocks.userData, 'settings.json'))).toBe(false);
+  });
+
+  it('角色市场未配置：显示未开放，刷新 / 准备 / 安装都不发网络请求', async () => {
+    const closed = { ok: true, state: { configured: false, roles: [] } };
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_STATE)).toEqual(closed);
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_REFRESH, { force: true })).toEqual(closed);
+    const target = { marketId: 'dev-3f9a1c', version: '1.0.0' };
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_README, target)).toEqual({
+      ok: false,
+      error: '角色市场暂未开放',
+    });
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PREPARE, target)).toEqual({
+      ok: false,
+      error: '角色市场暂未开放',
+    });
+    expect(
+      await invoke(IPC_CHANNELS.ROLES_MARKET_INSTALL, { ...target, roleId: 'dev', secrets: {} })
+    ).toEqual({ ok: false, error: '角色市场暂未开放' });
+    expect(mocks.http).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('角色市场入参收窄：多余的键、非法 id 或版本一律拒绝', async () => {
+    const invalid = { ok: false, error: '无效的参数' };
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_STATE, { x: 1 })).toEqual(invalid);
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_REFRESH, { force: 'yes' })).toEqual(invalid);
+    const target = { marketId: 'dev-3f9a1c', version: '1.0.0' };
+    for (const raw of [
+      { ...target, url: 'https://evil' },
+      { marketId: 'dev', version: '1.0.0' },
+      { ...target, version: '1' },
+    ]) {
+      expect(await invoke(IPC_CHANNELS.ROLES_MARKET_README, raw)).toEqual(invalid);
+      expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PREPARE, raw)).toEqual(invalid);
+    }
+    for (const raw of [
+      { ...target, roleId: 'dev' },
+      { ...target, roleId: '../x', secrets: {} },
+      { ...target, roleId: 'dev', secrets: {}, path: '/tmp' },
+      { ...target, roleId: 'dev', secrets: { s: { KEY: 1 } } },
+    ]) {
+      expect(await invoke(IPC_CHANNELS.ROLES_MARKET_INSTALL, raw)).toEqual(invalid);
+    }
+    expect(mocks.http).not.toHaveBeenCalled();
   });
 
   it('remove：内置角色不可删；自定义角色删文件并广播', async () => {
