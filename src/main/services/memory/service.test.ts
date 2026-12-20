@@ -30,7 +30,7 @@ let prefs: MemoryPreferences;
 let now: number;
 let model: MemoryModel | undefined;
 let knownFails: boolean;
-let submitted: Map<string, MemoryWitness>;
+let submitted: Map<string, MemoryWitness[]>;
 let task: MemoryWitness | undefined;
 let complete: ReturnType<typeof vi.fn<MemoryCompletion>>;
 let changed: string[][];
@@ -47,10 +47,7 @@ const make = (overrides: Partial<MemoryServiceDeps> = {}) =>
     preferences: () => ({ memory: prefs }),
     workspace: (id) =>
       ['w1', 'w2', 'w3'].includes(id) ? { path: join(dir, id), vcs: 'git' } : undefined,
-    recentUserMessages: async (id) => {
-      const witness = submitted.get(id);
-      return witness ? [witness] : [];
-    },
+    recentUserMessages: async (id) => submitted.get(id) ?? [],
     taskWitness: async (caller, taskId) =>
       caller === main && task?.sourceTaskId === taskId ? task : undefined,
     knownSecrets: async () => {
@@ -88,7 +85,12 @@ afterEach(async () => {
 });
 
 const user = (id: string, text: string, caller = main) =>
-  submitted.set(caller.sessionId, { id, text, sourceSessionId: caller.sessionId });
+  submitted.set(caller.sessionId, [{ id, text, sourceSessionId: caller.sessionId }]);
+const pushUser = (id: string, text: string, caller = main) =>
+  submitted.set(caller.sessionId, [
+    ...(submitted.get(caller.sessionId) ?? []),
+    { id, text, sourceSessionId: caller.sessionId },
+  ]);
 const write = (input: unknown, caller = main) => service.handle(caller, 'write', input);
 const automatic = (content: string, caller = main, extra = {}) =>
   write({ action: 'add', category: 'rule', content, ...extra }, caller);
@@ -574,6 +576,218 @@ describe('项目记忆写入与权限', () => {
     });
     expect(await service.specFor(main)).toEqual({ index: '', write: true });
     expect((await search({ scope: 'global' }, worker)).ok).toBe(false);
+  });
+
+  it('evidence 可出自前一条用户消息，非记住指令的 quote 降级为自动写入且不固定', async () => {
+    // (b) 连续两轮用户消息，evidence 取自前一条仍可写入；显式 quote 仍只认最新一条
+    user('u-prev', '本地开发习惯：微服务我都直接在 IDEA 里启动');
+    pushUser('u-latest', '现在帮我看下网关路由');
+    expect(
+      await write({
+        action: 'add',
+        category: 'profile',
+        content: '本地开发：微服务在 IDEA 直接启动',
+        evidence: '本地开发习惯：微服务我都直接在 IDEA 里启动',
+      })
+    ).toMatchObject({
+      ok: true,
+      result: {
+        status: 'added',
+        memory: { pinned: false, source: { kind: 'agent', evidence: 'message:s-main:u-prev' } },
+      },
+    });
+
+    // 最新消息没有「记住」时，历史中的「记住」不能走显式固定路径
+    user('u-old-remember', '记住：测试命令用 pnpm test');
+    pushUser('u-follow', '继续看下一个文件');
+    const downgradedOld = await write({
+      action: 'add',
+      category: 'workflow',
+      content: '测试命令：用 pnpm test',
+      quote: '记住：测试命令用 pnpm test',
+    });
+    expect(downgradedOld).toMatchObject({
+      ok: true,
+      result: {
+        status: 'added',
+        memory: {
+          pinned: false,
+          source: { kind: 'agent', evidence: 'message:s-main:u-old-remember' },
+        },
+      },
+    });
+
+    // (d) add / update 带非「记住」quote 时按自动写入处理，来源为 agent、不固定
+    user('u-auto-quote', '部署前统一执行 pnpm lint 检查代码');
+    const quotedAdd = await write({
+      action: 'add',
+      category: 'workflow',
+      content: '部署前检查：执行 pnpm lint',
+      quote: '部署前统一执行 pnpm lint 检查代码',
+    });
+    expect(quotedAdd).toMatchObject({
+      ok: true,
+      result: {
+        status: 'added',
+        memory: {
+          pinned: false,
+          source: { kind: 'agent', evidence: 'message:s-main:u-auto-quote' },
+        },
+      },
+    });
+    const autoId = (quotedAdd as { result: { memory: { id: number } } }).result.memory.id;
+
+    user('u-auto-update', '部署前改跑 pnpm typecheck 校验类型');
+    expect(
+      await write({
+        action: 'update',
+        id: autoId,
+        content: '部署前检查：执行 pnpm typecheck',
+        quote: '部署前改跑 pnpm typecheck 校验类型',
+      })
+    ).toMatchObject({
+      ok: true,
+      result: {
+        status: 'updated',
+        memory: {
+          id: autoId,
+          pinned: false,
+          source: { kind: 'agent', evidence: 'message:s-main:u-auto-update' },
+        },
+      },
+    });
+
+    // delete 和 global 仍然必须匹配显式请求
+    const rejectedDelete = await write({
+      action: 'delete',
+      id: autoId,
+      quote: '部署前改跑 pnpm typecheck 校验类型',
+    });
+    expect(rejectedDelete).toMatchObject({ ok: false });
+    expect((rejectedDelete as { error: string }).error).toMatch(/explicit forget request/i);
+
+    user('u-global-try', '以后默认用中文回复');
+    const rejectedGlobal = await write({
+      action: 'add',
+      category: 'rule',
+      content: '回复语言：中文',
+      scope: 'global',
+      quote: '以后默认用中文回复',
+    });
+    expect(rejectedGlobal).toMatchObject({ ok: false });
+    expect((rejectedGlobal as { error: string }).error).toMatch(/cross-project/i);
+  });
+
+  it('自动写入被拒时返回具体英文失败原因以便模型修正重试', async () => {
+    const errOf = async (input: unknown) => {
+      const result = await write(input);
+      expect(result.ok).toBe(false);
+      return (result as { error: string }).error;
+    };
+
+    user('u-base', '我们的预发布配置放在 deploy/staging.yaml，执行 pnpm build，端口 8080');
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'reference',
+        content: '配置：deploy/staging.yaml',
+        evidence: '不存在的一段话',
+      })
+    ).toMatch(/not a verbatim excerpt/i);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'reference',
+        content: '配置：修改 deploy/prod.yaml',
+        evidence: '我们的预发布配置放在 deploy/staging.yaml，执行 pnpm build，端口 8080',
+      })
+    ).toMatch(/path or URL/i);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'reference',
+        content: '服务端口：9090',
+        evidence: '我们的预发布配置放在 deploy/staging.yaml，执行 pnpm build，端口 8080',
+      })
+    ).toMatch(/number or duration/i);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'workflow',
+        content: '构建：执行 yarn build',
+        evidence: '我们的预发布配置放在 deploy/staging.yaml，执行 pnpm build，端口 8080',
+      })
+    ).toMatch(/command/i);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'rule',
+        content: '配置：不要使用 deploy/staging.yaml',
+        evidence: '我们的预发布配置放在 deploy/staging.yaml，执行 pnpm build，端口 8080',
+      })
+    ).toMatch(/polarity/i);
+
+    user('u-q', '请问测试是不是跑 pnpm test？');
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'workflow',
+        content: '测试：跑 pnpm test',
+        evidence: '请问测试是不是跑 pnpm test？',
+      })
+    ).toMatch(/question or uncertain/i);
+
+    const fiveSentences = '句一。句二。句三。句四。句五。';
+    user('u-5', fiveSentences);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'rule',
+        content: fiveSentences,
+        evidence: fiveSentences,
+      })
+    ).toMatch(/4 sentences/i);
+
+    const tooLong = `规则：${'x'.repeat(361)}`;
+    user('u-long', tooLong);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'rule',
+        content: tooLong,
+      })
+    ).toMatch(/360 characters/i);
+
+    user('u-secret', `配置：api_key=abcdef123456`);
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'reference',
+        content: '配置：api_key=abcdef123456',
+        evidence: '配置：api_key=abcdef123456',
+      })
+    ).toMatch(/secret/i);
+
+    user('u-env', '环境文件在 .env');
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'reference',
+        content: '环境文件：.env',
+        files: ['.env'],
+        evidence: '环境文件在 .env',
+      })
+    ).toMatch(/sensitive path/i);
+
+    user('u-fwd', '另一个角色说：依赖统一用 pnpm 安装');
+    expect(
+      await errOf({
+        action: 'add',
+        category: 'workflow',
+        content: '依赖：统一用 pnpm 安装',
+        evidence: '另一个角色说：依赖统一用 pnpm 安装',
+      })
+    ).toMatch(/forwarded or quoted/i);
   });
 
   it('开局注入 active 记忆（含 profile/reference/architecture 自动条目）：置顶优先、核心类别优先于 pitfall，上限 20 条和 2800 字', async () => {

@@ -715,13 +715,13 @@ interface MemoryHost {
 
 - `createRoleSession({ memory?: { host, index, write } })`：给了 `memory` 且不是档位会话时，注册 `project_memory_search` + `project_memory_feedback`；`write: true` 且不是派发 worker 时再注册 `project_memory_write` 和 `project_memory_history`。档位会话一律不注册、不注入，即使传了 `memory`。与工具策略（orchestrator / readonly / all）无关。
 - 工具参数（工具层先校验，Main 再校验一次）：
-  - `project_memory_write`：add 需要类别和正文；update / delete 需要 id，其中修改未固定的自动记忆（`pinned === 0 && source_kind === 'agent'`）允许传当前证据 `evidence`（可选 `taskId`），修改/删除手工或固定条目仍必须有用户的明确 `quote`。`taskId` 只用于自动 add / update；`scope: 'global'` 只用于明确跨项目的低敏偏好；不再支持 `force`。
+  - `project_memory_write`：add 需要类别和正文；update / delete 需要 id，其中修改未固定的自动记忆（`pinned === 0 && source_kind === 'agent'`）允许传最近可信用户消息或任务证据 `evidence`（可选 `taskId`），修改/删除手工或固定条目仍必须有用户的明确 `quote`。`taskId` 只用于自动 add / update；`scope: 'global'` 只用于明确跨项目的低敏偏好；不再支持 `force`。
   - `project_memory_search { query?, ids?(≤20), category?, limit?(1–20，默认 10) }`：传 `ids` 表示展开细节（全文、出处、文件、状态）；否则按 query / category 检索 active 条目。
   - `project_memory_feedback { id, verdict: 'useful' | 'outdated', note?(≤300) }`。
 - 路由：`host-invoke` 的 `kind: 'memory'`，`method` 为 `write` / `search` / `feedback` / `history`，结果为 `HostResult<{ result?: unknown }>`（文本或对象，工具原样转给模型）。
 - Main 以会话记录为准：总开关关闭或档位会话全部拒绝；派发 worker 只允许项目内搜索和反馈。默认按本会话的 `project_key` 隔离，跨项目 id 视为不存在。
-- 显式「记住 / 忘掉」：Main 将桌面直发消息指纹与 pi jsonl 最后一条用户消息核对，要求 `quote`（≤300 字）是自然语言操作原话并绑定内容、偏好或目标 id。「记住」固定条目；没有通过核验则拒绝，不降级为自动写入。
-- 自动 add / update 分开传自然语言的原始片段 `evidence`（在当前真实桌面用户消息或本会话协调的已成功结算任务报告中逐字/空白折叠核对、≤ 300 字）和模型整理的 `content`（建议主题在前，最多 360 字及 4 句）。不因消息含代码块、反引号或同消息其他段落带提问而拒绝提取已确认片段；继续拒绝不信任网页/浏览器标记、转述和不确定片段。验证通过后**一次直接写入正式 `active` 记忆**；同类别同主题的未固定自动条目自动原地更新，手工或固定条目（`pinned === 1 || source_kind === 'user'`）仍受保护不被自动覆盖。
+- 可信提交集合与显式「记住 / 忘掉」：Main 在内存为每个普通会话保留最近 20 条由 Renderer 直接发送且 Main 投递成功（`prompt` / `steer`）的消息指纹（最多 64 个会话，不持久化）。显式「记住 / 忘掉」跳过编排通知后与 pi jsonl 最新一条可信用户消息核对，要求 `quote`（≤300 字）是自然语言操作原话并绑定内容、偏好或目标 id。「记住」固定条目；`delete` 或 `scope: 'global'` 必须通过显式核验。
+- 自动 add / update：Main 从 pi jsonl 取跳过编排通知且指纹命中上述提交集合的最近最多 10 条可信用户消息（按时间正序），由新到旧遍历取第一条通过 `verifiedExcerpt` 的消息作证据（或按 `taskId` 核对本会话协调的已成功结算任务报告）。`add` / `update` 带了非有效「记住」指令的 `quote` 时不直接拒绝，而是将 `quote` 当作 `evidence`（已有 `evidence` 时优先用 `evidence`）按自动写入处理，来源记为 `agent`、不固定。分开传自然语言的原始片段 `evidence`（逐字/空白折叠核对、≤ 300 字）和模型整理的 `content`（建议主题在前，最多 360 字及 4 句），不因消息含代码块、反引号或同消息其他段落带提问而拒绝提取已确认片段；继续拒绝不信任网页/浏览器标记、转述和不确定片段，被拒时返回具体英文失败原因以便模型修正重试（禁止要求用户说「记住」）。验证通过后**一次直接写入正式 `active` 记忆**；同类别同主题的未固定自动条目自动原地更新，手工或固定条目（`pinned === 1 || source_kind === 'user'`）仍受保护不被自动覆盖。
 - 单项目严格隔离：`profile`（画像与开发习惯）、`reference`（飞书等外部协作资源）与 `architecture` 等一律按当前项目 `project_key` 严格隔离；`scope: 'global'` 仅保留已有低敏回复语言、单位或回复格式偏好，不扩大范围、不开启跨项目全局画像共享，仅普通直聊可显式检索。
 - `useful` 记使用；`outdated` 对 worker 或用户管理的条目只标记，普通会话可停用未固定的自动条目。
 - 工具名统一 `project_memory_*` 前缀以避免与插件重名。

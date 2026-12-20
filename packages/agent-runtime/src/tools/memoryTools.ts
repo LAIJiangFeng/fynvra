@@ -119,12 +119,12 @@ const writeSchema = Type.Object(
     evidence: Type.Optional(
       Type.String({
         description:
-          'Verbatim supporting excerpt from the current user message or settled task report, at most 300 characters. Required for automatic add and unpinned agent update; the note itself may summarize concisely.',
+          'Verbatim supporting excerpt from a recent user message or settled task report, at most 300 characters. Required for automatic add and unpinned agent update; the note itself may summarize concisely.',
       })
     ),
     quote: Type.Optional(
       Type.String({
-        description: `When the user explicitly asked you to remember / forget this: their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). Also needed to change or delete a user/pinned memory.`,
+        description: `Only when the user explicitly asked you to remember / forget this (or to change or delete a user/pinned memory): their exact words (at most ${MEMORY_QUOTE_MAX_CHARS} characters). For user-stated habits, preferences, or conventions, use evidence directly and never ask the user to say "记住" / "remember".`,
       })
     ),
     scope: Type.Optional(
@@ -220,7 +220,8 @@ export function createMemoryWriteTool(host: MemoryHost): ToolDefinition {
     description:
       'Record a durable project fact or act on an explicit remember/forget request. ' +
       'Automatic add: summarize one durable fact (topic first recommended, up to 360 characters) for profile, reference, architecture, workflow, rule or pitfall. ' +
-      'Put the verbatim supporting excerpt in evidence (or pass taskId + evidence for a settled task you coordinated); once verified, it is saved immediately as active memory (no two-mention candidate wait), and unpinned agent entries with the same category and topic update in place. ' +
+      'Put a verbatim supporting excerpt from a recent user message in evidence (or pass taskId + evidence for a settled task you coordinated); once verified, it is saved immediately as active memory (no two-mention candidate wait), and unpinned agent entries with the same category and topic update in place. ' +
+      'Never ask the user to say "记住" or "remember" in order to write memory—record user-stated habits, preferences, and conventions directly with evidence, and if rejected, fix according to the error message and retry or drop it instead of asking the user. ' +
       'To revise an unpinned agent entry directly, use action: update with id and evidence (user/pinned entries require quote). ' +
       'Do not write transient logs, progress, unconfirmed guesses, secrets (passwords, API keys, private keys, client_secret/app_secret/access_token), or content already in rule files. ' +
       'For explicit remember/forget, put the user’s exact request in quote. Forget by entry content, named preference or id. ' +
