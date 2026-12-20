@@ -22,6 +22,13 @@ jobs:
       - name: 校验角色
         run: node scripts/validate.mjs
 
+      - name: 校验作者
+        env:
+          # 改动到的角色，新 role.json 与基线 role.json 的 author 都必须是 PR 作者
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/check-author.mjs --base "origin/$BASE_REF"
+
       - name: 脚本自测
         run: node --test "scripts/**/*.test.mjs"
 
@@ -41,10 +48,22 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          # 只报告本 PR 改动到的角色
-          ids=$(git diff --name-only "origin/$BASE_REF...HEAD" -- roles/ | cut -d/ -f2 | sort -u)
+          # 只报告本 PR 改动到的角色；关掉改名检测，与 check-author 口径一致；被删除的角色由 check-author 按基线作者校验
+          # 关掉 quotePath：否则非 ASCII 路径会被加引号转义，cut / grep 取不对
+          ids=$(git -c core.quotePath=false diff --name-only --no-renames "origin/$BASE_REF...HEAD" -- roles/ | cut -d/ -f2 | sort -u)
           if [ -n "$ids" ]; then
             node scripts/scan.mjs $ids
           else
             echo "本 PR 没有改动角色。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # roles/ 以外的改动（脚本、工作流、revoked.json 等）能改掉检查本身，只提示不判失败
+          others=$(git -c core.quotePath=false diff --name-only --no-renames "origin/$BASE_REF...HEAD" | grep -v '^roles/' || true)
+          if [ -n "$others" ]; then
+            {
+              echo "## ⚠️ roles/ 以外的改动"
+              echo "以下改动不在 roles/ 下，本次 CI 结果不可信，需要人工逐行审查（非维护者的 PR 可直接拒绝）："
+              echo '```'
+              echo "$others"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
