@@ -1,9 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } from '@fynvra/core';
+import type { ChatFileExtractors } from '@shared/chatFileText';
+import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
 import type { BotInboundMessage } from '@shared/types/appPluginApi';
-import type { SessionSummary } from '@shared/types/chat';
+import { MAX_CHAT_FILES_TOTAL_CHARS, type SessionSummary } from '@shared/types/chat';
 import type { Workspace } from '@shared/types/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionObserver } from '../agentHost/agentHost';
@@ -44,7 +46,13 @@ interface PendingRound {
   fail(): void;
 }
 
-function setup(options: { autoReply?: (text: string) => string } = {}) {
+function setup(
+  options: {
+    autoReply?: (text: string) => string;
+    /** 进程内文档抽取器（文本附件不会调到）；缺省走生产的隔离抽取 */
+    attachmentExtractors?: ChatFileExtractors;
+  } = {}
+) {
   const sessions: (SessionSummary & { bot?: SessionBotRef })[] = [];
   const observers = new Set<SessionObserver>();
   const rounds: PendingRound[] = [];
@@ -170,6 +178,7 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     onChanged,
     log,
     now: () => clock.now,
+    ...(options.attachmentExtractors ? { attachmentExtractors: options.attachmentExtractors } : {}),
   });
   return {
     service,
@@ -323,6 +332,75 @@ describe('小助理与插件', () => {
     });
     await broken.setStatus(PLUGIN, { connected: false, error: `token ${SECRET}` });
     expect((await broken.view()).connectors[0]?.error).toBe('连接出错（无法核对密钥，已隐藏详情）');
+  });
+
+  it('连接状态 error 的三种脱敏各自生效：URL 之外的已知密钥、URL 查询参数（未知值）、Telegram /bot<token>', async () => {
+    const t = setup();
+    const tg = '987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+    const cases = [
+      [`auth failed for ${SECRET} at login`, SECRET],
+      [
+        'GET https://open.example.com/x?app_secret=unknown-value-123&lang=zh failed',
+        'unknown-value-123',
+      ],
+      [`POST https://api.telegram.org/bot${tg}/getUpdates 409 Conflict`, tg],
+    ] as const;
+    for (const [error, leaked] of cases) {
+      await t.service.setStatus(PLUGIN, { connected: false, error });
+      const shown = (await t.service.view()).connectors[0]?.error ?? '';
+      expect(shown, error).not.toContain(leaked);
+      // 其余说明照常保留，不是整条隐藏
+      expect(shown, error).toContain(error.slice(0, 4));
+    }
+  });
+
+  it('连续多次 setStatus 时只以最后一次为准：先发的脱敏慢、后完成也不覆盖', async () => {
+    let release: (value: readonly string[]) => void = () => {};
+    const slow = new Promise<readonly string[]>((resolve) => {
+      release = resolve;
+    });
+    const knownSecrets = vi
+      .fn<() => Promise<readonly string[]>>()
+      .mockReturnValueOnce(slow)
+      .mockResolvedValue([SECRET]);
+    const onChanged = vi.fn();
+    const service = createBotService({
+      store: createBotStore({ filePath: join(dir, 'status.json') }),
+      agentHost: setup().agentHost as never,
+      sessions: () => [],
+      workspaces: { get: () => undefined },
+      roles: { get: async () => undefined },
+      connectors: async () => [{ id: PLUGIN, name: 'Feishu' }],
+      knownSecrets,
+      localInfo: async () => ({ paths: [] }),
+      emit: vi.fn(),
+      onChanged,
+      log: vi.fn(),
+    });
+    // 先报错（脱敏卡在读密钥上），再报一次新错，最后释放第一次
+    const first = service.setStatus(PLUGIN, { connected: false, error: 'first: token expired' });
+    await service.setStatus(PLUGIN, { connected: false, error: 'second: network down' });
+    release([SECRET]);
+    await first;
+    expect((await service.view()).connectors[0]).toMatchObject({
+      connected: false,
+      error: 'second: network down',
+    });
+
+    // 最后一次是「已连接、没有 error」时同样不被之前慢的那次覆盖
+    let releaseAgain: (value: readonly string[]) => void = () => {};
+    knownSecrets.mockReturnValueOnce(
+      new Promise<readonly string[]>((resolve) => {
+        releaseAgain = resolve;
+      })
+    );
+    const stale = service.setStatus(PLUGIN, { connected: false, error: 'stale error' });
+    await service.setStatus(PLUGIN, { connected: true });
+    releaseAgain([SECRET]);
+    await stale;
+    const latest = (await service.view()).connectors[0];
+    expect(latest?.connected).toBe(true);
+    expect(latest?.error).toBeUndefined();
   });
 
   it('插件进程退出后连接状态清空', async () => {
@@ -601,6 +679,70 @@ describe('群消息', () => {
     expect(t.sessions.find((session) => session.id === t.rounds[0]?.sessionId)?.profile).toBe(
       'group'
     );
+  });
+
+  it('预检输出了两段 JSON 也按失败处理；失败与违规都记日志（带群 id 与判定），日志里没有消息正文', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    t.log.mockClear();
+    t.agentHost.completeText
+      .mockResolvedValueOnce({
+        ok: true,
+        text: '{"verdict":"ok","reply":""}\n{"verdict":"violation","reply":"x"}',
+      })
+      .mockResolvedValueOnce({ ok: true, text: '{"verdict":"violation","reply":"不行"}' });
+    await t.service.inbound(
+      PLUGIN,
+      message({ messageId: 'm1', text: '正文内容 A-不该进日志' }),
+      '/data'
+    );
+    await t.service.inbound(
+      PLUGIN,
+      message({ messageId: 'm2', text: '正文内容 B-不该进日志' }),
+      '/data'
+    );
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.agentHost.prompt).not.toHaveBeenCalled();
+    expect(replyText(t, 0)).toBe('暂时无法处理，请稍后再试');
+    expect(replyText(t, 1)).toBe('抱歉，这个请求我在这里不能处理。');
+    const logged = t.log.mock.calls.flat().join('\n');
+    expect(logged).toContain('g1');
+    expect(logged).toContain('failed');
+    expect(logged).toContain('violation');
+    expect(logged).not.toContain('不该进日志');
+  });
+
+  // 协调者新增的第 9 条（T5 尚未实现，实现前预期失败）
+  it('预检截断时，投递给会话的文字就是预检看到的那一份（带同样的截断标记）', async () => {
+    const unused = async () => {
+      throw new Error('not used for text files');
+    };
+    const t = setup({
+      autoReply: () => 'ok',
+      attachmentExtractors: { pdf: unused, docx: unused, xlsx: unused },
+    });
+    await ready(t);
+    const dataDir = join(dir, 'plugin-data');
+    await mkdir(join(dataDir, 'attachments'), { recursive: true });
+    // 文档文字刚好在内联上限内，加上正文与包裹层后超过预检上限；末尾的内容预检看不到
+    const tail = 'TAIL-这段没有经过预检';
+    await writeFile(
+      join(dataDir, 'attachments', 'long.txt'),
+      `${'a'.repeat(MAX_CHAT_FILES_TOTAL_CHARS - tail.length)}${tail}`
+    );
+    await t.service.inbound(
+      PLUGIN,
+      message({ text: '请看附件', attachments: [{ file: 'long.txt', name: 'long.txt' }] }),
+      dataDir
+    );
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    const checked = t.agentHost.completeText.mock.calls[0]?.[0].prompt ?? '';
+    expect(checked.length).toBeLessThanOrEqual(COMPLETE_TEXT_PROMPT_MAX);
+    expect(checked).toContain('truncated');
+    expect(checked).not.toContain(tail);
+    expect(t.rounds).toHaveLength(1);
+    expect(t.rounds[0]?.text).not.toContain(tail);
+    expect(t.rounds[0]?.text).toBe(checked);
   });
 
   it('读不到本机信息时不发回复原文（fail-closed），回通用提示', async () => {

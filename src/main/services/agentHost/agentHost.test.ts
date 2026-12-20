@@ -9,6 +9,7 @@ import {
   JsonFileRoleStore,
   type Role,
   type ThinkingLevel,
+  type Workflow,
 } from '@fynvra/core';
 import {
   type AgentApprovalRequest,
@@ -4366,6 +4367,181 @@ describe('restricted coordinator isolation through registry wiring', () => {
     ).toMatchObject({ ok: true });
     const snapshot = await registry.serviceFor('ws-1')?.snapshot();
     expect(snapshot?.dispatches.find((entry) => entry.id === dispatchId)?.outcome).toBeUndefined();
+  });
+});
+
+describe('group coordinator workers through registry wiring', () => {
+  it('dispatch_task、工作流节点与 reject_work 之后的新尝试，一律带 group 档位与护栏参数；桌面与自建 Bot 会话不带', async () => {
+    const env = setup({
+      resolveResources: async () => ({ skills: ['/skills/a'], mcpServers: [], warnings: [] }),
+    });
+    mkdirSync(env.workspace.repoPath, { recursive: true });
+    const workflow: Workflow = {
+      id: 'one',
+      name: 'One step',
+      maxRounds: 2,
+      steps: [{ id: 'dev', name: 'Dev', roleId: 'worker', instructions: 'Build it.', needs: [] }],
+    };
+    const registry = createOrchestrationRegistry({
+      userDataPath: env.dir,
+      listWorkspaces: () => [env.workspace],
+      roles: createFakeRoles(),
+      notifyChanged: vi.fn(),
+      exec: createFakeExec().exec,
+      runChecks: async () => ({ exitCode: 0, output: '', durationMs: 0 }),
+      workflows: { list: async () => [workflow] },
+    });
+    await connectOrchestration(env.host, registry);
+    const created = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'orchestrator',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+      title: '群',
+    });
+    if (!created.ok) throw new Error(created.error);
+    const group = created.session.id;
+    await env.host.prompt(group, 'fix it');
+    const coordinator = registry.hostFor(group, 'ws-1');
+    if (!coordinator) throw new Error('no orchestration host for the group session');
+    const snapshot = async () => {
+      const view = await registry.serviceFor('ws-1')?.snapshot();
+      if (!view) throw new Error('no orchestration service');
+      return view;
+    };
+    const sessionsBefore = new Set<string>();
+    const expectGroupWorker = (sessionId: string) => {
+      expect(env.store.get(sessionId), sessionId).toMatchObject({
+        profile: 'group',
+        approvalMode: env.store.get(group)?.approvalMode,
+      });
+      const spawns = env
+        .sent('spawn-session')
+        .filter(
+          (command) => command.type === 'spawn-session' && command.identity.sessionId === sessionId
+        );
+      expect(spawns.length, sessionId).toBeGreaterThan(0);
+      for (const spawn of spawns) {
+        expect(spawn.type === 'spawn-session' && spawn.spec, sessionId).toMatchObject({
+          profile: 'group',
+          worker: true,
+          skills: ['/skills/a'],
+          groupSensitivePaths: expect.arrayContaining([env.dir, join(env.dir, 'agent')]),
+        });
+      }
+    };
+    const settleRun = (sessionId: string, seq: number) => {
+      const identity = { sessionId, generation: 1 };
+      env.worker().emit({
+        type: 'session-event',
+        identity,
+        seq,
+        event: { type: 'agent_settled', aborted: false, seq },
+      });
+      env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    };
+
+    // 1. dispatch_task 派出的 worker
+    const plain = await coordinator.dispatchTask({
+      title: 'Fix',
+      spec: 'Do it',
+      roleId: 'worker',
+      dependsOn: [],
+    });
+    if (!plain.ok || !plain.dispatch) throw new Error('dispatch failed');
+    const plainWorker = plain.dispatch.workerSessionId;
+    expectGroupWorker(plainWorker);
+
+    // 2. reject_work（普通任务）：同一 worker 会话上的新尝试，仍是 group
+    expect(await registry.workerHostFor(plainWorker)?.reportDone('succeeded', 'done', [])).toEqual({
+      ok: true,
+    });
+    const retry = coordinator.rejectWork({ dispatchId: plain.dispatch.id, feedback: 'again' });
+    await flush();
+    settleRun(plainWorker, 1);
+    expect(await retry).toMatchObject({ ok: true });
+    const plainAttempts = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === plain.task.id
+    );
+    expect(plainAttempts).toHaveLength(2);
+    expect(plainAttempts[1]?.workerSessionId).toBe(plainWorker);
+    expectGroupWorker(plainWorker);
+
+    // 3. 工作流节点的 worker
+    const flow = await coordinator.dispatchTask({
+      title: 'Flow',
+      spec: 'S',
+      roleId: '',
+      workflowId: 'one',
+      dependsOn: [],
+    });
+    if (!flow.ok) throw new Error(flow.error);
+    expect(
+      await coordinator.assignWorkflowNode({
+        taskId: flow.task.id,
+        nodeId: 'dev',
+        parts: [{ title: 'All', spec: 'Do it all.' }],
+      })
+    ).toMatchObject({ ok: true });
+    const node = (await snapshot()).dispatches.find((entry) => entry.taskId === flow.task.id);
+    if (!node) throw new Error('the workflow node did not start');
+    expectGroupWorker(node.workerSessionId);
+    for (const session of env.store.all()) sessionsBefore.add(session.id);
+
+    // 4. reject_work（工作流任务）：整图重跑，新起的节点 worker 仍是 group
+    expect(
+      await registry.workerHostFor(node.workerSessionId)?.reportDone('succeeded', 'done', [])
+    ).toEqual({ ok: true });
+    await vi.waitFor(async () =>
+      expect((await snapshot()).tasks.find((task) => task.id === flow.task.id)?.status).toBe(
+        'in-review'
+      )
+    );
+    expect(
+      await coordinator.rejectWork({ dispatchId: node.id, feedback: 'redo the workflow' })
+    ).toMatchObject({ ok: true });
+    const rerun = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === flow.task.id && entry.id !== node.id
+    );
+    if (rerun.length === 0) {
+      // 起点节点等编排者重新分配
+      expect(
+        await coordinator.assignWorkflowNode({
+          taskId: flow.task.id,
+          nodeId: 'dev',
+          parts: [{ title: 'All', spec: 'Do it again.' }],
+        })
+      ).toMatchObject({ ok: true });
+    }
+    const restarted = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === flow.task.id && entry.id !== node.id
+    );
+    expect(restarted.length).toBeGreaterThan(0);
+    for (const attempt of restarted) expectGroupWorker(attempt.workerSessionId);
+    // 这一路新建的会话全部是 group
+    const added = env.store.all().filter((session) => !sessionsBefore.has(session.id));
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.every((session) => session.profile === 'group')).toBe(true);
+
+    // 不受影响：桌面上和小助理的对话、自建 Bot 的会话、普通会话都没有档位
+    for (const input of [
+      { workspaceId: 'ws-1', roleId: 'assistant', bot: { id: 'assistant' } },
+      { workspaceId: 'ws-1', roleId: 'worker', bot: { id: 'bot-custom-1' } },
+      { workspaceId: 'ws-1', roleId: 'worker' },
+    ]) {
+      const session = await env.host.create(input);
+      if (!session.ok) throw new Error(session.error);
+      expect(env.store.get(session.session.id)?.profile, JSON.stringify(input)).toBeUndefined();
+      await env.host.prompt(session.session.id, 'hi');
+      const spawn = env
+        .sent('spawn-session')
+        .find(
+          (command) =>
+            command.type === 'spawn-session' && command.identity.sessionId === session.session.id
+        );
+      expect(spawn?.type === 'spawn-session' && spawn.spec.profile).toBeFalsy();
+      expect(spawn?.type === 'spawn-session' && spawn.spec.groupSensitivePaths).toBeFalsy();
+    }
+    await registry.flushAll();
   });
 });
 

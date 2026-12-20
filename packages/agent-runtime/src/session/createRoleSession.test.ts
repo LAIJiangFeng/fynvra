@@ -1322,6 +1322,120 @@ describe('createRoleSession profile search results', () => {
   });
 });
 
+describe('createRoleSession group reads and search results', () => {
+  /** 依次调用工具，返回每次的工具结果文字 */
+  async function runTools(
+    options: Partial<CreateRoleSessionOptions> & { role: Role },
+    calls: { name: string; args: ToolCall['arguments'] }[]
+  ): Promise<string[]> {
+    const { session } = await open(options);
+    const contexts: TranscriptContext[] = [];
+    faux.setResponses([
+      ...calls.map((call, index) => (context: TranscriptContext) => {
+        contexts.push(context);
+        return fauxAssistantMessage(fauxToolCall(call.name, call.args, { id: `group-${index}` }), {
+          stopReason: 'toolUse',
+        });
+      }),
+      (context: TranscriptContext) => {
+        contexts.push(context);
+        return fauxAssistantMessage('done');
+      },
+    ]);
+    await session.prompt('Search.');
+    return contexts.slice(1).map((context) => {
+      const result = context.messages.filter((message) => message.role === 'toolResult').at(-1);
+      if (result?.role !== 'toolResult') throw new Error('no tool result in the context');
+      return result.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    });
+  }
+
+  const groupRole = () => role({ tools: 'readonly', approvalMode: 'full' });
+
+  it('技能目录与本会话附件目录在敏感根（userData）之下也能读，敏感根里的其他文件不能读', async () => {
+    const userData = path.join(tmp, 'group-userdata-reads');
+    const skillDir = path.join(userData, 'role-skills', 'notes');
+    const attachmentsDir = path.join(userData, 'session-attachments', 's1');
+    await mkdir(skillDir, { recursive: true });
+    await mkdir(attachmentsDir, { recursive: true });
+    await writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: notes\ndescription: Test skill.\n---\nSKILL-BODY-MARKER\n'
+    );
+    await writeFile(path.join(attachmentsDir, 'doc.txt'), 'ATTACHMENT-MARKER\n');
+    await writeFile(path.join(userData, 'settings.json'), '{"SETTINGS-MARKER":1}\n');
+    const [skill, attachment, settings] = await runTools(
+      {
+        role: groupRole(),
+        profile: 'group',
+        groupSensitivePaths: [userData],
+        resourcePaths: { skills: [skillDir], mcpServers: [] },
+        readonlyRoots: [attachmentsDir],
+      },
+      [
+        { name: 'read', args: { path: path.join(skillDir, 'SKILL.md') } },
+        { name: 'read', args: { path: path.join(attachmentsDir, 'doc.txt') } },
+        { name: 'read', args: { path: path.join(userData, 'settings.json') } },
+      ]
+    );
+    expect(skill).toContain('SKILL-BODY-MARKER');
+    expect(attachment).toContain('ATTACHMENT-MARKER');
+    expect(settings).toContain('group session');
+    expect(settings).not.toContain('SETTINGS-MARKER');
+  });
+
+  it('用 group 自己的敏感判定：grep / ls 结果里隐藏家目录凭据目录（.aws）与 .env', async () => {
+    await mkdir(path.join(workdir, '.aws'), { recursive: true });
+    await writeFile(path.join(workdir, '.aws', 'credentials'), 'GROUPHIDE key=LEAK-AWS\n');
+    await writeFile(path.join(workdir, '.env'), 'GROUPHIDE PASSWORD=LEAK-ENV\n');
+    await mkdir(path.join(workdir, 'src'), { recursive: true });
+    await writeFile(path.join(workdir, 'src', 'group-visible.ts'), '// GROUPHIDE visible\n');
+    try {
+      const [grep, ls] = await runTools(
+        { role: groupRole(), profile: 'group', groupSensitivePaths: [agentDir] },
+        [
+          { name: 'grep', args: { pattern: 'GROUPHIDE' } },
+          { name: 'ls', args: {} },
+        ]
+      );
+      expect(grep).toContain('src/group-visible.ts');
+      expect(grep).not.toContain('LEAK');
+      expect(ls).toContain('src/');
+      expect(ls).not.toContain('.aws');
+      expect(ls).not.toContain('.env');
+    } finally {
+      await rm(path.join(workdir, '.aws'), { recursive: true, force: true });
+      await rm(path.join(workdir, '.env'), { force: true });
+      await rm(path.join(workdir, 'src', 'group-visible.ts'), { force: true });
+    }
+  });
+
+  it('grep / find 搜工作区外的上级目录时，结果里也不能出现敏感根（userData / agentDir）里的文件', async () => {
+    const userData = path.join(tmp, 'group-userdata');
+    const secretDir = path.join(userData, 'agent');
+    const publicDir = path.join(tmp, 'group-public');
+    await mkdir(secretDir, { recursive: true });
+    await mkdir(publicDir, { recursive: true });
+    await writeFile(path.join(secretDir, 'auth.json'), '{"apiKey":"GROUPLEAK-sk-secret"}\n');
+    await writeFile(path.join(publicDir, 'notes.json'), '{"note":"GROUPLEAK-public"}\n');
+    const [grep, find] = await runTools(
+      { role: groupRole(), profile: 'group', groupSensitivePaths: [userData, secretDir] },
+      [
+        { name: 'grep', args: { pattern: 'GROUPLEAK', path: tmp } },
+        { name: 'find', args: { pattern: '*.json', path: tmp } },
+      ]
+    );
+    // 拒绝整次搜索、或照常搜到工作区外的普通文件都可以（后者顺带排除工具不可用导致的假通过）
+    expect
+      .soft(grep.includes('group session') || grep.includes('group-public/notes.json'))
+      .toBe(true);
+    expect.soft(grep).not.toContain('sk-secret');
+    expect.soft(grep).not.toContain('auth.json');
+    // find 依赖 fd（缺时 pi 现下载）；只断言不出现敏感根里的文件，工具不可用时不误报
+    expect.soft(find).not.toContain('group-userdata/agent/auth.json');
+  });
+});
+
 describe('createRoleSession restricted coordinator', () => {
   const coordinator = () =>
     role({ id: 'orchestrator', tools: 'orchestrator', approvalMode: 'full' });

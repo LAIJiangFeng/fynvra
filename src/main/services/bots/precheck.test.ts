@@ -19,4 +19,15 @@ describe('违规预检', () => {
       expect(parsePrecheck(raw), raw).toBeNull();
     }
   });
+
+  it('输出了两段 JSON（不论先后、是否相同）一律算读不出', () => {
+    for (const raw of [
+      '{"verdict":"ok","reply":""}\n{"verdict":"violation","reply":"x"}',
+      '{"verdict":"violation","reply":"x"} {"verdict":"ok","reply":""}',
+      '{"verdict":"ok"}{"verdict":"ok"}',
+      '示例：{"verdict":"violation"}；我的答案：{"verdict":"ok"}',
+    ]) {
+      expect(parsePrecheck(raw), raw).toBeNull();
+    }
+  });
 });

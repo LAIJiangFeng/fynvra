@@ -297,6 +297,26 @@ describe('createSessionStore', () => {
     expect(second.get('session-1')).toEqual(session({ autoTitle: true }));
   });
 
+  it('重启后群会话（group 档位）保留档位与角色自己的审批档位，渠道档位仍规范成 supervised', () => {
+    const first = createSessionStore({ filePath });
+    const group = session({
+      id: 'group',
+      roleId: 'assistant',
+      approvalMode: 'full',
+      profile: 'group',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    const worker = session({ id: 'group-worker', approvalMode: 'auto-edits', profile: 'group' });
+    first.put(group);
+    first.put(worker);
+    first.put(session({ id: 'restricted', approvalMode: 'full', profile: 'restricted' }));
+    expect(first.flush()).toBe(true);
+    const second = createSessionStore({ filePath });
+    expect(second.get('group')).toEqual(group);
+    expect(second.get('group-worker')).toEqual(worker);
+    expect(second.get('restricted')?.approvalMode).toBe('supervised');
+  });
+
   it('debounces writes and replaces the file atomically', () => {
     vi.useFakeTimers();
     const store = createSessionStore({ filePath, debounceMs: 200 });

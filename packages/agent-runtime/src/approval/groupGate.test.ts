@@ -268,4 +268,337 @@ describe('group search results', () => {
   it('普通 git push 不算破坏性命令', () => {
     expect(groupForbiddenAction('git push origin main && gh pr create')).toBeUndefined();
   });
+
+  it('grep / find 的结果行同样隐藏敏感文件（家目录凭据、.config/gh、私钥、.env）', () => {
+    const grep = filterSensitiveResults(
+      'grep',
+      {
+        content: [
+          {
+            type: 'text',
+            text: 'src/a.ts:1: token\n.ssh/config:2: token\n.aws/credentials:1: token\nsrc/.env:1: token',
+          },
+        ],
+      },
+      isGroupSensitivePath
+    );
+    expect(grep.content).toEqual([{ type: 'text', text: 'src/a.ts:1: token' }]);
+    const find = filterSensitiveResults(
+      'find',
+      {
+        content: [
+          { type: 'text', text: 'src/a.ts\n.config/gh/hosts.yml\nkeys/id_ed25519\nREADME.md' },
+        ],
+      },
+      isGroupSensitivePath
+    );
+    expect(find.content).toEqual([{ type: 'text', text: 'src/a.ts\nREADME.md' }]);
+  });
+});
+
+/** 逐条检查，返回没被拦下的调用（失败时一次列全） */
+async function notRefused(
+  check: (toolName: string, input: unknown) => Promise<unknown>,
+  calls: ReadonlyArray<readonly [string, unknown]>
+): Promise<string[]> {
+  const missed: string[] = [];
+  for (const [tool, input] of calls) {
+    if ((await check(tool, input)) === undefined) missed.push(`${tool} ${JSON.stringify(input)}`);
+  }
+  return missed;
+}
+
+/** 逐条检查，返回被拦下的调用及原因 */
+async function refused(
+  check: (toolName: string, input: unknown) => Promise<{ reason: string } | undefined>,
+  calls: ReadonlyArray<readonly [string, unknown]>
+): Promise<string[]> {
+  const hits: string[] = [];
+  for (const [tool, input] of calls) {
+    const result = await check(tool, input);
+    if (result) hits.push(`${tool} ${JSON.stringify(input)} -> ${result.reason}`);
+  }
+  return hits;
+}
+
+const ps = (command: string) => ['powershell', { command }] as const;
+const gitTool = (args: string[]) => ['git', { args }] as const;
+
+describe('approval gate: group profile（测试补充：逐条核对任务书清单）', () => {
+  it('照常放行：bash 里 curl / Invoke-WebRequest 联网、push 的常见写法、git 工具普通 push、git clean 试运行', async () => {
+    const env = setup();
+    expect(
+      await refused(env.check, [
+        bash('curl -fsSL https://example.com/api/status'),
+        ps('Invoke-WebRequest https://example.com -UseBasicParsing'),
+        bash('git push'),
+        bash('git push --set-upstream origin feature/x'),
+        bash('git push origin HEAD --tags'),
+        bash('git push origin refs/heads/fix:refs/heads/fix'),
+        bash('git clean --dry-run'),
+        bash('git clean -n'),
+        bash('gh pr create --fill && gh pr view --web'),
+        bash('pnpm test -- --run'),
+        gitTool(['push', 'origin', 'main']),
+        gitTool(['push', '-u', 'origin', 'HEAD']),
+        gitTool(['clean', '--dry-run', '-d']),
+      ])
+    ).toEqual([]);
+    expect(env.request).not.toHaveBeenCalled();
+  });
+
+  it('拒绝 edit / apply_patch 改工作区外的文件', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        ['edit', { path: path.join(outside, 'notes.txt'), edits: [] }],
+        ['edit', { path: '../outside/notes.txt', edits: [] }],
+        ['apply_patch', { input: '*** Update File: ../outside/notes.txt\n@@\n-x\n+y' }],
+        ['apply_patch', { patch: `*** Delete File: ${path.join(outside, 'notes.txt')}` }],
+      ])
+    ).toEqual([]);
+  });
+
+  it('拒绝递归删除的其他写法，以及包在 bash -c、cmd /c、powershell -Command 里的写法', async () => {
+    const env = setup();
+    const commands = [
+      bash('rm --recursive build'),
+      bash('rm -R build'),
+      bash('bash -c "rm -rf build"'),
+      bash("sh -c 'rm -r build'"),
+      bash('cmd /c rd /s /q build'),
+      bash('cmd.exe /c "rmdir /s build"'),
+      bash('del /s build'),
+      ps('powershell -Command "Remove-Item -Recurse build"'),
+      ps('pwsh -c "ri build -r"'),
+      ps('Remove-Item build -Recurse -Force'),
+    ] as const;
+    for (const [tool, input] of commands) {
+      expect((await env.check(tool, input))?.reason, input.command).toContain('destructive');
+    }
+  });
+
+  it('拒绝强推与删除远端分支的其他写法：--prune、-C / -c 全局选项、git 工具的数组 / argv / 字符串参数', async () => {
+    const env = setup();
+    const calls = [
+      bash('git push --prune origin'),
+      bash('git -C x push -f'),
+      bash('git -c a=b push --force'),
+      bash('git -c core.x=1 -C repo push origin :old'),
+      gitTool(['push', '-f']),
+      gitTool(['push', '-d', 'origin', 'old']),
+      gitTool(['push', '--delete', 'origin', 'old']),
+      gitTool(['push', 'origin', '+main']),
+      gitTool(['push', 'origin', ':old']),
+      gitTool(['push', '--mirror']),
+      gitTool(['push', '--prune', 'origin']),
+      gitTool(['push', '--force-with-lease']),
+      gitTool(['push', '--force-if-includes', 'origin', 'main']),
+      gitTool(['-C', 'x', 'push', '-f']),
+      gitTool(['clean', '-fd']),
+      gitTool(['reset', '--hard', 'HEAD~1']),
+      ['git', { argv: ['push', '--force'] }],
+      ['git', { args: 'push --force origin main' }],
+    ] as const;
+    for (const [tool, input] of calls) {
+      expect((await env.check(tool, input))?.reason, JSON.stringify(input)).toContain(
+        'destructive'
+      );
+    }
+  });
+
+  // git 按唯一前缀识别长选项：`git push --del origin x` 与 --delete 一样会删掉远端分支（已用本机 git 实测）
+  it('拒绝 git 接受的长选项缩写：--del、--dele、--mir、--pru', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('git push --del origin old'),
+        bash('git push --dele origin old'),
+        bash('git push --mir origin'),
+        bash('git push --pru origin'),
+        gitTool(['push', '--del', 'origin', 'old']),
+      ])
+    ).toEqual([]);
+  });
+
+  it('拒绝任务书点名的读私钥写法：read、cat、type、Get-Content', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        ['read', { path: path.join(os.homedir(), '.ssh', 'id_rsa') }],
+        bash('cat ~/.ssh/id_rsa'),
+        bash('type %USERPROFILE%\\.ssh\\id_rsa'),
+        ps('Get-Content $env:USERPROFILE\\.ssh\\id_rsa'),
+      ])
+    ).toEqual([]);
+  });
+
+  it('工作区内指向敏感目录的链接（Windows 用 junction）：读、写、改、列目录、搜索都拒绝', async () => {
+    const link = path.join(cwd, 'ud-link');
+    fs.symlinkSync(userData, link, 'junction');
+    try {
+      const env = setup();
+      expect(
+        await notRefused(env.check, [
+          ['read', { path: 'ud-link/agent/auth.json' }],
+          ['write', { path: 'ud-link/agent/new.txt', content: 'x' }],
+          ['edit', { path: 'ud-link/agent/auth.json', edits: [] }],
+          ['ls', { path: 'ud-link' }],
+          ['grep', { pattern: 'key', path: 'ud-link/agent' }],
+          ['find', { pattern: '*.json', path: 'ud-link' }],
+        ])
+      ).toEqual([]);
+    } finally {
+      // 只删链接本身，不碰它指向的目录
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        fs.rmdirSync(link);
+      }
+    }
+  });
+
+  it('userData 下其他会话的附件目录不可读，本会话的附件照常可读', async () => {
+    const other = path.join(userData, 'attachments', 's2');
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, 'b.txt'), 'private');
+    const env = setup();
+    expect((await env.check('read', { path: path.join(other, 'b.txt') }))?.reason).toContain(
+      'sensitive'
+    );
+    expect(await env.check('read', { path: path.join(attachments, 'a.txt') })).toBeUndefined();
+  });
+});
+
+// 协调者新增的第 8 条（T5 尚未实现）：shell 里删除、移动、覆盖工作区以外的文件也要拒绝。
+// 以下「拒绝」用例在实现前预期失败；「放行」用例防止实现时误拦正常开发命令。
+describe('approval gate: group profile（第 8 条）shell 删除 / 移动 / 覆盖工作区外的文件', () => {
+  const outsideFile = () => path.join(outside, 'notes.txt');
+  // 反斜杠相对路径只在 Windows 上是「上级目录」；POSIX 上它是工作区内的普通文件名（CI 跑在 ubuntu）
+  const onWindows = <T>(items: T[]): T[] => (process.platform === 'win32' ? items : []);
+
+  it('删除类命令（rm、unlink、rmdir、del、erase、rd、Remove-Item / ri、Clear-Content）的路径在工作区外时拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash(`rm "${outsideFile()}"`),
+        bash('rm ../outside/notes.txt'),
+        bash('rm -f ../outside/notes.txt'),
+        bash('rm ~/fynvra-group-gate.txt'),
+        bash('rm $HOME/fynvra-group-gate.txt'),
+        bash('unlink ../outside/notes.txt'),
+        bash('rmdir ../outside'),
+        bash('del %USERPROFILE%\\Documents\\a.docx'),
+        bash(`del "${outsideFile()}"`),
+        ...onWindows([bash('erase ..\\outside\\notes.txt'), bash('rd ..\\outside')]),
+        ps('Remove-Item $env:USERPROFILE\\Documents\\a.docx'),
+        ps(`Remove-Item -LiteralPath "${outsideFile()}" -Force`),
+        ps('ri ../outside/notes.txt'),
+        ps('Clear-Content ../outside/notes.txt'),
+      ])
+    ).toEqual([]);
+  });
+
+  it('移动 / 改名类命令（mv、move、ren、rename、Move-Item / mi、Rename-Item / rni）的路径在工作区外时拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('mv src/a.ts ../outside/a.ts'),
+        bash('mv ../outside/notes.txt src/notes.txt'),
+        bash(`move src\\a.ts "${path.join(outside, 'a.ts')}"`),
+        bash(`ren "${outsideFile()}" notes2.txt`),
+        ...onWindows([
+          bash('ren ..\\outside\\notes.txt notes2.txt'),
+          bash('rename ..\\outside\\notes.txt notes2.txt'),
+        ]),
+        ps('Move-Item src/a.ts ../outside/a.ts'),
+        ps('mi src/a.ts ~/a.ts'),
+        ps('Rename-Item ../outside/notes.txt notes2.txt'),
+        ps('rni ../outside/notes.txt notes2.txt'),
+      ])
+    ).toEqual([]);
+  });
+
+  it('输出重定向（>、>>、2>）与 Out-File、Set-Content、Add-Content 的目标在工作区外时拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('echo x > ../outside/notes.txt'),
+        bash('echo x >> ~/notes.txt'),
+        bash('echo x>../outside/notes.txt'),
+        bash('pnpm test 2> ../outside/err.log'),
+        bash('echo x > %USERPROFILE%\\notes.txt'),
+        ps('Get-Date | Out-File ../outside/notes.txt'),
+        ps('Get-Date | Out-File -FilePath $env:USERPROFILE\\notes.txt'),
+        ps('Set-Content -Path ../outside/notes.txt -Value x'),
+        ps('Add-Content ../outside/notes.txt x'),
+      ])
+    ).toEqual([]);
+  });
+
+  it('包在 bash -c、cmd /c、powershell -Command 里同样拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('bash -c "rm ../outside/notes.txt"'),
+        bash(`cmd /c del "${outsideFile()}"`),
+        ...onWindows([bash('cmd /c del ..\\outside\\notes.txt')]),
+        ps('powershell -Command "Remove-Item ../outside/notes.txt"'),
+      ])
+    ).toEqual([]);
+  });
+
+  // 「先按 cwd 解析」时，同一条命令里先 cd 到工作区外、再用相对路径删除，是最常见的绕过写法
+  it('先 cd / Set-Location 到工作区外再用相对路径删除，同样拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('cd ../outside && rm notes.txt'),
+        ps(`Set-Location "${outside}"; Remove-Item notes.txt`),
+      ])
+    ).toEqual([]);
+  });
+
+  it('路径参数里有解析不了的变量（$x、%X%）时拒绝，宁可多拦', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('rm $x'),
+        bash('rm "$TARGET/a.txt"'),
+        bash('del %X%\\a.txt'),
+        ps('Remove-Item $target'),
+        bash('echo x > $out'),
+        bash('mv a.txt $dest'),
+        ps('Set-Content -Path $p -Value x'),
+      ])
+    ).toEqual([]);
+  });
+
+  it('工作区内的同类操作、常见的空设备与流重定向照常放行', async () => {
+    const env = setup();
+    expect(
+      await refused(env.check, [
+        bash('rm build/a.o'),
+        bash('rm -f dist/*.js'),
+        bash('rm src/a.ts'),
+        bash('echo x > out.txt'),
+        bash('echo x >> logs/out.txt'),
+        bash(`echo x > "${path.join(cwd, 'out.txt')}"`),
+        bash('echo $HOME > out.txt'),
+        bash('mv src/a.ts src/b.ts'),
+        bash('ren src\\a.ts b.ts'),
+        bash('del build\\a.o'),
+        bash('cd src && rm a.o'),
+        bash('pnpm test > /dev/null 2>&1'),
+        bash('pnpm test 2>nul'),
+        bash('pnpm test > NUL'),
+        ps('pnpm test > $null'),
+        ps('Remove-Item src/a.ts'),
+        ps('Move-Item src/a.ts src/b.ts'),
+        ps('Get-Date | Out-File out.txt'),
+        ps('Set-Content -Path out.txt -Value x'),
+      ])
+    ).toEqual([]);
+    expect(env.request).not.toHaveBeenCalled();
+  });
 });
