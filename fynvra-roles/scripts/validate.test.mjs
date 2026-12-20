@@ -420,6 +420,113 @@ test('技能文件名符合 Windows 限制：禁用字符、保留名、结尾�
   assert.equal(isSkillDir('review-checklist'), true);
 });
 
+// 在 skills/demo 下按相对路径建文件；当前文件系统建不出来，或把名字改写了（如去掉结尾的点）时返回 false
+function tryCreate(demo, rel) {
+  const file = join(demo, ...rel.split('/'));
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'x');
+  } catch {
+    return false;
+  }
+  let dir = demo;
+  for (const seg of rel.split('/')) {
+    if (!readdirSync(dir).includes(seg)) return false;
+    dir = join(dir, seg);
+  }
+  return true;
+}
+
+test('技能里的文件名或目录名不符合 Windows 限制时完整校验报错（当前系统建不出来的名字跳过）', (t) => {
+  // Node 在 Windows 上走 \\?\ 长路径，保留名和结尾的点、空格也建得出来；禁用字符只在 Linux、macOS 上建得出来（CI 是 ubuntu）
+  const cases = [
+    ['con.md', /Windows 保留名/],
+    ['CON', /Windows 保留名/],
+    ['com1.txt', /Windows 保留名/],
+    ['lpt9', /Windows 保留名/],
+    ['nul', /Windows 保留名/],
+    ['Aux/x.md', /Windows 保留名/],
+    ['a.', /以 \. 或空格结尾/],
+    ['a ', /以 \. 或空格结尾/],
+    ['sub./x.md', /以 \. 或空格结尾/],
+    ['a?.md', /不能含/],
+    ['a*b', /不能含/],
+    ['a|b', /不能含/],
+    ['a<b', /不能含/],
+    ['a>b', /不能含/],
+    ['a"b', /不能含/],
+    ['d?x/y.md', /不能含/],
+  ];
+  const skipped = [];
+  for (const [rel, re] of cases) {
+    const { root, roleDir } = makeRegistry();
+    if (!tryCreate(join(roleDir, 'skills', 'demo'), rel)) {
+      skipped.push(rel);
+      continue;
+    }
+    const errs = loadRoles(root).errors;
+    assert.ok(
+      errs.some((e) => re.test(e)),
+      `${JSON.stringify(rel)} 应当被拒绝：\n${errs.join('\n')}`
+    );
+  }
+  if (skipped.length) t.diagnostic(`当前系统建不出来、未走完整校验：${JSON.stringify(skipped)}`);
+  if (skipped.length === cases.length) t.skip('当前文件系统建不出这些名字');
+});
+
+test('技能目录名是 Windows 保留名或以点结尾时完整校验报错', () => {
+  for (const d of ['con', 'Aux', 'lpt1', 'a.']) {
+    const role = validRole();
+    role.role.skills = ['demo', d];
+    const { root, roleDir } = makeRegistry(role);
+    try {
+      mkdirSync(join(roleDir, 'skills', d));
+      writeFileSync(join(roleDir, 'skills', d, 'SKILL.md'), '# x\n');
+    } catch {
+      // 建不出这个目录时，role.json 里的 role.skills 照样要被拦下
+    }
+    const errs = loadRoles(root).errors;
+    assert.ok(
+      errs.some((e) => e.includes(`技能目录名不合法 ${JSON.stringify(d)}`)),
+      `${d} 应当被拒绝：\n${errs.join('\n')}`
+    );
+  }
+});
+
+test('不误伤：console.md、com10.md、aux-notes.md、a.b、中文、空格、#、& 等名字完整校验通过', () => {
+  const role = validRole();
+  role.role.skills = ['demo', 'console', 'com10', 'a.b'];
+  const { root, roleDir } = makeRegistry(role);
+  const skills = join(roleDir, 'skills');
+  const names = [
+    'console.md',
+    'com10.md',
+    'aux-notes.md',
+    'a.b',
+    'lpt0',
+    '.gitkeep',
+    '中文说明.md',
+    'a b.md',
+    'a#b.md',
+    'a&b.md',
+    '中文 目录#1&2/说明 v1.md',
+  ];
+  for (const rel of names) {
+    const file = join(skills, 'demo', ...rel.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rel);
+  }
+  for (const d of ['console', 'com10', 'a.b']) {
+    mkdirSync(join(skills, d));
+    writeFileSync(join(skills, d, 'SKILL.md'), `# ${d}\n`);
+  }
+  const { roles, errors } = loadRoles(root);
+  assert.deepEqual(errors, []);
+  const paths = roles[0].files.map((f) => f.path);
+  for (const rel of names) assert.ok(paths.includes(`skills/demo/${rel}`), rel);
+  for (const d of ['console', 'com10', 'a.b']) assert.ok(paths.includes(`skills/${d}/SKILL.md`), d);
+});
+
 test('技能里的文件名或目录名含控制字符时完整校验报错（DEL 在 Windows 上也建得出来）', (t) => {
   // 文件名、目录名各一例；上一条用例的 a:b.md 在 Windows 上建不出来，这里换成控制字符 U+007F
   for (const rel of ['a\u007fb.md', 'sub\u007fdir/x.md']) {
