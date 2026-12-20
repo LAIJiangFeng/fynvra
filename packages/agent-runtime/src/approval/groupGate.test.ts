@@ -584,7 +584,6 @@ describe('approval gate: group profile（第 8 条）shell 删除 / 移动 / 覆
         bash('echo x > out.txt'),
         bash('echo x >> logs/out.txt'),
         bash(`echo x > "${path.join(cwd, 'out.txt')}"`),
-        bash('echo $HOME > out.txt'),
         bash('mv src/a.ts src/b.ts'),
         bash('ren src\\a.ts b.ts'),
         bash('del build\\a.o'),
@@ -718,15 +717,12 @@ describe('approval gate: group profile（第二轮修复）', () => {
       'git clean -fd -e -n',
       'git clean -fd --exclude -n',
       'git clean -fd -e n',
+      // 第 4 轮改为白名单（R6）：带 e 的短选项串一律不放行
+      'git clean -nfe x',
     ]) {
       expect(groupForbiddenAction(command), command).toBe('git clean');
     }
-    for (const command of [
-      'git clean -n',
-      'git clean -fdn',
-      'git clean -nfe x',
-      'git clean --dry-run',
-    ]) {
+    for (const command of ['git clean -n', 'git clean -fdn', 'git clean --dry-run']) {
       expect(groupForbiddenAction(command), command).toBeUndefined();
     }
   });
@@ -921,6 +917,203 @@ describe('approval gate: group profile（第 3 轮复测）', () => {
         ps('echo x | Out-File log.txt'),
         // 联网
         bash('curl -s https://api.github.com/repos/a/b'),
+      ])
+    ).toEqual([]);
+  });
+});
+
+// 第 4 轮：解析不了就拒绝（R1–R9），按原则逐条列「必须拒绝」与「必须放行」
+describe('approval gate: group profile（第 4 轮：解析不了就拒绝）', () => {
+  const onWindows = <T>(items: T[]): T[] => (process.platform === 'win32' ? items : []);
+  const appData = () => process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+  /** 生产布局的敏感根（不必真实存在）加上临时目录里的 userData */
+  const sensitivePaths = () => [
+    path.join(appData(), 'Fynvra'),
+    path.join(appData(), 'Fynvra', 'agent'),
+    ...['.ssh', '.pi', '.codex', '.claude'].map((name) => path.join(os.homedir(), name)),
+    userData,
+    agentDir,
+  ];
+  const gateAt = (workdir: string) => {
+    const gate = createApprovalGate({
+      mode: 'full',
+      request: async () => 'allow',
+      confirmProtected: () => false,
+      profile: () => 'group',
+      cwd: workdir,
+      group: { sensitivePaths: sensitivePaths(), readableRoots: [skillDir, attachments] },
+    });
+    return (toolName: string, input: unknown) => gate.check({ toolCallId: 'c', toolName, input });
+  };
+  const other = (name: string) => path.join(outside, name);
+
+  // 用到 beforeAll 里建的目录，只能在用例里取
+  const mustRefuse = (): Record<string, Array<readonly [string, unknown]>> => ({
+    'R1 cwd 未知后绝对路径照常查、相对路径一律拒绝': [
+      bash('popd; cat ~/./.codex/auth.json'),
+      bash('cd - && cat ~/.codex/auth.json'),
+      ps('Pop-Location; Get-Content $env:USERPROFILE/.codex/auth.json'),
+      bash('popd; cat src/a.ts'),
+      bash('cd - && ls .'),
+      ps('Pop-Location; Remove-Item a.txt'),
+      bash('cd $HOME; cat .codex/auth.json'),
+      ps('Push-Location ~; gc .codex/auth.json'),
+      bash('pushd; cat src/a.ts'),
+    ],
+    'R2 家目录 / AppData 变量展开后判断，其他变量在写入、cd、搜索参数里拒绝': [
+      bash('cat $HOME/.codex/auth.json'),
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: 测的就是 shell 的 ${} 写法
+      bash('cat ${HOME}/.codex/auth.json'),
+      bash('type %USERPROFILE%\\.codex\\auth.json'),
+      bash('type %userprofile%\\.codex\\auth.json'),
+      ps('gc $ENV:UserProfile\\.codex\\auth.json'),
+      bash('dir %HOMEDRIVE%%HOMEPATH%'),
+      ps('Get-ChildItem $env:APPDATA'),
+      bash('echo $HOME'),
+      bash('echo $HOME > out.txt'),
+      bash('cd %X% && pnpm test'),
+      bash('rg token $dir'),
+      ps('Get-ChildItem $p -Recurse'),
+      bash('echo x > $out'),
+    ],
+    'R3 敏感根本身、上级目录与其中的路径（含 cd 去处）': [
+      bash('rg token ~'),
+      bash('du -sh ~'),
+      bash('ls ..'),
+      bash('cat ../userData'),
+      bash(`tree ${path.parse(cwd).root}`),
+      bash('cd ~ && pnpm test'),
+      bash('cd .. && ls'),
+      bash(`node x.js --dir=${os.homedir()}`),
+    ],
+    'R4 通配符取字面前缀': [
+      bash('cat ~/.c*/auth.json'),
+      bash('ls ~/*'),
+      bash('cat ../user*/agent/auth.json'),
+      bash('rm ../outside/*.txt'),
+      ps(`Remove-Item ${other('*')}`),
+    ],
+    'R5 写入类命令的所有非选项词都是目标，未知参数是开关': [
+      ps(`Set-Content -Verbose ${other('x.txt')} hi`),
+      ps(`'x' | Out-File -fo ${other('x.txt')}`),
+      ps(`Set-Content -NoNew ${other('x.txt')} hi`),
+      ps(`Add-Content -Debug ${other('x.txt')} hi`),
+      ps(`sc ${other('x.txt')} hi`),
+      ps(`ac ${other('x.txt')} hi`),
+      ps(`Out-File -FilePath:${other('x.txt')}`),
+      bash('cp src/a.ts ../outside/a.ts'),
+      bash('cp -t ../outside src/a.ts'),
+      bash('cp --target-directory=../outside src/a.ts'),
+      ps('Copy-Item src/a.ts -Destination ../outside/'),
+      ps('cpi -Destination:../outside/a.ts src/a.ts'),
+      bash('pnpm test | tee ../outside/log.txt'),
+      ps('pnpm test | Tee-Object -FilePath ../outside/log.txt'),
+      bash('robocopy src ../outside'),
+      bash('cd ../outside && rm -- -x'),
+      // 已接受的误拦：从工作区外复制进来
+      bash('cp ../outside/notes.txt src/'),
+      ...onWindows([bash('xcopy src ..\\outside\\')]),
+    ],
+    'R6 git 默认拒绝、白名单放行，前缀匹配，配置与别名绕过，转义符': [
+      bash('git clean -fe -n'),
+      bash('git clean -fdx --exc -n'),
+      bash('git clean -fdx -n --no-dry-run'),
+      bash('git clean -n --no-d -f'),
+      bash('git clean -n -i'),
+      bash('git clean -n -e x'),
+      bash('git clean -n --unknown'),
+      bash('git clean -n --force'),
+      gitTool(['clean', '-fe', '-n']),
+      bash('git reset --har HEAD~3'),
+      bash('git reset --h'),
+      gitTool(['reset', '--ha']),
+      bash('git -c alias.p="push --force" p'),
+      bash('git -c remote.origin.push=+refs/heads/*:refs/heads/* push'),
+      bash('git -c push.default=mirror push'),
+      bash('git --config-env=alias.p=EVIL p'),
+      bash('git config alias.p "push --force"'),
+      bash('git config remote.origin.mirror true'),
+      bash('git config --add remote.origin.push +main'),
+      bash('git config --global push.default matching'),
+      bash('r^m -rf build'),
+      ps('Re`move-Item -Recurse build'),
+      bash('g^it push --force'),
+      ps('g`it reset --hard'),
+      bash('n^pm publish'),
+      bash('echo `rm -rf build`'),
+    ],
+  });
+
+  it('必须拒绝：R1–R6 的每条绕过写法', async () => {
+    const check = gateAt(cwd);
+    const missed: string[] = [];
+    for (const [name, calls] of Object.entries(mustRefuse())) {
+      for (const hit of await notRefused(check, calls)) missed.push(`${name}: ${hit}`);
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it('R7：工作区包含敏感根时（如工作区是家目录）不豁免；工作区在敏感根里时工作区内照常', async () => {
+    const containing = gateAt(root);
+    expect(
+      await notRefused(containing, [
+        ['read', { path: 'userData/agent/auth.json' }],
+        ['edit', { path: 'userData/settings.json', edits: [] }],
+        ['write', { path: path.join(root, 'userData', 'settings.json'), content: '{}' }],
+        bash('cat userData/settings.json'),
+        bash(`cat ${path.join(root, 'userData', 'agent', 'auth.json')}`),
+        bash('rg token .'),
+        ['grep', { pattern: 'token' }],
+      ])
+    ).toEqual([]);
+    const worktree = path.join(userData, 'worktrees', 'w1');
+    fs.mkdirSync(path.join(worktree, 'src'), { recursive: true });
+    const inside = gateAt(worktree);
+    expect(
+      await refused(inside, [
+        ['read', { path: 'src/a.ts' }],
+        ['write', { path: 'src/a.ts', content: 'x' }],
+        bash('rg token .'),
+        bash('cat src/a.ts && rm src/a.ts'),
+      ])
+    ).toEqual([]);
+    expect(await notRefused(inside, [bash('ls ..'), bash('cat ../../agent/auth.json')])).toEqual(
+      []
+    );
+  });
+
+  it('必须放行：正常开发命令、cmd 风格开关、提交说明里的斜杠', async () => {
+    expect(
+      await refused(gateAt(cwd), [
+        bash('cmd /c "pnpm test"'),
+        bash('taskkill /f /im node.exe'),
+        bash('git commit -m "fix: login / logout and /api/users"'),
+        bash('git commit -m "a / b"'),
+        bash('git clean -n'),
+        bash('git clean -ndx'),
+        bash('git clean --dry-run -d'),
+        bash('git clean --dry -q'),
+        bash('git clean -nq -- src'),
+        gitTool(['clean', '-n', '-d']),
+        bash('git reset --soft HEAD~1'),
+        bash('git reset HEAD src/a.ts'),
+        bash('git config user.name bot'),
+        bash('git -c core.autocrlf=false status'),
+        bash('git push origin main'),
+        bash('gh pr create --title t --body b'),
+        bash('npx prettier --write "src/**/*.ts"'),
+        bash('rm -f dist/*.js'),
+        bash('cat src/*.ts'),
+        bash('ls'),
+        bash('cd src && cd .. && rg token .'),
+        ps('Set-Content -Value $x -Path out.txt'),
+        ps('Add-Content log.txt $msg'),
+        bash('cp src/a.ts src/b.ts'),
+        ps('Copy-Item src/a.ts -Destination src/b.ts'),
+        bash('pnpm test | tee test.log'),
+        ps('Get-Content -Path:src/a.ts'),
+        bash('echo $PATH'),
+        bash(`cat ${path.join(skillDir, 'SKILL.md')}`),
       ])
     ).toEqual([]);
   });

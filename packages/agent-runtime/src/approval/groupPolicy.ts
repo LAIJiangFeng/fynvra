@@ -53,6 +53,7 @@ export async function groupRefusal(
     return `${LABEL}: Fynvra configuration and project memory are not available here; tell the requester that the owner has to do this on their computer`;
   }
   if (cwd === undefined) return `${LABEL}: the working directory is unknown`;
+  const context = await contextOf(guard, cwd);
   if (kind === 'file-write' || kind === 'file-edit') {
     const targets = fileTargetsOf(toolName, input);
     if (targets.length === 0) {
@@ -63,7 +64,7 @@ export async function groupRefusal(
       if (confined === 'outside' || confined === 'malformed') {
         return `${LABEL}: ${toolName} can only write plain paths inside the working directory (${target} was refused)`;
       }
-      const refused = await readRefusal(guard, cwd, target);
+      const refused = await readRefusal(context, target);
       if (refused) return refused;
     }
     return undefined;
@@ -73,10 +74,10 @@ export async function groupRefusal(
     const target = typeof raw === 'string' && raw !== '' ? raw : undefined;
     if (toolName !== 'read') {
       // grep / find / ls 不跟随目录里的链接；搜索根是敏感根的上级时结果会带出里面的文件，整次拒绝
-      const refused = await searchRootRefusal(guard, cwd, target ?? '.');
+      const refused = await searchRootRefusal(context, target ?? '.');
       if (refused) return refused;
     }
-    return target === undefined ? undefined : readRefusal(guard, cwd, target);
+    return target === undefined ? undefined : readRefusal(context, target);
   }
   const record = asRecord(input);
   const command = commandOf(input, toolName);
@@ -85,121 +86,211 @@ export async function groupRefusal(
     if (forbidden) {
       return `${LABEL}: destructive commands (${forbidden}) are not allowed in group chats and were not run; use a safer alternative or ask the owner to do it`;
     }
-    if (mentionsSensitive(guard, cwd, stringsOf(input).join('\n'))) {
+    if (mentionsSensitive(context, stringsOf(input).join('\n'))) {
       return SENSITIVE_COMMAND;
     }
-    return commandPathRefusal(guard, cwd, record);
+    return commandPathRefusal(context, record);
   }
   return undefined;
 }
 
-const SENSITIVE_COMMAND = `${LABEL}: the command refers to keys, credentials or local Fynvra/agent settings and was not run; leave those files alone`;
+/** 一次检查里共用的路径信息：敏感根的真实路径只算一次 */
+interface GuardContext {
+  guard: GroupGuard;
+  cwd: string;
+  realCwd: string;
+  roots: Array<{ lexical: string; real: string; holdsCwd: boolean }>;
+}
+
+async function contextOf(guard: GroupGuard, cwd: string): Promise<GuardContext> {
+  const realCwd = await fs.realpath(cwd);
+  const roots = await Promise.all(
+    guard.sensitivePaths.map(async (root) => {
+      const lexical = path.resolve(root);
+      const real = await fs.realpath(root).catch(() => lexical);
+      // 只有工作目录本身在敏感根里（如 worker 的 worktree 在 userData 下）时，工作目录内才对这个根豁免
+      return { lexical, real, holdsCwd: isInside(real, realCwd) || isInside(lexical, cwd) };
+    })
+  );
+  return { guard, cwd, realCwd, roots };
+}
+
+const SENSITIVE_COMMAND = `${LABEL}: the command refers to keys, credentials or local Fynvra/agent settings (or a directory containing them) and was not run; leave those files alone`;
 const OUTSIDE_COMMAND = `${LABEL}: the command deletes, moves or overwrites files outside the working directory (or a path that cannot be resolved) and was not run; only change files inside the working directory`;
+const UNRESOLVED_COMMAND = `${LABEL}: the command uses a path that cannot be checked (a variable, or a relative path after changing to an unknown directory) and was not run; use plain paths inside the working directory`;
 /** 空设备：重定向到这些不算写文件 */
 const NULL_DEVICES = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', 'nul', 'nul:', '$null']);
+/** cmd 风格的开关与单独的斜杠（`cmd /c`、`taskkill /f`、提交说明里的 ` / `）：不在搜索类程序的参数里时不按路径算 */
+const SLASH_SWITCH = /^(?:[\\/]|\/[a-z])$/i;
 
 /**
- * 命令里的路径（启发式）：按 pi 的规则归一化、按有效 cwd（跟踪 cd / Set-Location）解析后，
- * 1. 删除 / 移动 / 覆盖的目标不在工作区真实路径内、或解析不了（变量、切到未知目录后的相对路径）时拒绝；
- * 2. 像路径的词（及 cd 的去处）落在敏感根里、又不在工作目录或可读根里时拒绝。
- * shell 命令（command）按 shell 解析；git / git_readonly 等的其他参数只按普通词查敏感路径。
+ * 命令里的路径（启发式，解析不了就拒绝）：按有效 cwd（跟踪 cd / Set-Location / Push-Location）解析后，
+ * 1. 写入目标（删除 / 移动 / 复制 / 写文件 / 重定向）不在工作区真实路径内、或解析不了时拒绝；
+ * 2. cd 的去处、搜索类程序的参数、像路径的词：等于敏感根、是它的上级或落在它里面时拒绝；
+ * 3. 有效 cwd 未知后（popd、`cd -` 等），相对路径一律拒绝，绝对路径照常检查；
+ * 4. 写入目标、cd 去处、搜索参数里有家目录 / AppData 以外的变量时拒绝。
+ * shell 命令（command）按 shell 解析；git / git_readonly 等的其他参数只按普通词检查。
  */
 async function commandPathRefusal(
-  guard: GroupGuard,
-  cwd: string,
+  context: GuardContext,
   record: Record<string, unknown>
 ): Promise<string | undefined> {
-  const realCwd = await fs.realpath(cwd);
-  const base =
-    typeof record.cwd === 'string' && record.cwd !== '' ? resolveLikePi(cwd, record.cwd) : cwd;
-  if (base === undefined) return SENSITIVE_COMMAND;
-  if (await inSensitiveRoot(guard, cwd, realCwd, base)) return SENSITIVE_COMMAND;
+  let current: string | undefined = context.cwd;
+  if (typeof record.cwd === 'string' && record.cwd !== '') {
+    current = resolveLikePi(context.cwd, record.cwd);
+    if (current === undefined || (await touchesSensitive(context, current, true))) {
+      return SENSITIVE_COMMAND;
+    }
+  }
   const { command, cwd: _cwd, ...rest } = record;
   const steps: ShellStep[] = typeof command === 'string' ? shellSteps(command) : [];
   for (const text of stringsOf(rest)) {
     for (const word of text.split(/\s+/)) if (word) steps.push({ kind: 'word', word });
   }
-  let current: string | undefined = base;
   for (const step of steps) {
     if (step.kind === 'write') {
       if (step.target !== undefined && NULL_DEVICES.has(step.target.toLowerCase())) continue;
-      const target = step.target === undefined ? undefined : resolveShellPath(current, step.target);
-      if (target === undefined) return OUTSIDE_COMMAND;
-      // 最后一段带通配符等取不到 realpath 时，按上级目录的真实路径拼回
-      const real = await realpathOfNearest(target).catch(() =>
-        realpathOfNearest(path.dirname(target)).then(
-          (dir) => path.join(dir, path.basename(target)),
-          () => undefined
-        )
-      );
-      if (real === undefined || !isInside(realCwd, real)) return OUTSIDE_COMMAND;
+      const target = step.target === undefined ? undefined : resolveShellWord(current, step.target);
+      if (target?.absolute === undefined || target.variable) return OUTSIDE_COMMAND;
+      const real = await realpathOfNearest(target.absolute).catch(() => undefined);
+      if (real === undefined || !isInside(context.realCwd, real)) return OUTSIDE_COMMAND;
     } else if (step.kind === 'cd') {
-      current = step.target === undefined ? os.homedir() : resolveShellPath(current, step.target);
-      if (current !== undefined && (await inSensitiveRoot(guard, cwd, realCwd, current))) {
-        return SENSITIVE_COMMAND;
+      if (step.unknown) {
+        current = undefined;
+        continue;
       }
-    } else if (current !== undefined) {
-      for (const part of step.word.split(/[=,<>]/)) {
-        if (!looksLikePath(part)) continue;
-        const target = resolveShellPath(current, part);
-        if (target !== undefined && (await inSensitiveRoot(guard, cwd, realCwd, target))) {
-          return SENSITIVE_COMMAND;
-        }
+      const target: ShellPath =
+        step.target === undefined
+          ? { absolute: os.homedir(), partial: false, variable: false }
+          : resolveShellWord(current, step.target);
+      if (target.absolute === undefined || target.variable) return UNRESOLVED_COMMAND;
+      if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
+      current = target.partial ? undefined : target.absolute;
+    } else if (step.kind === 'search') {
+      const target = resolveShellWord(current, step.word);
+      if (target.absolute === undefined || target.variable) return UNRESOLVED_COMMAND;
+      if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
+    } else {
+      for (const raw of step.word.split(/[=,<>]/)) {
+        // `-Path:值` 取值部分
+        const part = raw.replace(/^-[\w-]+:/, '');
+        if (SLASH_SWITCH.test(part) || !looksLikePath(expandVariables(part))) continue;
+        // 普通词里的其他变量按通配符处理：只检查变量之前的字面前缀
+        const target = resolveShellWord(current, part);
+        if (target.absolute === undefined) return UNRESOLVED_COMMAND;
+        if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
       }
     }
   }
   return undefined;
 }
 
-/** 像路径的词：带分隔符、以 `~` / `.` 开头或带盘符；URL 与选项不算 */
+/** 像路径的词（变量已展开）：带分隔符、以 `~` / `.` 开头或带盘符；URL 与选项不算 */
 function looksLikePath(word: string): boolean {
   if (word === '' || word.startsWith('-') || word.includes('://')) return false;
   return /[\\/]/.test(word) || /^[~.]/.test(word) || /^[a-z]:/i.test(word);
 }
 
-/** 命令里的路径：有变量（`$x`、`%X%`）、`~user`、或相对路径而有效 cwd 未知时解析不了，返回 undefined */
-function resolveShellPath(current: string | undefined, target: string): string | undefined {
-  if (/\$|%[^%\s]*%/.test(target) || /^~[^\\/]/.test(target)) return undefined;
-  const normalized = normalizeLikePi(target);
-  if (normalized === undefined) return undefined;
-  if (path.isAbsolute(normalized)) return path.resolve(normalized);
-  return current === undefined ? undefined : path.resolve(current, normalized);
+/** 展开为真实值的家目录 / AppData 变量（不区分大小写） */
+const KNOWN_VARIABLES: Record<string, () => string> = {
+  home: () => os.homedir(),
+  userprofile: () => os.homedir(),
+  appdata: () => process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'),
+  localappdata: () => process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'),
+  homedrive: () => path.parse(os.homedir()).root.replace(/[\\/]$/, ''),
+  homepath: () => os.homedir().slice(path.parse(os.homedir()).root.replace(/[\\/]$/, '').length),
+};
+/** 展开后仍剩下的变量（`$x`、`${x}`、`%X%`）与 `~user` */
+const UNKNOWN_VARIABLE = /\$[\w{]|%[^%\s]+%|^~[^\\/]/;
+
+/** `$HOME`、`${HOME}`、`$env:USERPROFILE`、`%APPDATA%` 等展开成真实值；其他变量原样保留 */
+export function expandVariables(word: string): string {
+  return word.replace(
+    /\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%/gi,
+    (match, braced?: string, plain?: string, percent?: string) => {
+      const name = (braced ?? plain ?? percent ?? '').toLowerCase();
+      return KNOWN_VARIABLES[name]?.() ?? match;
+    }
+  );
 }
 
-/** 绝对路径（按真实路径再比一次）是否落在敏感根里，且不在工作目录与可读根里 */
-async function inSensitiveRoot(
-  guard: GroupGuard,
-  cwd: string,
-  realCwd: string,
-  absolute: string
+/**
+ * 解析命令里的一个路径词：展开家目录 / AppData 变量，取第一个带通配符（`*` `?` `[`）或其他变量的段之前的字面前缀，
+ * 按 pi 的规则归一化后相对有效 cwd 解析。`partial` 表示只取了前缀，`variable` 表示有展开不了的变量；
+ * 相对路径而有效 cwd 未知、或归一化失败时 absolute 为 undefined
+ */
+interface ShellPath {
+  absolute: string | undefined;
+  partial: boolean;
+  variable: boolean;
+}
+
+function resolveShellWord(current: string | undefined, word: string): ShellPath {
+  const expanded = expandVariables(word);
+  let prefix = '';
+  let partial = false;
+  let variable = false;
+  for (const segment of expanded.split(/(?<=[\\/])/)) {
+    const unknown = UNKNOWN_VARIABLE.test(prefix === '' ? segment : segment.replace(/^~/, ''));
+    if (unknown || /[*?[]/.test(segment)) {
+      partial = true;
+      variable = unknown;
+      break;
+    }
+    prefix += segment;
+  }
+  const normalized = normalizeLikePi(prefix);
+  if (normalized === undefined) return { absolute: undefined, partial, variable };
+  const absolute = path.isAbsolute(normalized)
+    ? path.resolve(normalized)
+    : current === undefined
+      ? undefined
+      : path.resolve(current, normalized);
+  return { absolute, partial, variable };
+}
+
+/**
+ * 绝对路径（按真实路径再比一次）是否落在敏感根里（`ancestors` 时也算等于或是敏感根的上级），且不属于豁免：
+ * 落在可读根里；或在工作目录内、而工作目录本身就在这个敏感根里
+ */
+async function touchesSensitive(
+  context: GuardContext,
+  absolute: string,
+  ancestors: boolean
 ): Promise<boolean> {
   // realpath 失败（如 Windows 上带 `:` 的 `HEAD:src/a.ts`）时只按字面路径比
   const real = await realpathOfNearest(absolute).catch(() => absolute);
-  // 工作目录本身可能在 userData 里（默认的 worktrees 根）
-  if (isInside(realCwd, real)) return false;
-  for (const root of guard.sensitivePaths) {
-    const realRoot = await fs.realpath(root).catch(() => path.resolve(root));
-    if (!isInside(path.resolve(root), absolute) && !isInside(realRoot, real)) continue;
-    const roots = guard.readableRoots.map((dir) => (/\.md$/i.test(dir) ? path.dirname(dir) : dir));
-    return !(await insideReadonlyRoot(roots, cwd, absolute, false));
+  const inCwd = isInside(context.realCwd, real);
+  for (const root of context.roots) {
+    const inside = isInside(root.lexical, absolute) || isInside(root.real, real);
+    const above = ancestors && (isInside(absolute, root.lexical) || isInside(real, root.real));
+    if (!inside && !above) continue;
+    if (inCwd && root.holdsCwd) continue;
+    if (inside && (await readableRoot(context, absolute))) continue;
+    return true;
   }
   return false;
 }
 
+function readableRoot(context: GuardContext, absolute: string): Promise<boolean> {
+  const roots = context.guard.readableRoots.map((dir) =>
+    /\.md$/i.test(dir) ? path.dirname(dir) : dir
+  );
+  return insideReadonlyRoot(roots, context.cwd, absolute, false);
+}
+
 /** grep / find / ls 的搜索根（按真实路径）等于敏感根或是它的上级时拒绝 */
 async function searchRootRefusal(
-  guard: GroupGuard,
-  cwd: string,
+  context: GuardContext,
   target: string
 ): Promise<string | undefined> {
   const refused = `${LABEL}: ${target} contains sensitive files (keys, credentials or local settings), so it cannot be searched or listed as a whole; search a narrower directory`;
-  const absolute = resolveLikePi(cwd, target);
+  const absolute = resolveLikePi(context.cwd, target);
   if (absolute === undefined) return refused;
   const real = await realpathOfNearest(absolute).catch(() => undefined);
   if (real === undefined) return refused;
-  for (const root of guard.sensitivePaths) {
-    const realRoot = await fs.realpath(root).catch(() => path.resolve(root));
-    if (isInside(absolute, path.resolve(root)) || isInside(real, realRoot)) return refused;
+  for (const root of context.roots) {
+    if (isInside(absolute, root.lexical) || isInside(real, root.real)) return refused;
   }
   return undefined;
 }
@@ -211,27 +302,18 @@ function stringsOf(value: unknown, depth = 0): string[] {
   return Object.values(value).flatMap((item) => stringsOf(item, depth + 1));
 }
 
-/** 读一个路径（写也先过它）：名字敏感、或落在敏感根里且不在工作目录与可读根里时拒绝 */
-async function readRefusal(
-  guard: GroupGuard,
-  cwd: string,
-  target: string
-): Promise<string | undefined> {
+/** 读一个路径（写也先过它）：名字敏感、或落在敏感根里且不属于豁免时拒绝 */
+async function readRefusal(context: GuardContext, target: string): Promise<string | undefined> {
   const refused = `${LABEL}: ${target} is a sensitive file or directory (keys, credentials or local settings) and cannot be read or written; leave it alone`;
-  const absolute = resolveLikePi(cwd, target);
+  const absolute = resolveLikePi(context.cwd, target);
   if (absolute === undefined) return refused;
-  let realCwd: string;
-  try {
-    realCwd = await fs.realpath(cwd);
-  } catch {
-    return refused;
-  }
-  // pi 的 read 在原路径不存在时会改试这几种变体，一并检查
+  // pi 的 read（resolveReadPathAsync）在原路径不存在时依次改试这几种：AM/PM 前的窄空格、NFD、弯引号、NFD 加弯引号
   const candidates = new Set([
     absolute,
     absolute.replace(/ (AM|PM)\./gi, '\u202f$1.'),
     absolute.normalize('NFD'),
     absolute.replace(/'/g, '\u2019'),
+    absolute.normalize('NFD').replace(/'/g, '\u2019'),
   ]);
   for (const candidate of candidates) {
     let real: string;
@@ -241,7 +323,7 @@ async function readRefusal(
       return refused;
     }
     if (isGroupSensitivePath(real) || sensitiveName(candidate, false)) return refused;
-    if (await inSensitiveRoot(guard, cwd, realCwd, candidate)) return refused;
+    if (await touchesSensitive(context, candidate, false)) return refused;
   }
   return undefined;
 }
@@ -332,10 +414,12 @@ const normalize = (text: string) =>
  * `~`、`$HOME`、`%USERPROFILE%`、`%APPDATA%`、`$env:USERPROFILE`、`$env:APPDATA` 写法；挡不住所有写法
  * （变量拼接、编码等），真正的边界是工作目录外不可写与审批档位。
  */
-function mentionsSensitive(guard: GroupGuard, cwd: string, raw: string): boolean {
+function mentionsSensitive(context: GuardContext, raw: string): boolean {
+  const { guard, cwd } = context;
   let text = normalize(raw);
-  // 工作目录与可读根（可能在 userData 之下）先去掉，免得命中它们的上级目录
-  for (const allowed of [cwd, ...guard.readableRoots]
+  // 可读根与（本身在敏感根里的）工作目录先去掉，免得命中它们的上级目录；工作目录包含敏感根时不去掉
+  const holdsCwd = context.roots.some((root) => root.holdsCwd);
+  for (const allowed of [...(holdsCwd ? [cwd] : []), ...guard.readableRoots]
     .map(normalize)
     .sort((a, b) => b.length - a.length)) {
     if (allowed) text = text.split(allowed).join(' ');
