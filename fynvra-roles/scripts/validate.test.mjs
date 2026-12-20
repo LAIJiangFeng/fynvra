@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { caseConflicts, entryNameProblem, isValidPath, isVersion } from './lib/contract.mjs';
 import { makeRegistry, validRole } from './lib/fixture.mjs';
@@ -375,6 +375,26 @@ test('技能文件名不能含 \\、: 或控制字符（客户端 entrySegments 
   assert.ok(loadRoles(root).errors.some((e) => /不能含/.test(e)));
 });
 
+test('技能里的文件名或目录名含控制字符时完整校验报错（DEL 在 Windows 上也建得出来）', (t) => {
+  // 文件名、目录名各一例；上一条用例的 a:b.md 在 Windows 上建不出来，这里换成控制字符 U+007F
+  for (const rel of ['a\u007fb.md', 'sub\u007fdir/x.md']) {
+    const { root, roleDir } = makeRegistry();
+    const file = join(roleDir, 'skills', 'demo', ...rel.split('/'));
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, 'x');
+    } catch {
+      t.skip('当前文件系统不允许文件名含 U+007F');
+      return;
+    }
+    const errs = loadRoles(root).errors;
+    assert.ok(
+      errs.some((e) => /不能含/.test(e)),
+      `${JSON.stringify(rel)} 应当被拒绝：\n${errs.join('\n')}`
+    );
+  }
+});
+
 test('包内路径转小写后不能重复', () => {
   assert.deepEqual(caseConflicts(['role.json', 'skills/a/SKILL.md', 'skills/a/x.md']), []);
   assert.equal(caseConflicts(['skills/a/Notes.md', 'skills/a/notes.md']).length, 1);
@@ -391,6 +411,40 @@ test('包内路径转小写后不能重复', () => {
   rejects((_, x) => {
     x.skills = ['demo', 'Demo'];
   }, /只差大小写/);
+});
+
+test('包内路径转小写后相同时完整校验报错（开尔文符号 U+212A 转小写是 k，Windows 上也能和 k 并存）', (t) => {
+  // 上一条用例的 Notes.md / notes.md 只在大小写敏感的文件系统上走完整校验
+  const K = '\u212a';
+  // 文件与文件、目录与目录、文件与目录前缀
+  for (const [a, b] of [
+    [`${K}.md`, 'k.md'],
+    [`${K}/x.md`, 'k/y.md'],
+    [K, 'k/y.md'],
+  ]) {
+    const { root, roleDir } = makeRegistry();
+    const demo = join(roleDir, 'skills', 'demo');
+    try {
+      for (const rel of [a, b]) {
+        const file = join(demo, ...rel.split('/'));
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, rel);
+      }
+    } catch {
+      t.skip('当前文件系统把 U+212A 和 k 视为同名');
+      return;
+    }
+    // 文件系统把两者合成一个时（如 macOS），没法构造这种包，跳过
+    if (readdirSync(demo).length !== 3) {
+      t.skip('当前文件系统把 U+212A 和 k 视为同名');
+      return;
+    }
+    const errs = loadRoles(root).errors;
+    assert.ok(
+      errs.some((e) => /只差大小写/.test(e)),
+      `${a} 与 ${b} 应当冲突：\n${errs.join('\n')}`
+    );
+  }
 });
 
 test('预发布标识每段不能为空', () => {

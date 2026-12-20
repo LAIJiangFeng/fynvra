@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -245,6 +246,16 @@ test('索引里 size 为 0 的文件不符合契约', () => {
   assert.ok(validateIndex(index).some((e) => /readme\.size/.test(e)));
 });
 
+test('索引里 name、author 只有空白时不符合契约', () => {
+  const { root } = makeRegistry();
+  const { index } = build({ root, out: tmp(), commit: C1 });
+  index.roles[0].name = '   ';
+  index.roles[0].author = '\t';
+  const errs = validateIndex(index).join('\n');
+  assert.match(errs, /roles\[0\]\.name: 不能只有空白/);
+  assert.match(errs, /roles\[0\]\.author: 不能只有空白/);
+});
+
 test('scan 用 JSON 展示 MCP 参数', () => {
   const { root } = makeRegistry();
   const env = { ...process.env };
@@ -280,4 +291,59 @@ test('客户端上限：条目数、解压总量、索引大小', () => {
   assert.match(packageLimitProblem([{ data: { length: 200 * 1024 * 1024 + 1 } }]), /200 MB/);
   assert.equal(indexSizeProblem({ length: 2 * 1024 * 1024 }), null);
   assert.match(indexSizeProblem({ length: 2 * 1024 * 1024 + 1 }), /2 MB/);
+});
+
+test('build 检查解压总量上限：包内文件合计超过 200 MB 时失败', () => {
+  const { root, roleDir } = makeRegistry();
+  const big = join(roleDir, 'skills', 'demo', 'big.bin');
+  writeFileSync(big, 'x');
+  // 不真造 200 MB：让 build 读这个文件时拿到长度超限的假内容（校验阶段 lstat 看到的仍是 1 字节）；
+  // build.mjs 用具名导入 readFileSync，改完 fs 对象要 syncBuiltinESMExports 才生效
+  const orig = fs.readFileSync;
+  fs.readFileSync = (file, ...rest) =>
+    file === big ? { length: 200 * 1024 * 1024 + 1 } : orig(file, ...rest);
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => build({ root, out: tmp(), commit: C1 }), /超过客户端上限 200 MB/);
+  } finally {
+    fs.readFileSync = orig;
+    syncBuiltinESMExports();
+  }
+});
+
+test('build 检查索引大小上限：生成的 roles-index.json 超过 2 MB 时失败', () => {
+  const { root } = makeRegistry();
+  // 上一版 dist：已下架角色有 400 个历史版本，每版 changelog 2000 个汉字（约 6 KB），合计超过 2 MB
+  const prev = tmp();
+  const pkg = Buffer.from('zip');
+  const ref = {
+    path: 'packages/old-role-abc123/shared.zip',
+    sha256: sha256(pkg),
+    size: pkg.length,
+  };
+  // 各版本共用一个包文件，只为把索引撑大
+  mkdirSync(join(prev, 'packages', 'old-role-abc123'), { recursive: true });
+  writeFileSync(join(prev, ref.path), pkg);
+  const versions = Array.from({ length: 400 }, (_, i) => ({
+    version: `1.0.${400 - i}`,
+    commit: C1,
+    changelog: '长'.repeat(2000),
+    publishedAt: '2026-01-01T00:00:00.000Z',
+    package: ref,
+  }));
+  const old = { id: 'old-role-abc123', name: '旧角色', description: '', author: 'a', versions };
+  writeFileSync(
+    join(prev, 'roles-index.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      sequence: 1,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      roles: [old],
+      revoked: [],
+    })
+  );
+  assert.throws(
+    () => build({ root, out: tmp(), prev, commit: C2 }),
+    /roles-index\.json 共 \d+ 字节，超过客户端上限 2 MB/
+  );
 });
