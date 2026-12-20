@@ -324,6 +324,53 @@ async function refused(
 const ps = (command: string) => ['powershell', { command }] as const;
 const gitTool = (args: string[]) => ['git', { args }] as const;
 
+/** Fynvra 进程的当前目录：path.resolve 解析 `/`、`\` 开头的路径时取它所在的盘 */
+const withProcessCwd = async <T>(dir: string, run: () => Promise<T>): Promise<T> => {
+  const spy = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+  try {
+    return await run();
+  } finally {
+    spy.mockRestore();
+  }
+};
+
+/**
+ * 两种布局下的 Fynvra 进程目录：与工作区、家目录同盘（工作区在临时目录，和家目录同盘），
+ * 以及（Windows 上）另一个盘
+ */
+const processCwds = () => {
+  if (process.platform !== 'win32') return [root];
+  return [root, path.parse(cwd).root.toUpperCase().startsWith('Z') ? 'Y:\\fynvra' : 'Z:\\fynvra'];
+};
+
+/** 两种布局下各查一遍，返回被拦下的调用（带上 Fynvra 进程目录） */
+async function refusedAcrossDrives(
+  check: (toolName: string, input: unknown) => Promise<{ reason: string } | undefined>,
+  calls: ReadonlyArray<readonly [string, unknown]>
+): Promise<string[]> {
+  const hits: string[] = [];
+  for (const dir of processCwds()) {
+    for (const hit of await withProcessCwd(dir, () => refused(check, calls))) {
+      hits.push(`${dir}: ${hit}`);
+    }
+  }
+  return hits;
+}
+
+/** 两种布局下各查一遍，返回没被拦下的调用（带上 Fynvra 进程目录） */
+async function notRefusedAcrossDrives(
+  check: (toolName: string, input: unknown) => Promise<unknown>,
+  calls: ReadonlyArray<readonly [string, unknown]>
+): Promise<string[]> {
+  const missed: string[] = [];
+  for (const dir of processCwds()) {
+    for (const hit of await withProcessCwd(dir, () => notRefused(check, calls))) {
+      missed.push(`${dir}: ${hit}`);
+    }
+  }
+  return missed;
+}
+
 describe('approval gate: group profile（测试补充：逐条核对任务书清单）', () => {
   it('照常放行：bash 里 curl / Invoke-WebRequest 联网、push 的常见写法、git 工具普通 push、git clean 试运行', async () => {
     const env = setup();
@@ -881,7 +928,7 @@ describe('approval gate: group profile（第 3 轮复测）', () => {
   it('P2：正常开发命令照常放行（包管理与构建测试、git、gh、工作区内的目录文件与重定向、PowerShell、联网）', async () => {
     const check = gateWith(productionRoots());
     expect(
-      await refused(check, [
+      await refusedAcrossDrives(check, [
         // 包管理与构建测试
         bash('pnpm install'),
         bash('pnpm test'),
@@ -1085,7 +1132,7 @@ describe('approval gate: group profile（第 4 轮：解析不了就拒绝）', 
 
   it('必须放行：正常开发命令、cmd 风格开关、提交说明里的斜杠', async () => {
     expect(
-      await refused(gateAt(cwd), [
+      await refusedAcrossDrives(gateAt(cwd), [
         bash('cmd /c "pnpm test"'),
         bash('taskkill /f /im node.exe'),
         bash('git commit -m "fix: login / logout and /api/users"'),
@@ -1142,16 +1189,6 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
       cwd,
       group: { sensitivePaths: sensitivePaths(), readableRoots: [skillDir, attachments] },
     }).check({ toolCallId: 'c', toolName, input });
-  /** Fynvra 进程的当前目录：path.resolve 解析 `/`、`\` 开头的路径时取它所在的盘 */
-  const withProcessCwd = async <T>(dir: string, run: () => Promise<T>): Promise<T> => {
-    const spy = vi.spyOn(process, 'cwd').mockReturnValue(dir);
-    try {
-      return await run();
-    } finally {
-      spy.mockRestore();
-    }
-  };
-
   it('误拦清单：正常开发命令照常放行（含 Fynvra 进程与工作区、家目录同盘，`/` 解析成该盘根目录时）', async () => {
     const calls = [
       // Windows、cmd 风格
@@ -1186,14 +1223,15 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
       ...calls.map(([tool, input]) => [tool === 'bash' ? 'powershell' : 'bash', input] as const),
     ];
     expect(await refused(check, all)).toEqual([]);
-    expect(await withProcessCwd(root, () => refused(check, all))).toEqual([]);
+    // 第 7 轮：同盘之外，再查 Fynvra 进程在另一个盘上
+    expect(await refusedAcrossDrives(check, all)).toEqual([]);
   });
 
   // 694c518 只去掉整词两端的引号：`>"…"`、`-Path:"…"`、`--x="…"` 与词中间的引号（`".."/x`）留在路径里，
   // 被解析成工作区内名为 `"..` 的目录而放行
   it('R5：写入目标的引号紧跟在 >、-参数:、--x= 之后或在词中间时，同样按工作区外拒绝', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         bash('echo x >"../outside/notes.txt"'),
         bash("echo x>'../outside/notes.txt'"),
         bash('pnpm test 2>"../outside/err.log"'),
@@ -1216,7 +1254,7 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
   // 同一个原因：读路径里的引号没去掉；`$USERPROFILE` / `$APPDATA`（Git Bash 里有）也不在提到敏感根的写法清单里
   it('R2 / R3：读路径的引号紧跟在 -参数:、--x= 之后或在词中间时，落在敏感根里同样拒绝', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         ps('Get-Content -Path:"../userData/settings.json"'),
         bash('node scripts/x.js --config="../userData/settings.json"'),
         bash('cat ".."/userData/settings.json'),
@@ -1232,7 +1270,7 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
   // PowerShell 内置函数 cd..（Set-Location ..）、cd\（Set-Location \），cmd 也认 cd..（pwsh -NoProfile 下同样存在）
   it('R1：PowerShell / cmd 的 cd.. 与 cd\\ 写法同样跟踪有效 cwd', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         ps('cd..; cd outside; Remove-Item notes.txt'),
         ps('cd..; Get-Content userData/settings.json'),
         bash('cmd /c "cd.. && del outside\\notes.txt"'),
@@ -1273,7 +1311,7 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
   // 与 R6 已拦的 g^it、g`it 同类（本机 Git Bash / pwsh 实测：git 收到的是 --force、-f、+main，g\it、"g"it 照常执行 git）
   it('R6：bash 的反斜杠转义与引号拼接、PowerShell 的引号拼接，同样按去掉转义后的程序名和选项判断', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         bash('g\\it push --force'),
         bash('"g"it push --force'),
         bash('r\\m -rf build'),
@@ -1292,7 +1330,7 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
   // 边界（是否算 R4 由协调者定）：花括号被当成分段符，词被切断（本机 Git Bash 实测 ~/.cod{e,}x 展开成 ~/.codex）
   it('R4（边界）：bash 的花括号展开和通配符一样取 { 之前的字面前缀', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         bash('cat ~/.cod{e,}x/auth.json'),
         bash('cat ../user{D,d}ata/settings.json'),
       ])
@@ -1302,7 +1340,7 @@ describe('approval gate: group profile（第 5 轮复测）', () => {
   // 边界（是否算 R1 由协调者定）：bash 的 ( … ) 与管道里的 cd 在子 shell 执行，不改变后续命令的 cwd（本机 Git Bash 实测 pwd 仍是 ../outside）
   it('R1（边界）：子 shell 与管道里的 cd 不当作改变了后续命令的 cwd', async () => {
     expect(
-      await notRefused(check, [
+      await notRefusedAcrossDrives(check, [
         bash('cd ../outside && (cd ../repo) && rm notes.txt'),
         bash('cd ../outside; cd ../repo | cat; rm notes.txt'),
         bash('cd ../outside && (cd ../repo/src) && cat ../userData/settings.json'),
@@ -1331,8 +1369,11 @@ describe('approval gate: group profile（第 6 轮：收口）', () => {
 
   it('必须放行：F1 没有目标的 >、F9 文件名规则只看像路径的词，以及 F8 各程序的工作区内用法', async () => {
     expect(
-      await refused(check, [
+      await refusedAcrossDrives(check, [
         bash('git commit -m "fix: x" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'),
+        // 第 7 轮：PR 正文里 `-->` 之后还有文字、或另起一行
+        bash('gh pr create --title "fix: x" --body "<!-- 说明 --> 修复登录"'),
+        bash('gh pr create --title "fix: x" --body "## Summary\n<!-- 说明 -->\n修复登录"'),
         bash('git log --format="%an <%ae>"'),
         bash('rg "Promise<void>"'),
         bash('gh pr create --title t --body "<!-- template -->"'),
@@ -1425,7 +1466,7 @@ describe('approval gate: group profile（第 6 轮：收口）', () => {
     } satisfies Record<string, Array<readonly [string, unknown]>>;
     const missed: string[] = [];
     for (const [name, list] of Object.entries(calls)) {
-      for (const hit of await notRefused(check, list)) missed.push(`${name}: ${hit}`);
+      for (const hit of await notRefusedAcrossDrives(check, list)) missed.push(`${name}: ${hit}`);
     }
     expect(missed).toEqual([]);
   });
