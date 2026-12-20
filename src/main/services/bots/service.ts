@@ -29,6 +29,8 @@ import type { BotStore } from './store';
 
 /** 小助理排队等待处理的群消息上限（不含正在处理的那条） */
 export const MAX_BOT_QUEUE = 50;
+/** 等会话空闲时的定时重查间隔（兜底，正常靠事件唤醒） */
+const IDLE_RECHECK_MS = 1000;
 
 type SessionRecord = Pick<
   SessionSummary,
@@ -114,16 +116,27 @@ export function createBotService(deps: BotServiceDeps): BotService {
   const statuses = new Map<string, { connected: boolean; error?: string }>();
   const queue: Job[] = [];
   let pumping = false;
+  /** 候选群只在内存里更新的 lastSeenAt，随下一次写盘一起保存 */
+  const seen = new Map<string, number>();
+  const chatKey = (ref: BotChatRefInput) => `${ref.pluginId}\u0000${ref.chatId}`;
+  const withSeen = <T extends BotChatRefInput & { lastSeenAt: number }>(item: T): T => {
+    const at = seen.get(chatKey(item));
+    return at === undefined ? item : { ...item, lastSeenAt: at };
+  };
 
   const assistantOf = (data: Readonly<BotsData>) => data.bots.find((bot) => bot.builtin);
 
   /** 串行改写并广播；写盘失败返回可读错误 */
   async function save(change: (data: BotsData) => BotsData): Promise<IpcResult> {
     try {
-      await store.mutate(change);
+      await store.mutate((data) => {
+        const next = change(data);
+        return { ...next, candidates: next.candidates.map(withSeen) };
+      });
     } catch (error) {
       return fail(translate('bots.saveFailed', { error: errorMessage(error) }));
     }
+    seen.clear();
     deps.onChanged();
     return { ok: true };
   }
@@ -218,8 +231,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
         event: ({ sessionId: id, event }) => {
           if (id !== sessionId) return;
           if (event.type === 'message_end' && event.role === 'assistant') {
-            if (event.errorMessage) failed = true;
-            else if (event.text.trim()) text = event.text;
+            // 带 errorMessage 的是中途失败的那次请求，可能被同轮重试救回：只不取文字，失败只看 error 事件与 aborted
+            if (!event.errorMessage && event.text.trim()) text = event.text;
           } else if (event.type === 'error' && event.source !== 'compaction') {
             failed = true;
           } else if (event.type === 'agent_settled') {
@@ -236,16 +249,35 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return status === 'running' || status === 'waiting-approval';
   };
 
+  /**
+   * 等会话不忙：agent_settled、activity idle/abort（压缩结束只回 idle、删除只发 abort）任一到达后
+   * 以实际状态为准重查；另有定时重查兜底，避免信号与状态更新的先后顺序导致漏醒
+   */
+  async function waitIdle(sessionId: string): Promise<void> {
+    while (isBusy(sessionId)) {
+      let stop: () => void = () => undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, IDLE_RECHECK_MS);
+        stop = agentHost.observe({
+          event: ({ sessionId: id, event }) => {
+            if (id === sessionId && event.type === 'agent_settled') resolve();
+          },
+          activity: (id, action) => {
+            if (id === sessionId && (action === 'idle' || action === 'abort')) resolve();
+          },
+        });
+      });
+      clearTimeout(timer);
+      stop();
+      // 让 settled 之后的状态更新先落地再重查
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
   /** 等会话空闲后投递，再等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
   async function runRound(sessionId: string, text: string, images: ChatImage[]) {
-    while (isBusy(sessionId)) {
-      const previous = watchRound(sessionId);
-      try {
-        await previous.done;
-      } finally {
-        previous.stop();
-      }
-    }
+    await waitIdle(sessionId);
     const round = watchRound(sessionId);
     try {
       const sent = await agentHost.prompt(sessionId, text, images.length > 0 ? images : undefined);
@@ -299,6 +331,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
           )
         : { files: [], images: [] };
     if (items.length > 0 && copies) await copies.prune(currentSession);
+    if (!message.text.trim() && files.length === 0 && images.length === 0) {
+      // 附件全被拒、正文又为空：不给模型发空消息，回一句通用提示
+      log(`群 ${message.chatId} 的消息没有可读内容（附件全被拒）`);
+      return translate('bots.replyNoContent');
+    }
     const text = withAttachmentBlocks(
       formatChatMessage(message.chatTitle || chat.title, message.sender.label, message.text),
       files
@@ -355,7 +392,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
           (a, b) => Number(b.builtin === true) - Number(a.builtin === true)
         ),
         chats: data.chats.map((chat) => ({ ...chat })),
-        candidates: data.candidates.map((candidate) => ({ ...candidate })),
+        candidates: data.candidates.map((candidate) => withSeen({ ...candidate })),
         connectors: connectors.map(({ id, name }) => {
           const status = statuses.get(id);
           return {
@@ -464,6 +501,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const ref = { pluginId, chatId: message.chatId };
       const chat = data.chats.find((item) => sameChat(item, ref));
       if (!chat) {
+        const known = data.candidates.find((item) => sameChat(item, ref));
+        if (known && known.title === message.chatTitle && known.type === message.chatType) {
+          // 群名、类型都没变：只在内存记 lastSeenAt，不写盘、不广播
+          seen.set(chatKey(ref), now());
+          return { accepted: false, reason: 'candidate' };
+        }
+        seen.delete(chatKey(ref));
         const candidate = {
           ...ref,
           type: message.chatType,

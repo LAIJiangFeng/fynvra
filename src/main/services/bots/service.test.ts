@@ -72,6 +72,9 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     if (session) session.status = 'idle';
     for (const observer of observers) observer.activity?.(sessionId, 'idle');
   };
+  const setActivity = (sessionId: string, action: 'idle' | 'abort') => {
+    for (const observer of observers) observer.activity?.(sessionId, action);
+  };
   let nextId = 0;
   const agentHost = {
     create: vi.fn(
@@ -136,6 +139,7 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
       return () => observers.delete(observer);
     }),
   };
+  const clock = { now: 1000 };
   const emit = vi.fn();
   const onChanged = vi.fn();
   const log = vi.fn();
@@ -155,7 +159,7 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     emit,
     onChanged,
     log,
-    now: () => 1000,
+    now: () => clock.now,
   });
   return {
     service,
@@ -167,9 +171,11 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
     emit,
     emitEvent,
     setIdle,
+    setActivity,
     onChanged,
     log,
     filePath,
+    clock,
   };
 }
 
@@ -322,6 +328,34 @@ describe('群管理', () => {
     });
   });
 
+  it('候选群重复发消息：群名 / 类型没变不写盘不广播，lastSeenAt 随下次写盘保存', async () => {
+    const t = setup();
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    const saved = await readFile(t.filePath, 'utf8');
+    const changes = t.onChanged.mock.calls.length;
+    t.clock.now = 2000;
+    await t.service.inbound(PLUGIN, message(), '/data');
+    expect(await readFile(t.filePath, 'utf8')).toBe(saved);
+    expect(t.onChanged).toHaveBeenCalledTimes(changes);
+    expect((await t.service.view()).candidates[0]?.lastSeenAt).toBe(2000);
+
+    // 群名变了：写盘并广播
+    t.clock.now = 3000;
+    await t.service.inbound(PLUGIN, message({ chatTitle: '新群名' }), '/data');
+    expect(t.onChanged).toHaveBeenCalledTimes(changes + 1);
+    expect(JSON.parse(await readFile(t.filePath, 'utf8')).candidates).toEqual([
+      { pluginId: PLUGIN, chatId: 'g1', type: 'group', title: '新群名', lastSeenAt: 3000 },
+    ]);
+
+    // 另一个候选群的内存 lastSeenAt 随新候选的写盘一起保存
+    t.clock.now = 4000;
+    await t.service.inbound(PLUGIN, message({ chatTitle: '新群名' }), '/data');
+    await t.service.inbound(PLUGIN, message({ chatId: 'g2' }), '/data');
+    const disk = JSON.parse(await readFile(t.filePath, 'utf8')).candidates;
+    expect(disk.map((item: { lastSeenAt: number }) => item.lastSeenAt)).toEqual([4000, 4000]);
+  });
+
   it('别的插件同名 chatId 不算已允许', async () => {
     const t = setup();
     await ready(t);
@@ -451,6 +485,42 @@ describe('群消息', () => {
     t.rounds[0]?.reply('改好了');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
     expect(replyText(t, 0)).toBe('改好了');
+  });
+
+  it('附件全被拒且正文为空：不给模型发消息，回一句简短提示，继续处理下一条', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(
+      PLUGIN,
+      message({ text: '  ', attachments: [{ file: 'missing.png', name: 'missing.png' }] }),
+      join(dir, 'no-such-data-dir')
+    );
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(1);
+    expect(replyText(t, 0)).toBe('抱歉，这条消息没有可读的内容。');
+    expect(replyText(t, 1)).toBe('ok');
+  });
+
+  it('等待空闲期间群会话被删除：不卡住队列', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    const group = t.sessions[0];
+    if (group) group.status = 'running';
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 同 agentHost.remove：发 activity abort 后从存储里删掉
+    t.sessions.splice(0, 1);
+    t.setActivity(group?.id ?? '', 'abort');
+    // 会话已不在，这一条按失败回群；下一条新建会话照常处理
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('抱歉，这条消息处理失败了，请稍后再试。');
+    await t.service.inbound(PLUGIN, message({ messageId: 'm3' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(replyText(t, 2)).toBe('ok');
+    expect(t.agentHost.create).toHaveBeenCalledTimes(2);
   });
 
   it('群会话正在手动压缩（running，结束时只回到 idle、没有 agent_settled）：空闲后照常投递', async () => {

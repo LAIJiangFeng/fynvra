@@ -484,5 +484,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     saveFailed: 'Failed to save Bot data: {error}',
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',
     replyBlocked: 'The reply may contain a secret and was blocked.',
+    replyNoContent: 'Sorry, this message has no readable content.',
   },
 };

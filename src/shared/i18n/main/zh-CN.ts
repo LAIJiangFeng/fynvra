@@ -457,5 +457,6 @@ export const mainZhCN = {
     saveFailed: '保存 Bot 数据失败：{error}',
     replyFailed: '抱歉，这条消息处理失败了，请稍后再试。',
     replyBlocked: '回复里可能包含密钥，已拦截。',
+    replyNoContent: '抱歉，这条消息没有可读的内容。',
   },
 };
