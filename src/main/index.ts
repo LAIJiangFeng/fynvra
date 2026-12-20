@@ -19,7 +19,12 @@ import { getGitSetup } from './ipc/git';
 import { getMemoryService } from './ipc/memory';
 import { getOrchestrationRegistry } from './ipc/orchestration';
 import { getRoleStore } from './ipc/roles';
-import { getAgentHost, getSessionAttachments, getSessionStore } from './ipc/sessions';
+import {
+  getAgentHost,
+  getSessionArchive,
+  getSessionAttachments,
+  getSessionStore,
+} from './ipc/sessions';
 import { getSettingsFile } from './ipc/settings';
 import { getWorkspaceService } from './ipc/workspaces';
 import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/workspaceUi';
@@ -216,6 +221,7 @@ if (!app.requestSingleInstanceLock()) {
         emit: (pluginId, event, payload) => getAppPluginRuntime().emit(pluginId, event, payload),
         onChanged: () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED),
         attachments: getSessionAttachments(),
+        unarchive: (id) => getSessionArchive().unarchive(id),
       });
       setBotService(botService);
 

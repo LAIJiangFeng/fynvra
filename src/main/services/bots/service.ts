@@ -72,6 +72,8 @@ export interface BotServiceDeps {
   attachments?: Pick<SessionAttachments, 'save' | 'prune'>;
   /** 附件抽取器；不传则在隔离进程里解析（测试传进程内抽取器） */
   attachmentExtractors?: ChatFileExtractors;
+  /** 取消会话归档（群消息投递进已归档会话前调用） */
+  unarchive?: (sessionId: string) => Promise<unknown>;
   log?(message: string): void;
   newId?(): string;
   now?(): number;
@@ -418,7 +420,19 @@ export function createBotService(deps: BotServiceDeps): BotService {
       return translate(verdict === 'violation' ? 'bots.replyViolation' : 'bots.replyUnavailable');
     }
 
-    // 4. 投递并等这一轮结束
+    // 4. 投递并等这一轮结束；会话已归档就先取消归档，让侧栏能看到、不被按归档时间自动删除
+    if (
+      deps.sessions().find((session) => session.id === currentSession)?.archivedAt !== undefined
+    ) {
+      try {
+        const result = await deps.unarchive?.(currentSession);
+        if ((result as { ok?: boolean } | undefined)?.ok === false) {
+          log(`群 ${message.chatId} 的会话取消归档失败`);
+        }
+      } catch (error) {
+        log(`群 ${message.chatId} 的会话取消归档失败：${String(error)}`);
+      }
+    }
     const reply = await runRound(currentSession, text, images);
 
     // 5. 出站过滤：含密钥不发原文，本机路径替换掉
