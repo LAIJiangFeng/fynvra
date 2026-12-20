@@ -11,7 +11,7 @@ import {
   type ToolPolicy,
 } from '@fynvra/core';
 import type { ModelProviderOption } from '@shared/types/chat';
-import { Copy, Download, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Copy, Download, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { ThinkingSourceBadge } from '@/components/chat/ModelPicker';
 import { roleDescription } from '@/components/chat/roles';
@@ -78,6 +78,7 @@ export function RoleEditor({
   onSaved,
   onCopy,
   onRemoved,
+  onPublish,
 }: {
   initial: Role;
   isNew: boolean;
@@ -87,6 +88,8 @@ export function RoleEditor({
   onSaved: (role: Role) => void;
   onCopy: (role: Role) => void;
   onRemoved: () => void;
+  /** 打开发布对话框；对话框在 RolesSettings 里，不随编辑器重建而卸载 */
+  onPublish?: (roleId: string) => void;
 }) {
   const save = useRolesStore((state) => state.save);
   const remove = useRolesStore((state) => state.remove);
@@ -337,6 +340,21 @@ export function RoleEditor({
               {t('settings.roles.exportJson')}
             </Button>
           </>
+        )}
+        {!builtin && !isNew && onPublish && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => {
+              // 发布的是已保存的角色：有未保存的改动时先提示保存
+              if (dirty) setError(t('settings.roles.publish.saveFirst'));
+              else onPublish?.(initial.id);
+            }}
+          >
+            <Upload />
+            {t('settings.roles.publish.action')}
+          </Button>
         )}
         {!builtin && !isNew && (
           <div className="ml-auto flex items-center gap-2">

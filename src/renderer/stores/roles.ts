@@ -1,12 +1,18 @@
 import type { Role } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import type { IpcResult } from '@shared/types/ipc';
-import type { RoleMarketInstallInput, RoleMarketStateView } from '@shared/types/roleMarket';
+import type {
+  RoleMarketInstallInput,
+  RoleMarketStateView,
+  RolePublishInput,
+} from '@shared/types/roleMarket';
 import { create } from 'zustand';
 import type {
   RoleMarketInstallResult,
   RoleMarketPrepareResult,
   RoleMarketReadmeResult,
+  RolePublishCheckResult,
+  RolePublishResult,
   RoleResult,
 } from '../../preload/domains/roles';
 
@@ -31,6 +37,10 @@ export interface RolesState {
   marketPrepare(marketId: string, version: string): Promise<RoleMarketPrepareResult>;
   /** 安装或更新；成功后重读市场状态（已安装标记会变） */
   marketInstall(input: RoleMarketInstallInput): Promise<RoleMarketInstallResult>;
+  /** 发布前检查（只读本机） */
+  marketPublishCheck(roleId: string): Promise<RolePublishCheckResult>;
+  /** 发布到市场；成功后 Main 写回 market 并广播 roles:changed */
+  marketPublish(input: RolePublishInput): Promise<RolePublishResult>;
 }
 
 const api = window.fynvra.roles;
@@ -96,6 +106,10 @@ export const useRolesStore = create<RolesState>()((set, get) => ({
     if (result.ok) await get().loadMarket();
     return result;
   },
+
+  marketPublishCheck: (roleId) => safely(() => api.marketPublishCheck({ roleId })),
+
+  marketPublish: (input) => safely(() => api.marketPublish(input)),
 }));
 
 api.onChanged(() => {

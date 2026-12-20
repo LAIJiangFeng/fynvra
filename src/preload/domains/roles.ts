@@ -5,6 +5,9 @@ import type {
   RoleInstallStep,
   RoleMarketInstallInput,
   RoleMarketStateView,
+  RolePublishCheck,
+  RolePublishInput,
+  RolePublishOutcome,
 } from '@shared/types/roleMarket';
 
 export type RoleListResult = IpcResult<{ roles: Role[] }>;
@@ -16,6 +19,9 @@ export type RoleMarketPrepareResult = IpcResult<{ preview: RoleInstallPreview }>
 export type RoleMarketInstallResult =
   | { ok: true; role: Role }
   | { ok: false; error: string; step?: RoleInstallStep };
+export type RolePublishCheckResult = IpcResult<{ check: RolePublishCheck }>;
+/** 失败时 step 指出停在哪一步；可发布检查不通过时带 issues */
+export type RolePublishResult = RolePublishOutcome;
 
 export interface RolesApi {
   /** 内置角色在前（builtin: true，可配置），自定义角色按 id 排序 */
@@ -35,6 +41,10 @@ export interface RolesApi {
   marketPrepare(input: { marketId: string; version: string }): Promise<RoleMarketPrepareResult>;
   /** 安装或更新（本机已装同一市场 id 时）；成功后广播 roles:changed */
   marketInstall(input: RoleMarketInstallInput): Promise<RoleMarketInstallResult>;
+  /** 发布前检查：只读本机，不调用 gh / git */
+  marketPublishCheck(input: { roleId: string }): Promise<RolePublishCheckResult>;
+  /** 发布到市场：用本机 gh 向注册表仓库开 PR；成功后写回角色的 market 并广播 roles:changed */
+  marketPublish(input: RolePublishInput): Promise<RolePublishResult>;
 }
 
 type Invoker = { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
@@ -53,5 +63,7 @@ export function createRolesApi(ipc: Invoker, subscribe: Subscribe): RolesApi {
     marketReadme: (input) => ipc.invoke(IPC_CHANNELS.ROLES_MARKET_README, input),
     marketPrepare: (input) => ipc.invoke(IPC_CHANNELS.ROLES_MARKET_PREPARE, input),
     marketInstall: (input) => ipc.invoke(IPC_CHANNELS.ROLES_MARKET_INSTALL, input),
+    marketPublishCheck: (input) => ipc.invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, input),
+    marketPublish: (input) => ipc.invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH, input),
   };
 }

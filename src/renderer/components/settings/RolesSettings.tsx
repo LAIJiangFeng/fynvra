@@ -13,6 +13,8 @@ import { useRolesStore } from '@/stores/roles';
 import { EmptyState, InlineMessage } from './common';
 import { RoleEditor } from './RoleEditor';
 import { RoleMarketTab } from './RoleMarket';
+import { RolePublishDialog } from './RolePublishDialog';
+import { publishDialogRoleId } from './roleMarketView';
 import { copyRole, newRole, parseRoleImport } from './roleTransfer';
 
 type Status = { tone: 'error' | 'success'; text: string };
@@ -29,6 +31,9 @@ export function RolesSettings() {
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [tab, setTab] = useState<'roles' | 'market'>('roles');
+  // 发布对话框放在这里：编辑器的 key 含角色内容，发布后写回 market 会让编辑器重建
+  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const publishRoleId = publishDialogRoleId(publishingId, roles);
   const fileInput = useRef<HTMLInputElement>(null);
   const drafts = useRef(0);
   const confirming = useRef(false);
@@ -246,6 +251,15 @@ export function RolesSettings() {
                   });
                   setEditing(null);
                 }}
+                onPublish={setPublishingId}
+              />
+            )}
+            {publishRoleId !== null && (
+              <RolePublishDialog
+                key={publishRoleId}
+                roleId={publishRoleId}
+                open
+                onClose={() => setPublishingId(null)}
               />
             )}
           </div>

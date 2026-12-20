@@ -180,6 +180,8 @@ export const IPC_CHANNELS = {
   ROLES_MARKET_README: 'roles:market-readme',
   ROLES_MARKET_PREPARE: 'roles:market-prepare',
   ROLES_MARKET_INSTALL: 'roles:market-install',
+  ROLES_MARKET_PUBLISH_CHECK: 'roles:market-publish-check',
+  ROLES_MARKET_PUBLISH: 'roles:market-publish',
 
   // --- workflows ---
   WORKFLOWS_LIST: 'workflows:list',
