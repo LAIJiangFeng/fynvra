@@ -603,6 +603,43 @@ describe('validateRolePackage：文件名规则', () => {
     expect(isPortableFileName('..')).toBe(false);
     expect(isPortableFileName('aux')).toBe(false);
   });
+
+  it('保留名带扩展名、点前带空格、出现在目录段，以及 DEL / Tab 等控制字符都拒绝', () => {
+    for (const path of [
+      'skills/a/con.md',
+      'skills/a/COM¹.md',
+      'skills/a/aux/x.md',
+      'skills/a/dir./x.md',
+      'skills/a/dir /x.md',
+      'skills/a/a\u007fb',
+      'skills/a/a\u001fb',
+      'skills/a/a\tb',
+    ]) {
+      expect(fieldsOf([path]), JSON.stringify(path)).toEqual([path]);
+    }
+  });
+
+  it('不误伤：console.md、com10.md、中文名、带空格的名字、以保留名开头的普通名字', () => {
+    expect(
+      fieldsOf([
+        'skills/a/console.md',
+        'skills/a/com10.md',
+        'skills/a/lpt10.txt',
+        'skills/a/nullable.md',
+        'skills/a/auxiliary',
+        'skills/a/CONIN.md',
+        'skills/a/参考资料.md',
+        'skills/a/my notes.md',
+        'skills/a/带 空格 目录/说明 文件.md',
+      ])
+    ).toEqual([]);
+  });
+
+  it('NFC / NFD 写法的同名目录也算重名', () => {
+    expect(fieldsOf(['skills/a/caf\u00e9/x.md', 'skills/a/cafe\u0301/x.md'])).toEqual([
+      'skills/a/cafe\u0301/x.md',
+    ]);
+  });
 });
 
 describe('发布：版本号与技能目录名', () => {
@@ -610,6 +647,10 @@ describe('发布：版本号与技能目录名', () => {
     expect(nextRoleVersion()).toBe('1.0.0');
     expect(nextRoleVersion('1.2.3')).toBe('1.2.4');
     expect(nextRoleVersion('2.0.9-beta.1')).toBe('2.0.10');
+    // 按数值加 1，不按字符串
+    expect(nextRoleVersion('1.0.9')).toBe('1.0.10');
+    expect(rolePublishVersionError(nextRoleVersion('1.0.9'), '1.0.9')).toBeNull();
+    expect(rolePublishVersionError('1.0.9', '1.0.10')).toBe('notNewer');
   });
 
   it('rolePublishVersionError：格式不对、不比上一版新', () => {

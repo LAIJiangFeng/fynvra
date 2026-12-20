@@ -239,6 +239,24 @@ describe('roles IPC', () => {
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
+  it('发布：内置角色检查报 builtin、没有预览；角色不存在时报错；都不调用命令', async () => {
+    for (const roleId of ['worker', 'orchestrator']) {
+      const result = (await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, { roleId })) as {
+        ok: boolean;
+        check?: { issues: unknown[]; preview?: unknown };
+      };
+      expect(result.ok, roleId).toBe(true);
+      expect(result.check?.issues, roleId).toContainEqual({ code: 'builtin' });
+      expect(result.check?.preview, roleId).toBeUndefined();
+    }
+    expect(await invoke(IPC_CHANNELS.ROLES_MARKET_PUBLISH_CHECK, { roleId: 'ghost' })).toEqual({
+      ok: false,
+      error: '角色不存在',
+    });
+    expect(mocks.exec).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it('remove：内置角色不可删；自定义角色删文件并广播', async () => {
     expect(await invoke(IPC_CHANNELS.ROLES_REMOVE, 'orchestrator')).toEqual({
       ok: false,
