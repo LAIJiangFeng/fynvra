@@ -164,6 +164,8 @@ function setup(options: { autoReply?: (text: string) => string } = {}) {
   return {
     service,
     agentHost,
+    /** 当前挂在 agentHost 上的订阅（检查等待结束后是否都已退订） */
+    observers,
     sessions,
     rounds,
     roles,
@@ -356,6 +358,19 @@ describe('群管理', () => {
     expect(disk.map((item: { lastSeenAt: number }) => item.lastSeenAt)).toEqual([4000, 4000]);
   });
 
+  it('候选群类型变了（group → p2p）：写盘并广播', async () => {
+    const t = setup();
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    const changes = t.onChanged.mock.calls.length;
+    t.clock.now = 2000;
+    await t.service.inbound(PLUGIN, message({ chatType: 'p2p' }), '/data');
+    expect(t.onChanged).toHaveBeenCalledTimes(changes + 1);
+    expect(JSON.parse(await readFile(t.filePath, 'utf8')).candidates).toEqual([
+      { pluginId: PLUGIN, chatId: 'g1', type: 'p2p', title: '反馈群', lastSeenAt: 2000 },
+    ]);
+  });
+
   it('别的插件同名 chatId 不算已允许', async () => {
     const t = setup();
     await ready(t);
@@ -485,6 +500,68 @@ describe('群消息', () => {
     t.rounds[0]?.reply('改好了');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
     expect(replyText(t, 0)).toBe('改好了');
+  });
+
+  it.each([
+    [
+      '未恢复的模型错误',
+      'error',
+      [
+        {
+          type: 'message_end',
+          role: 'assistant',
+          text: '',
+          stopReason: 'error',
+          errorMessage: '529 overloaded',
+        },
+        { type: 'error', source: 'model', message: '529 overloaded /home/ann' },
+        { type: 'agent_settled', aborted: false },
+      ],
+    ],
+    [
+      '被中止的一轮',
+      'idle',
+      [
+        { type: 'message_end', role: 'assistant', text: '我先看看 a.ts' },
+        { type: 'agent_settled', aborted: true },
+      ],
+    ],
+  ] as const)('%s：按失败回通用提示，不发这一轮的半截文字', async (_name, status, events) => {
+    const t = setup();
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    const sessionId = t.rounds[0]?.sessionId ?? '';
+    const group = t.sessions.find((session) => session.id === sessionId);
+    if (group) group.status = status;
+    for (const event of events) t.emitEvent(sessionId, event);
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('抱歉，这条消息处理失败了，请稍后再试。');
+  });
+
+  it('一轮没有 agent_settled 就以错误结束（回合开始前失败，如缺 API key）：回通用提示并继续处理下一条', async () => {
+    const t = setup();
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    const sessionId = t.rounds[0]?.sessionId ?? '';
+    // 同 supervisor「prompt 在回合开始前失败」：只有 error(host) 和状态转 error，没有 agent_settled
+    // （见 src/agent/supervisor.test.ts「turns a prompt that fails before the run…」）
+    t.emitEvent(sessionId, {
+      type: 'error',
+      source: 'host',
+      message: 'No API key found for provider',
+    });
+    const group = t.sessions.find((session) => session.id === sessionId);
+    if (group) group.status = 'error';
+    // 允许晚一点判定（如靠兜底重查），但必须回群、不能卡住队列
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1), { timeout: 3_000 });
+    expect(replyText(t, 0)).toBe('抱歉，这条消息处理失败了，请稍后再试。');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(2), { timeout: 3_000 });
+    t.rounds[1]?.reply('好了');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('好了');
   });
 
   it('附件全被拒且正文为空：不给模型发消息，回一句简短提示，继续处理下一条', async () => {
@@ -635,6 +712,63 @@ describe('群消息', () => {
       ['ws-2', '/home/ann/docs'],
     ]);
     expect(t.rounds[1]?.sessionId).toBe(t.sessions[1]?.id);
+  });
+});
+
+describe('等待空闲的兜底重查', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('会话静默回到空闲（没有任何事件）：靠 1 秒兜底重查投递；等待中只挂一个计时器和一个订阅，结束后全部清理', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(t.observers.size).toBe(0);
+    const group = t.sessions[0];
+    if (group) group.status = 'running';
+    vi.useFakeTimers();
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(t.observers.size).toBe(1));
+    expect(vi.getTimerCount()).toBe(1);
+    // 一直忙：每秒重查一次，计时器和订阅不累积
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(1);
+    expect(t.observers.size).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    // 状态静默变回 idle（不发 activity、不发 agent_settled）：下一次重查后投递
+    if (group) group.status = 'idle';
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('ok');
+    expect(t.observers.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['压缩结束回到 idle', 'idle', 'ok'],
+    ['会话被删除', 'abort', '抱歉，这条消息处理失败了，请稍后再试。'],
+  ] as const)('被事件唤醒（%s）：兜底计时器和订阅随即清理', async (_name, action, expected) => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    const group = t.sessions[0];
+    if (group) group.status = 'running';
+    vi.useFakeTimers();
+    await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
+    await vi.waitFor(() => expect(t.observers.size).toBe(1));
+    if (action === 'idle') {
+      t.setIdle(group?.id ?? '');
+    } else {
+      t.sessions.splice(0, 1);
+      t.setActivity(group?.id ?? '', 'abort');
+    }
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe(expected);
+    expect(t.observers.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
