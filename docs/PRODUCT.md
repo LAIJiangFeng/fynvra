@@ -134,6 +134,7 @@ Bot 由名称、角色和工作区组成，能力全部来自它引用的角色�
     | 命令里提到家目录本身 | `echo $HOME`、`ls ~` |
     | 说明文字里单独的 `/users`、`..`、`move /x` 等 | 提交或 PR 说明 |
     | 管道删除 | `Get-ChildItem dist \| Remove-Item` |
+    | macOS 的 `sed -i ''` | 脚本里有 `$` 等字符时保守地拒绝，如 `sed -i '' '/^$/d' a.ts` |
     | 说明文字和搜索关键词里像密钥文件名的词（`id_token`、`event.key`、`.env` 等） | `git commit -m "fix: refresh id_token"`、`rg "event.key" src`、`gh pr create --body "update id_token handling"`；模型会按提示改写后重试 |
 
   - 已接受的局限（执行兜底是启发式规则，拦不住）：
@@ -150,8 +151,8 @@ Bot 由名称、角色和工作区组成，能力全部来自它引用的角色�
     | 清单之外的写文件程序 | 如 `rsync`、`dd`、`unzip -d` |
     | 整体提交 | `git add -A` / `git add .` 会把工作区里的密钥文件一起提交，护栏拦不住；密钥文件请写进 `.gitignore` |
     | 其他 CLI 自己打印的凭据 | `aws configure get`、`az account get-access-token`、`npm token list` 等 |
-    | 花括号不做真实展开 | 只拆成片段检查，片段以 `/` / `\` 开头或含 `..` 的直接拒绝；其余写法拼出的结果可能和真实展开不一致 |
-    | 未收录的变量 | `$PWD`、`%CD%`、`%TEMP%` 等拼出的路径 |
+    | 花括号不做真实展开 | 只拆成片段检查，片段以 `/` / `\` 开头或含 `..` 路径段的直接拒绝；`{a..z}` 这类序列不展开，`{x,.}./file` 这种片段和前后缀拼出 `..` 的写法拦不住 |
+    | 未收录的变量 | `$PWD`、`%CD%`、`%TEMP%` 等不展开：在写入目标、cd 去处和搜索 / 读文件命令的参数里会被拒，在其他命令的参数里（如 `curl -T $PWD/../x`）拦不住 |
     | 自定义别名或函数 | `alias`、`Set-Alias`、`doskey` 改掉程序名后，按程序名的规则失效 |
     | 映射盘符与新建链接 | `subst` / `net use` 映射的盘符；同一条命令里新建的链接 |
     | NTFS 备用数据流 | `.env:$DATA` 这类写法 |

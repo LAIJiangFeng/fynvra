@@ -217,7 +217,7 @@ function withFragments(step: ShellStep): ShellStep[] {
 }
 
 /**
- * 花括号里的片段以 `/` / `\` 开头或含 `..`：真实展开是「前缀＋片段」，逐片段单独解析会算错去处，直接拒绝。
+ * 花括号里的片段以 `/` / `\` 开头或含 `..` 路径段（`}` 之后的后缀要求 `..` 紧跟分隔符）：真实展开是「前缀＋片段」，逐片段单独解析会算错去处，直接拒绝。
  * shortcut: 没做完整的花括号展开，`src/{a,b}/../x` 这类合法写法也会被拦；误拦多了再做真实展开
  */
 function escapingBraces(step: ShellStep): boolean {
@@ -226,7 +226,10 @@ function escapingBraces(step: ShellStep): boolean {
   for (const [, delimiter, piece = ''] of word
     .slice(word.indexOf('{'))
     .matchAll(/([{},])([^{},]*)/g)) {
-    if (piece.includes('..') || (delimiter !== '}' && /^[\\/]/.test(piece))) return true;
+    // `@{u}..HEAD`、`f{1..3}.txt` 里的 `..` 不是路径段
+    const parent =
+      delimiter === '}' ? /\.\.[\\/]/.test(piece) : /(^|[\\/])\.\.([\\/]|$)/.test(piece);
+    if (parent || (delimiter !== '}' && /^[\\/]/.test(piece))) return true;
   }
   return false;
 }

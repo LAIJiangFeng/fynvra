@@ -1732,6 +1732,8 @@ describe('approval gate: group profile（第 10 轮：去掉说明 / 模式例�
       'gh pr create --body "update id_token handling"',
       'gh pr create --title "t" --body "update id_token handling"',
     ]);
+    // macOS 的 sed -i ''：空后缀占了脚本位置，真正的脚本按写入目标检查，带 $ 等时保守拒绝
+    calls.push(bash("sed -i '' '/^$/d' src/a.ts"));
     expect(await notRefusedAcrossDrives(check, calls)).toEqual([]);
   });
 
@@ -1746,6 +1748,13 @@ describe('approval gate: group profile（第 10 轮：去掉说明 / 模式例�
       'gh auth status --show-token',
       'git credential fill',
       'git credential approve',
+      // 删掉例外后，取值不是说明的同名选项（-m）后面的文件名照常拦
+      'git log -p -m id_rsa',
+      'git show -m server.key',
+      'git checkout -m id_rsa',
+      'sls -LiteralPath certs/server.key .',
+      // 花括号片段里完整的 .. 路径段仍越出前缀
+      'cat src/{x,../../userData/settings.json}',
     ]);
     expect(await notRefusedAcrossDrives(check, calls)).toEqual([]);
   });
@@ -1756,6 +1765,10 @@ describe('approval gate: group profile（第 10 轮：去掉说明 / 模式例�
       'gh auth status',
       'gh pr create --title "t" --body "b"',
       'git status',
+      // 花括号里的 .. 不是路径段
+      'git log @{u}..HEAD',
+      'git diff HEAD@{1}..HEAD',
+      'touch f{1..3}.txt',
     ]);
     expect(await refusedAcrossDrives(check, calls)).toEqual([]);
   });
