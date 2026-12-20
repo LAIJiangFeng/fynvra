@@ -641,6 +641,44 @@ test('重名按客户端口径：NFC 规整后转大写（σ / ς、NFC / NFD）
   }
 });
 
+test('role.skills 的重名检查与包内路径同一口径（σ / ς、NFC / NFD）', () => {
+  // 这些名字本身也不是合法的技能目录名，这里只看重名检查有没有认出它们
+  for (const pair of [
+    ['σ', 'ς'],
+    ['\u00e9', 'e\u0301'],
+  ]) {
+    rejects((_, x) => {
+      x.skills = ['demo', ...pair];
+    }, /role\.skills 中有只差大小写的技能/);
+  }
+});
+
+test('重名口径不误伤不同的名字（é / e、σ / s、ö / o）', (t) => {
+  const pairs = [
+    ['\u00e9.md', 'e.md'],
+    ['σ.md', 's.md'],
+    ['\u00f6.md', 'o.md'],
+    ['\u00f6/a.md', 'o/a.md'],
+  ];
+  for (const [a, b] of pairs) {
+    assert.deepEqual(caseConflicts([`skills/demo/${a}`, `skills/demo/${b}`]), [], `${a} / ${b}`);
+  }
+  // 完整校验：这些名字放在一起也能通过
+  const { root, roleDir } = makeRegistry();
+  const demo = join(roleDir, 'skills', 'demo');
+  for (const rel of pairs.flat()) {
+    const file = join(demo, ...rel.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rel);
+  }
+  // SKILL.md 加上各个名字的第一段
+  if (readdirSync(demo).length !== new Set(pairs.flat().map((r) => r.split('/')[0])).size + 1) {
+    t.diagnostic('当前文件系统合并了其中的名字，跳过完整校验');
+    return;
+  }
+  assert.deepEqual(loadRoles(root).errors, []);
+});
+
 test('技能目录名不合法时带上具体原因', () => {
   rejects((_, x) => {
     x.skills = ['demo', 'con'];
