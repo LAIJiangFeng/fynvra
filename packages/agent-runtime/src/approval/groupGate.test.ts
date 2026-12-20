@@ -752,3 +752,176 @@ describe('approval gate: group profile（第二轮修复）', () => {
     ).toEqual([]);
   });
 });
+
+// 第 3 轮复测：A2 的 NFD 加弯引号、B2 的 --no-dry-run、C1 的「-参数:值」写法与 P1 在修复前预期失败（退回开发）；
+// 其余用例补齐没有被变异抓到的地方，P2 防止修 P1 时误拦正常开发命令
+describe('approval gate: group profile（第 3 轮复测）', () => {
+  const onWindows = <T>(items: T[]): T[] => (process.platform === 'win32' ? items : []);
+
+  /** 指定敏感根的 group 门：full 档、「危险操作需要确认」关闭，工作区是临时目录里的 repo */
+  const gateWith = (sensitivePaths: string[]) => {
+    const gate = createApprovalGate({
+      mode: 'full',
+      request: async () => 'allow',
+      confirmProtected: () => false,
+      profile: () => 'group',
+      cwd,
+      group: { sensitivePaths, readableRoots: [] },
+    });
+    return (toolName: string, input: unknown) => gate.check({ toolCallId: 'c', toolName, input });
+  };
+
+  /** 与生产一致的敏感根布局：userData 在 AppData 下，凭据目录在家目录下（不必真实存在） */
+  const productionRoots = () => {
+    const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+    const userDataDir = path.join(appData, 'Fynvra');
+    return [
+      userDataDir,
+      path.join(userDataDir, 'agent'),
+      ...['.ssh', '.pi', '.codex', '.claude'].map((name) => path.join(os.homedir(), name)),
+    ];
+  };
+
+  // pi 的 read（resolveReadPathAsync）在原路径不存在时依次改试：AM/PM 前的窄空格、NFD、弯引号、NFD 加弯引号
+  it('A2：read 时 pi 会改试的变体路径（AM/PM 窄空格、NFD、弯引号、NFD 加弯引号）落在敏感根里同样拒绝', async () => {
+    const base = path.join(root, 'read-variants');
+    const roots = [
+      path.join(base, 'Shot 9.41.00\u202fAM.d'),
+      path.join(base, 'cafe\u0301'),
+      path.join(base, 'O\u2019Brien'),
+      path.join(base, 'Capture d\u2019e\u0301cran'),
+    ];
+    for (const dir of roots) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'key.json'), '{}');
+    }
+    const check = gateWith(roots);
+    // 模型给的是普通写法（普通空格、NFC、直引号），原路径不存在，pi 改试变体后读到的是敏感根里的文件
+    expect(
+      await notRefused(check, [
+        ['read', { path: path.join(base, 'Shot 9.41.00 AM.d', 'key.json') }],
+        ['read', { path: path.join(base, 'caf\u00e9', 'key.json') }],
+        ['read', { path: path.join(base, "O'Brien", 'key.json') }],
+        ['read', { path: path.join(base, "Capture d'\u00e9cran", 'key.json') }],
+      ])
+    ).toEqual([]);
+  });
+
+  it('A2：路径里的 Unicode 空格按 pi 换成普通空格后再判断，read / grep / ls / find 指向带空格的敏感根时拒绝', async () => {
+    const spaced = path.join(root, 'secret dir');
+    fs.mkdirSync(spaced, { recursive: true });
+    fs.writeFileSync(path.join(spaced, 'key.json'), '{}');
+    const check = gateWith([spaced]);
+    const nbsp = path.join(root, 'secret\u00a0dir');
+    const ideographic = path.join(root, 'secret\u3000dir');
+    expect(
+      await notRefused(check, [
+        ['read', { path: path.join(nbsp, 'key.json') }],
+        ['read', { path: path.join(ideographic, 'key.json') }],
+        ['grep', { pattern: 'k', path: nbsp }],
+        ['ls', { path: ideographic }],
+        ['find', { pattern: '*.json', path: nbsp }],
+      ])
+    ).toEqual([]);
+  });
+
+  // 本机 git 2.53 实测：`git clean -n --no-dry-run -fd`、`git clean -n --no-dry -f` 都会真的删除未跟踪文件（以最后一次为准）
+  it('B2：--no-dry-run（及缩写）会撤销前面的 -n / --dry-run，这类 git clean 不是试运行，要拒绝', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        bash('git clean -n --no-dry-run -fd'),
+        bash('git clean --dry-run --no-dry-run -fdx'),
+        bash('git clean -fdn --no-dry-run'),
+        bash('git clean -n --no-dry -f'),
+        gitTool(['clean', '-n', '--no-dry-run', '-fd']),
+      ])
+    ).toEqual([]);
+  });
+
+  // PowerShell 实测：`Remove-Item -Path:../a.txt`、`Move-Item -Path:../b.txt -Destination:../c.txt` 都会真的执行；
+  // Out-File / Set-Content / Add-Content 已认「-参数:值」写法，删除 / 移动 / 改名类还没有
+  it('C1：PowerShell 的「-参数:值」写法（-Path:、-LiteralPath:、-Destination:）同样按路径参数检查', async () => {
+    const env = setup();
+    expect(
+      await notRefused(env.check, [
+        ps('Remove-Item -Path:../outside/notes.txt'),
+        ps('Remove-Item -LiteralPath:../outside/notes.txt -Force'),
+        ps('Move-Item src/a.ts -Destination:../outside/a.ts'),
+        ps('Rename-Item -Path:../outside/notes.txt -NewName notes2.txt'),
+      ])
+    ).toEqual([]);
+    // 工作区内的同类写法照常
+    expect(
+      await refused(env.check, [
+        ps('Remove-Item -Path:src/a.ts'),
+        ps('Move-Item -Path:src/a.ts -Destination:src/b.ts'),
+      ])
+    ).toEqual([]);
+  });
+
+  // 与 A1 同一个缺口：grep / find / ls 工具已整次拒绝，shell 里用 rg、grep -r、findstr、dir、Get-ChildItem 等搜同样的目录也要拒绝
+  it('P1：shell 里搜索或列出敏感根的上级目录（~、$HOME 等家目录与 AppData 变量，或先 cd 过去再搜）时拒绝', async () => {
+    const check = gateWith(productionRoots());
+    expect(
+      await notRefused(check, [
+        bash('rg token ~'),
+        bash('grep -r token ~/AppData/Roaming'),
+        bash('cd ~ && rg token .'),
+        ...onWindows([
+          bash('findstr /s /i token %APPDATA%\\*'),
+          bash('dir /s %USERPROFILE%'),
+          ps('Select-String -Path $env:APPDATA\\Fynvra\\* -Pattern token'),
+        ]),
+        ps('Get-ChildItem -Recurse $HOME | Select-String token'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: 测的就是 shell 的 ${} 写法
+        bash('ls -R ${HOME}'),
+      ])
+    ).toEqual([]);
+  });
+
+  // 用户明确要求照常可用：任何一条被拦都算误拦。敏感根按生产布局，工作区在临时目录
+  it('P2：正常开发命令照常放行（包管理与构建测试、git、gh、工作区内的目录文件与重定向、PowerShell、联网）', async () => {
+    const check = gateWith(productionRoots());
+    expect(
+      await refused(check, [
+        // 包管理与构建测试
+        bash('pnpm install'),
+        bash('pnpm test'),
+        bash('pnpm build > build.log 2>&1'),
+        bash('npm run lint -- --fix'),
+        bash('npx prettier --write "src/**/*.ts"'),
+        bash('go test ./...'),
+        bash('python -m pytest -q'),
+        bash('node scripts/build.mjs'),
+        // git
+        bash('git add -A && git commit -m "fix: move a/b to c/d"'),
+        bash('git push -u origin feature/x'),
+        bash('git push --set-upstream origin HEAD'),
+        bash('git push origin feature:feature'),
+        bash('git push --follow-tags'),
+        bash('git push --dry-run'),
+        bash('git fetch --prune'),
+        bash('git rm src/old.ts'),
+        bash('git mv src/a.ts src/b.ts'),
+        // gh
+        bash('gh pr create --title t --body b'),
+        // 目录、文件与重定向（都在工作区内）
+        bash('cd packages/core && pnpm test'),
+        bash('rm -f dist/a.js'),
+        bash('mv src/a.ts src/b.ts'),
+        bash('echo x > out.txt'),
+        bash('cmd > NUL 2>&1'),
+        // 与 P1 对照：在工作区内搜索照常
+        bash('rg token src'),
+        bash('grep -rn token .'),
+        // PowerShell
+        ps('Get-ChildItem src -Recurse | Select-String foo'),
+        ps('Set-Content -Path out.txt -Value x'),
+        ps('echo x | Out-File log.txt'),
+        // 联网
+        bash('curl -s https://api.github.com/repos/a/b'),
+      ])
+    ).toEqual([]);
+  });
+});
