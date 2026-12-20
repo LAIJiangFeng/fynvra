@@ -64,6 +64,7 @@ export async function groupRefusal(
       if (confined === 'outside' || confined === 'malformed') {
         return `${LABEL}: ${toolName} can only write plain paths inside the working directory (${target} was refused)`;
       }
+      if (await inGitDir(context, resolveLikePi(cwd, target))) return GIT_DIR_WRITE;
       const refused = await readRefusal(context, target);
       if (refused) return refused;
     }
@@ -84,7 +85,7 @@ export async function groupRefusal(
   if (COMMAND_TOOLS.has(toolName) || command !== undefined) {
     const forbidden = command === undefined ? undefined : groupForbiddenAction(command);
     if (forbidden) {
-      return `${LABEL}: destructive commands (${forbidden}) are not allowed in group chats and were not run; use a safer alternative or ask the owner to do it`;
+      return `${LABEL}: destructive commands (${forbidden}) are not allowed in group chats and were not run; use a safer alternative or ask the owner to do it.${HEURISTIC_HINT}`;
     }
     if (mentionsSensitive(context, stringsOf(input).join('\n'))) {
       return SENSITIVE_COMMAND;
@@ -115,9 +116,13 @@ async function contextOf(guard: GroupGuard, cwd: string): Promise<GuardContext> 
   return { guard, cwd, realCwd, roots };
 }
 
-const SENSITIVE_COMMAND = `${LABEL}: the command refers to keys, credentials or local Fynvra/agent settings (or a directory containing them) and was not run; leave those files alone`;
-const OUTSIDE_COMMAND = `${LABEL}: the command deletes, moves or overwrites files outside the working directory (or a path that cannot be resolved) and was not run; only change files inside the working directory`;
-const UNRESOLVED_COMMAND = `${LABEL}: the command uses a path that cannot be checked (a variable, or a relative path after changing to an unknown directory) and was not run; use plain paths inside the working directory`;
+/** 启发式检查会误伤提交说明等文字：提示模型去掉像路径的词重写 */
+const HEURISTIC_HINT =
+  ' This is a heuristic check: if the match is only in a commit message or other descriptive text, rewrite that text without path-like words and try again.';
+const SENSITIVE_COMMAND = `${LABEL}: the command refers to keys, credentials or local Fynvra/agent settings (or a directory containing them) and was not run; leave those files alone.${HEURISTIC_HINT}`;
+const OUTSIDE_COMMAND = `${LABEL}: the command deletes, moves or overwrites files outside the working directory (or a path that cannot be resolved, e.g. targets piped in) and was not run; only change files inside the working directory, naming them explicitly.${HEURISTIC_HINT}`;
+const UNRESOLVED_COMMAND = `${LABEL}: the command uses a path that cannot be checked (a variable, or a relative path after changing to an unknown directory or inside a subshell / pipeline) and was not run; use plain paths inside the working directory.${HEURISTIC_HINT}`;
+const GIT_DIR_WRITE = `${LABEL}: files inside .git cannot be changed directly in group chats; use normal git commands instead`;
 /** 空设备：重定向到这些不算写文件 */
 const NULL_DEVICES = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', 'nul', 'nul:', '$null']);
 /** cmd 风格的开关与单独的斜杠（`cmd /c`、`taskkill /f`、提交说明里的 ` / `）：不在搜索类程序的参数里时不按路径算 */
@@ -154,6 +159,8 @@ async function commandPathRefusal(
       if (target?.absolute === undefined || target.variable) return OUTSIDE_COMMAND;
       const real = await realpathOfNearest(target.absolute).catch(() => undefined);
       if (real === undefined || !isInside(context.realCwd, real)) return OUTSIDE_COMMAND;
+      if (await inGitDir(context, real)) return GIT_DIR_WRITE;
+      if (namedSensitive(step.target as string)) return SENSITIVE_COMMAND;
     } else if (step.kind === 'cd') {
       if (step.unknown) {
         current = undefined;
@@ -170,15 +177,18 @@ async function commandPathRefusal(
       const target = resolveShellWord(current, step.word);
       if (target.absolute === undefined || target.variable) return UNRESOLVED_COMMAND;
       if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
+      if (!step.pattern && namedSensitive(step.word)) return SENSITIVE_COMMAND;
     } else {
-      for (const raw of step.word.split(/[=,<>]/)) {
-        // `-Path:值` 取值部分
-        const part = raw.replace(/^-[\w-]+:/, '');
+      // `-Path:值` 取值部分；短选项紧跟的取值（`-T$USERPROFILE/…`）也当作可能的路径
+      const parts = step.word.split(/[=,<>]/).map((raw) => raw.replace(/^-[\w-]+:/, ''));
+      if (/^-[^-]/.test(step.word)) parts.push(step.word.slice(2));
+      for (const part of parts) {
         if (SLASH_SWITCH.test(part) || !looksLikePath(expandVariables(part))) continue;
         // 普通词里的其他变量按通配符处理：只检查变量之前的字面前缀
         const target = resolveShellWord(current, part);
         if (target.absolute === undefined) return UNRESOLVED_COMMAND;
         if (await touchesSensitive(context, target.absolute, true)) return SENSITIVE_COMMAND;
+        if (namedSensitive(part)) return SENSITIVE_COMMAND;
       }
     }
   }
@@ -232,7 +242,8 @@ function resolveShellWord(current: string | undefined, word: string): ShellPath 
   let variable = false;
   for (const segment of expanded.split(/(?<=[\\/])/)) {
     const unknown = UNKNOWN_VARIABLE.test(prefix === '' ? segment : segment.replace(/^~/, ''));
-    if (unknown || /[*?[]/.test(segment)) {
+    // 花括号展开（`~/.cod{e,}x`）和通配符一样只取字面前缀
+    if (unknown || /[*?[{]/.test(segment)) {
       partial = true;
       variable = unknown;
       break;
@@ -241,12 +252,35 @@ function resolveShellWord(current: string | undefined, word: string): ShellPath 
   }
   const normalized = normalizeLikePi(prefix);
   if (normalized === undefined) return { absolute: undefined, partial, variable };
-  const absolute = path.isAbsolute(normalized)
-    ? path.resolve(normalized)
-    : current === undefined
-      ? undefined
-      : path.resolve(current, normalized);
+  // 不带盘符的根路径（`\Users…`、`/Users/…`）按有效 cwd 所在的盘解析，不用 agent 进程的当前目录；cwd 未知时解析不了
+  const rootless = process.platform === 'win32' && /^[\\/](?![\\/])/.test(normalized);
+  const absolute =
+    current !== undefined
+      ? path.resolve(current, normalized)
+      : path.isAbsolute(normalized) && !rootless
+        ? path.resolve(normalized)
+        : undefined;
   return { absolute, partial, variable };
+}
+
+/** 真实路径是工作区的 `.git` 或在它里面：直接改 `.git/config` 能设 mirror / push refspec，绕过强推规则 */
+async function inGitDir(context: GuardContext, absolute: string | undefined): Promise<boolean> {
+  if (absolute === undefined) return false;
+  const real = await realpathOfNearest(absolute).catch(() => absolute);
+  return isInside(path.join(context.realCwd, '.git'), real);
+}
+
+/** 文件名规则（`*.key`、`id_*`、`.env` 等），只用在像路径的词、搜索参数与写入目标上；带 `:` 的段与 `HEAD~1` 不按文件名判 */
+function namedSensitive(word: string): boolean {
+  return sensitiveName(
+    word
+      .toLowerCase()
+      .replace(/\\+/g, '/')
+      .split('/')
+      .filter((segment) => !segment.includes(':') && !/~\d/.test(segment))
+      .join('/'),
+    false
+  );
 }
 
 /**
@@ -410,13 +444,12 @@ const normalize = (text: string) =>
     .replace(/\/{2,}/g, '/');
 
 /**
- * 启发式：命令文本（含工具参数）里是否提到敏感根或敏感文件。认绝对路径，以及家目录 / AppData 的
- * `~`、`$HOME`、`%USERPROFILE%`、`%APPDATA%`、`$env:USERPROFILE`、`$env:APPDATA` 写法；挡不住所有写法
- * （变量拼接、编码等），真正的边界是工作目录外不可写与审批档位。
+ * 启发式：命令文本（含工具参数）里是否提到敏感根。认绝对路径、`~`，以及 {@link KNOWN_VARIABLES} 里的变量
+ * （与路径展开共用一份清单）；挡不住所有写法（变量拼接、编码等），真正的边界是工作目录外不可写与审批档位。
  */
 function mentionsSensitive(context: GuardContext, raw: string): boolean {
   const { guard, cwd } = context;
-  let text = normalize(raw);
+  let text = normalize(expandVariables(raw.replace(/["'`]/g, '')));
   // 可读根与（本身在敏感根里的）工作目录先去掉，免得命中它们的上级目录；工作目录包含敏感根时不去掉
   const holdsCwd = context.roots.some((root) => root.holdsCwd);
   for (const allowed of [...(holdsCwd ? [cwd] : []), ...guard.readableRoots]
@@ -424,35 +457,11 @@ function mentionsSensitive(context: GuardContext, raw: string): boolean {
     .sort((a, b) => b.length - a.length)) {
     if (allowed) text = text.split(allowed).join(' ');
   }
-  // `${HOME}`、`${env:APPDATA}` 先去掉花括号
-  text = text.replace(/\$\{(env:)?(\w+)\}/g, (_match, env = '', name: string) => `$${env}${name}`);
-  const bases: Array<[dir: string | undefined, tokens: string[]]> = [
-    [os.homedir(), ['~', '$home', '%userprofile%', '$env:userprofile']],
-    [process.env.APPDATA, ['%appdata%', '$env:appdata']],
-    [process.env.LOCALAPPDATA, ['%localappdata%', '$env:localappdata']],
-  ];
-  for (const target of guard.sensitivePaths) {
+  const home = os.homedir();
+  return guard.sensitivePaths.some((target) => {
     const variants = [normalize(target)];
-    for (const [dir, tokens] of bases) {
-      if (!dir || !isInside(dir, target)) continue;
-      const relative = normalize(path.relative(dir, target));
-      variants.push(...tokens.map((token) => (relative ? `${token}/${relative}` : token)));
-    }
-    if (variants.some((variant) => variant !== '' && variant !== '~' && text.includes(variant))) {
-      return true;
-    }
-  }
-  return text
-    .split(/[\s;&|<>()=,{}[\]]+/)
-    .filter(Boolean)
-    .some((word) =>
-      // 带 `:` 的段（`$env:x`、`HEAD:main`、URL）与 `HEAD~1` 不按文件名判
-      sensitiveName(
-        word
-          .split('/')
-          .filter((segment) => !segment.includes(':') && !/~\d/.test(segment))
-          .join('/'),
-        false
-      )
-    );
+    const relative = isInside(home, target) ? normalize(path.relative(home, target)) : '';
+    if (relative) variants.push(`~/${relative}`);
+    return variants.some((variant) => variant !== '' && text.includes(variant));
+  });
 }

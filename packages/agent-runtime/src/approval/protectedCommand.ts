@@ -55,7 +55,7 @@ const GIT_OPTIONS_WITH_VALUE = new Set([
 /** 命中的保护底线规则名；没有命中返回 undefined */
 export function protectedAction(command: string): string | undefined {
   for (const words of segments(command)) {
-    const hit = matchSegment(words, matchGit);
+    const hit = matchSegment(words, words.map(programName), matchGit);
     if (hit) return hit;
   }
   return undefined;
@@ -64,15 +64,21 @@ export function protectedAction(command: string): string | undefined {
 /**
  * 群会话（group 档位）一律拒绝的破坏性命令：递归删除、`git clean`（试运行除外）、`git reset --hard`、发布包、
  * 强制推送与删除远端分支、用 git 配置或别名改写 push 的行为。普通 `git push` 不算。
- * 分段同 {@link protectedAction}，另外先去掉 cmd 的 `^` 与 PowerShell 的反引号转义（只用于分析）。
+ * 分段同 {@link protectedAction}，另外先去掉引号、cmd 的 `^` 与 PowerShell 的反引号转义，选项与 refspec 里的反斜杠
+ * 也去掉（bash 转义：`--f\orce`、`\+main`），程序名两种都认（只用于分析）。
  */
 export function groupForbiddenAction(command: string): string | undefined {
+  if (GIT_CONFIG_ENV.test(command.replace(/[\^`"'\\]/g, ''))) return 'GIT_CONFIG_* environment';
   for (const words of segments(command, true)) {
-    const hit = matchSegment(words, matchGroupGit);
+    const plain = words.map((word) => word.replace(/\\/g, ''));
+    const hit = matchSegment(plain, words.map(groupProgramName), matchGroupGit);
     if (hit) return hit;
   }
   return undefined;
 }
+
+/** 用环境变量注入 git 配置（可改写 push 行为）：bash 的 `VAR=… cmd`、PowerShell 的 `$env:VAR=…` 都拦 */
+const GIT_CONFIG_ENV = /GIT_CONFIG_(COUNT|PARAMETERS|KEY_|VALUE_)/i;
 
 /**
  * group 档位用：把一条 shell 命令按顺序拆成步骤，由调用方按有效 cwd 解析路径：
@@ -85,7 +91,7 @@ export function groupForbiddenAction(command: string): string | undefined {
 export type ShellStep =
   | { kind: 'cd'; target: string | undefined; unknown?: true }
   | { kind: 'write'; target: string | undefined }
-  | { kind: 'search'; word: string }
+  | { kind: 'search'; word: string; pattern?: true }
   | { kind: 'word'; word: string };
 
 /** 删除类（含 PowerShell 别名） */
@@ -125,6 +131,41 @@ const COPY_PROGRAMS = new Set([
 ]);
 /** 写文件的 cmdlet：第一个位置参数与路径参数是目标；第二个位置参数是 Value / Encoding，不是路径 */
 const CONTENT_PROGRAMS = new Set(['out-file', 'set-content', 'add-content', 'sc', 'ac']);
+/** 新建文件 / 目录：所有非选项词与 `-Path` 的值都是写入目标 */
+const NEW_ITEM_PROGRAMS = new Set(['new-item', 'ni']);
+/**
+ * 输出类参数：程序 → 取值是写入目标的选项。`-x` 是 POSIX 短选项（可连写、可紧跟取值：`-sSo x`、`-ox`），
+ * `--x` 是长选项（可缩写、可写成 `--x=值`），其余按 PowerShell 参数（不分大小写、至少 4 个字母的缩写、可写成 `-X:值`）
+ */
+const OUTPUT_OPTIONS = new Map<string, readonly string[]>([
+  ['curl', ['-o', '--output']],
+  ['wget', ['-O', '--output-document']],
+  ['tar', ['-C', '--directory']],
+  ['invoke-webrequest', ['-OutFile']],
+  ['iwr', ['-OutFile']],
+  ['invoke-restmethod', ['-OutFile']],
+  ['irm', ['-OutFile']],
+]);
+/** 原地修改：带这个选项时，除脚本外的非选项词都是写入目标 */
+const IN_PLACE_OPTIONS = new Map<string, RegExp>([
+  ['sed', /^-[a-zA-Z]*i|^--in-place/],
+  ['perl', /^-[a-zA-Z]*i/],
+]);
+/** sed / perl 用选项给出脚本（`-e 脚本`、`-f 文件`、`-ne`）：之后的位置参数全是文件 */
+const SCRIPT_OPTION = /^(-[a-zA-Z]*[ef]|--expression|--file)$/;
+/** 第一个位置参数是搜索模式（没用 -e / -f / -Pattern 等给出时），不按文件名规则判 */
+const GREP_PROGRAMS = new Set([
+  'rg',
+  'grep',
+  'egrep',
+  'fgrep',
+  'ag',
+  'ack',
+  'findstr',
+  'select-string',
+  'sls',
+]);
+const PATTERN_OPTION = /^(-[a-zA-Z]*[ef]|--regexp|--file|-pattern)(=|:|$)/i;
 const CD_PROGRAMS = new Set([
   'cd',
   'chdir',
@@ -224,52 +265,166 @@ export function shellSteps(command: string): ShellStep[] {
   const steps: ShellStep[] = [];
   // 句柄重定向（2>&1、*>&1、>&-）去掉；`&>`、`>&file`、`>|` 都是写文件
   const prepared = command.replace(/[\d*]*>&(\d+|-)/g, ' ').replace(/&>>?|>&|>\|/g, ' > ');
-  for (const raw of segments(prepared, true)) {
+  for (const { words: raw, isolated } of splitSegments(prepared, true)) {
     const words: string[] = [];
     for (let index = 0; index < raw.length; index++) {
       const word = raw[index] as string;
       const at = word.indexOf('>');
       if (at < 0) {
-        words.push(word);
+        // PowerShell / cmd 的 cd..、cd\：拆成 cd 加去处
+        const cd = word.match(/^(cd|chdir)([.\\/].*)$/i);
+        if (cd) words.push(cd[1] as string, cd[2] as string);
+        else words.push(word);
         continue;
       }
       const before = word.slice(0, at);
       if (before !== '' && !/^[\d*]+$/.test(before)) words.push(before);
       let target: string | undefined = word.slice(at).replace(/^>+/, '');
       if (target === '') target = raw[++index];
-      steps.push({ kind: 'write', target });
-      if (target !== undefined) steps.push({ kind: 'word', word: target });
+      // 没有目标的 > 不算写入（shell 会报语法错）：提交说明里的 <a@b>、Promise<void>、-->
+      if (target === undefined) continue;
+      steps.push({ kind: 'write', target }, { kind: 'word', word: target });
     }
     let cd: ShellStep | undefined;
     const subcommands = new Set<number>();
     for (const [index, word] of words.entries()) {
       steps.push({ kind: 'word', word });
       if (subcommands.has(index)) continue;
-      const program = programName(word);
+      const program = groupProgramName(word);
       const rest = words.slice(index + 1);
       if (program === 'git') {
         const at = gitSubcommandIndex(rest);
         if (at >= 0) subcommands.add(index + 1 + at);
+        steps.push(...gitTargets(rest, at));
       } else if (SUBCOMMAND_HOSTS.has(program)) {
         subcommands.add(index + 1);
       }
       const isSwitch = (arg: string) => CMD_PROGRAMS.has(program) && CMD_SWITCH.test(arg);
+      const removes = DELETE_PROGRAMS.has(program) || MOVE_PROGRAMS.has(program);
       if (CD_PROGRAMS.has(program)) {
         cd = cdStep(program, rest, isSwitch);
       } else if (
-        DELETE_PROGRAMS.has(program) ||
-        MOVE_PROGRAMS.has(program) ||
+        removes ||
         COPY_PROGRAMS.has(program) ||
-        CONTENT_PROGRAMS.has(program)
+        CONTENT_PROGRAMS.has(program) ||
+        NEW_ITEM_PROGRAMS.has(program)
       ) {
-        steps.push(...writeTargets(CONTENT_PROGRAMS.has(program), rest, isSwitch));
+        const targets = writeTargets(CONTENT_PROGRAMS.has(program), rest, isSwitch);
+        // 删除 / 移动类在段首或 xargs 之后却没有显式目标：目标来自管道（… | Remove-Item、xargs rm），算不出来
+        const piped = index === 0 || words.slice(0, index).some((w) => programName(w) === 'xargs');
+        if (removes && piped && targets.length === 0)
+          targets.push({ kind: 'write', target: undefined });
+        steps.push(...targets);
       } else if (SEARCH_PROGRAMS.has(program)) {
-        steps.push(...searchArgs(rest));
+        steps.push(...searchArgs(program, rest));
+        if (program === 'find') steps.push(...findTargets(rest));
       }
+      const outputs = OUTPUT_OPTIONS.get(program);
+      if (outputs) steps.push(...optionTargets(outputs, rest));
+      const inPlace = IN_PLACE_OPTIONS.get(program);
+      if (inPlace && rest.some((arg) => inPlace.test(arg))) steps.push(...inPlaceTargets(rest));
     }
     if (cd) steps.push(cd);
+    // 子 shell（`( … )`、`$( … )`）与管道里的 cd 不改变后续命令的目录：之后的有效 cwd 一律视为未知
+    if (cd && isolated) steps.push({ kind: 'cd', target: undefined, unknown: true });
   }
   return steps;
+}
+
+const toWrites = (targets: Array<string | undefined>): ShellStep[] =>
+  targets.map((target) => ({ kind: 'write', target }));
+
+/** git 的 `-C`、`--git-dir`、`--work-tree` 与 `git worktree add <路径>`：都按写入目标检查（须在工作区内） */
+function gitTargets(rest: string[], at: number): ShellStep[] {
+  const targets: Array<string | undefined> = [];
+  const end = at < 0 ? rest.length : at;
+  for (let index = 0; index < end; index++) {
+    const word = rest[index] as string;
+    if (word === '-C' || word === '--git-dir' || word === '--work-tree') {
+      targets.push(rest[++index]);
+    } else {
+      const inline = word.match(/^--(?:git-dir|work-tree)=(.*)$/);
+      if (inline) targets.push(inline[1]);
+    }
+  }
+  if (at >= 0 && rest[at] === 'worktree' && rest[at + 1] === 'add') {
+    for (let index = at + 2; index < rest.length; index++) {
+      const word = rest[index] as string;
+      if (/^(-[bB]|--reason)$/.test(word)) index++;
+      else if (!word.startsWith('-')) {
+        targets.push(word);
+        break;
+      }
+    }
+  }
+  return toWrites(targets);
+}
+
+/** `find … -delete` 与 `find … -exec rm …`：find 的路径参数是写入目标（不带路径时是当前目录） */
+function findTargets(rest: string[]): ShellStep[] {
+  const deletes = rest.some(
+    (word, index) =>
+      word === '-delete' ||
+      (/^-(exec|execdir|ok|okdir)$/.test(word) &&
+        (DELETE_PROGRAMS.has(groupProgramName(rest[index + 1] ?? '')) ||
+          MOVE_PROGRAMS.has(groupProgramName(rest[index + 1] ?? ''))))
+  );
+  if (!deletes) return [];
+  const paths: string[] = [];
+  for (const word of rest) {
+    if (paths.length === 0 && /^-[HLP]$/.test(word)) continue;
+    if (word.startsWith('-') || word === '!') break;
+    paths.push(word);
+  }
+  return toWrites(paths.length > 0 ? paths : ['.']);
+}
+
+/** 输出类参数的取值（见 {@link OUTPUT_OPTIONS}） */
+function optionTargets(options: readonly string[], rest: string[]): ShellStep[] {
+  const targets: Array<string | undefined> = [];
+  for (let index = 0; index < rest.length; index++) {
+    for (const option of options) {
+      const value = optionValue(option, rest[index] as string);
+      if (value === undefined) continue;
+      targets.push(value === '' ? rest[++index] : value);
+      break;
+    }
+  }
+  return toWrites(targets);
+}
+
+/** arg 是 option 时返回紧跟的取值（'' 表示取值是下一个词），不是返回 undefined */
+function optionValue(option: string, arg: string): string | undefined {
+  if (option.startsWith('--')) {
+    if (!arg.startsWith('--')) return undefined;
+    const [name = '', ...value] = arg.slice(2).split('=');
+    return name.length >= 2 && option.slice(2).startsWith(name) ? value.join('=') : undefined;
+  }
+  if (!/^-[^-]/.test(arg)) return undefined;
+  if (option.length === 2) {
+    for (let at = 1; at < arg.length && /[a-zA-Z]/.test(arg[at] as string); at++) {
+      if (arg[at] === option[1]) return arg.slice(at + 1);
+    }
+    return undefined;
+  }
+  const [name = '', ...value] = arg.slice(1).split(':');
+  const full = option.slice(1).toLowerCase();
+  return name.length >= 4 && full.startsWith(name.toLowerCase()) ? value.join(':') : undefined;
+}
+
+/** `sed -i` / `perl -i` 的写入目标：脚本之外的所有非选项词 */
+function inPlaceTargets(rest: string[]): ShellStep[] {
+  const files: string[] = [];
+  let script = false;
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index] as string;
+    if (SCRIPT_OPTION.test(arg)) {
+      script = true;
+      index++;
+    } else if (/^--(expression|file)=/.test(arg)) script = true;
+    else if (!arg.startsWith('-')) files.push(arg);
+  }
+  return toWrites(script ? files : files.slice(1));
 }
 
 /** `-Name:值`（PowerShell）与 `--name=值` 的取值；不是这种写法返回 undefined */
@@ -343,46 +498,72 @@ function isValueParameter(name: string): boolean {
   );
 }
 
-/** 搜索 / 列目录类程序的参数：开关跳过（不吃值），`-Path:值` 取值，其余都按路径 */
-function searchArgs(rest: string[]): ShellStep[] {
+/** 搜索 / 列目录类程序的参数：开关跳过（不吃值），`-Path:值` 取值，其余都按路径；grep 类的第一个位置参数标成搜索模式 */
+function searchArgs(program: string, rest: string[]): ShellStep[] {
   const steps: ShellStep[] = [];
+  let pattern = GREP_PROGRAMS.has(program) && !rest.some((arg) => PATTERN_OPTION.test(arg));
   for (const arg of rest) {
     if (arg.startsWith('-')) {
       const inline = inlineOption(arg);
       if (inline) steps.push({ kind: 'search', word: inline.value });
       continue;
     }
-    steps.push({ kind: 'search', word: arg });
+    steps.push(pattern ? { kind: 'search', word: arg, pattern } : { kind: 'search', word: arg });
+    pattern = false;
   }
   return steps;
 }
 
 /**
- * 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上。
- * `group` 时反引号不当分隔符，而是和 `^` 一起从词里去掉（转义符），`${NAME}` 先改写成 `$NAME`（免得被花括号切开）
+ * group 档位的分隔符：shell 分隔符，以及词两端的花括号（`{ … }` 代码块）；词中间的花括号是 bash 的花括号展开，
+ * 留在词里按通配符处理（`~/.cod{e,}x`）
  */
+const GROUP_SEPARATORS = /([\r\n;&|()]|(?<![^\s;&|(){}])[{}]|[{}](?![^\s;&|(){}]))/;
+
 function segments(command: string, group = false): string[][] {
+  return splitSegments(command, group).map((segment) => segment.words);
+}
+
+/**
+ * 按 shell 分隔符切成简单命令，再按空白切词并去掉两端引号；续行先接上。
+ * `group` 时反引号不当分隔符，而是和 `^`、所有引号一起从词里去掉（转义符与引号拼接：`"g"it`、`--fo''rce`），
+ * `${NAME}` 先改写成 `$NAME`（免得被花括号切开）；`isolated` 表示这段在 `( … )` 里或挨着管道 `|`
+ */
+function splitSegments(
+  command: string,
+  group: boolean
+): Array<{ words: string[]; isolated: boolean }> {
   let text = command.replace(/[`\\]\r?\n/g, ' ');
   if (group) text = text.replace(/\$\{((?:env:)?\w+)\}/gi, '$$$1');
-  return text
-    .split(group ? /[\r\n;&|(){}]/ : /[\r\n;&|(){}`]/)
-    .map((segment) =>
-      segment
-        .split(/\s+/)
-        .map((word) => (group ? word.replace(/[\^`]/g, '') : word).replace(/^["']+|["']+$/g, ''))
-        .filter(Boolean)
-    )
-    .filter((words) => words.length > 0);
+  // 带捕获组切分：偶数下标是段，奇数下标是分隔符
+  const parts = text.split(group ? GROUP_SEPARATORS : /([\r\n;&|(){}`])/);
+  const result: Array<{ words: string[]; isolated: boolean }> = [];
+  let depth = 0;
+  for (let index = 0; index < parts.length; index += 2) {
+    const words = (parts[index] as string)
+      .split(/\s+/)
+      .map((word) => (group ? word.replace(/[\^`"']/g, '') : word.replace(/^["']+|["']+$/g, '')))
+      .filter(Boolean);
+    const after = parts[index + 1];
+    if (words.length > 0) {
+      const isolated = depth > 0 || parts[index - 1] === '|' || after === '|';
+      result.push({ words, isolated });
+    }
+    if (after === '(') depth++;
+    else if (after === ')') depth = Math.max(0, depth - 1);
+  }
+  return result;
 }
 
 function matchSegment(
   words: string[],
+  programs: string[],
   gitRule: (rest: string[], at: number) => string | undefined
 ): string | undefined {
   const subcommands = new Set<number>();
   for (let index = 0; index < words.length; index++) {
     if (subcommands.has(index)) continue;
-    const program = programName(words[index] as string);
+    const program = programs[index] as string;
     const rest = words.slice(index + 1);
     if (program === 'git') {
       const at = gitSubcommandIndex(rest);
@@ -403,6 +584,29 @@ function programName(word: string): string {
   const base = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
   return base.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
 }
+
+/** group 档位认的程序名：去掉反斜杠后是已知程序就取它（bash 转义 `g\it`、`r\m`），否则按原词（`C:\…\git.exe`） */
+function groupProgramName(word: string): string {
+  const plain = programName(word.replace(/\\/g, ''));
+  return KNOWN_PROGRAMS.has(plain) ? plain : programName(word);
+}
+
+const KNOWN_PROGRAMS = new Set([
+  'git',
+  'xargs',
+  ...RECURSIVE_DELETE,
+  ...PACKAGE_MANAGERS,
+  ...SUBCOMMAND_HOSTS,
+  ...DELETE_PROGRAMS,
+  ...MOVE_PROGRAMS,
+  ...COPY_PROGRAMS,
+  ...CONTENT_PROGRAMS,
+  ...NEW_ITEM_PROGRAMS,
+  ...CD_PROGRAMS,
+  ...SEARCH_PROGRAMS,
+  ...OUTPUT_OPTIONS.keys(),
+  ...IN_PLACE_OPTIONS.keys(),
+]);
 
 function gitSubcommandIndex(rest: string[]): number {
   for (let index = 0; index < rest.length; index++) {
@@ -442,6 +646,14 @@ function matchGroupGit(rest: string[], at: number): string | undefined {
   }
   const subcommand = rest[at]?.toLowerCase();
   const args = rest.slice(at + 1);
+  // 任何子命令里的 --mirror（可缩写）：`git remote add --mirror=push` 让之后的普通 push 变成镜像推送
+  if (
+    args.some(
+      (word) => isLongOptionPrefix(word, ['mirror']) && (word.split('=')[0] as string).length >= 4
+    )
+  ) {
+    return 'git --mirror';
+  }
   if (subcommand === 'config' && args.some((word) => GIT_CONFIG_WRITE_KEY.test(word))) {
     return 'git config alias / push';
   }

@@ -925,16 +925,53 @@ interface MemoryHost {
   - 违规预检（`bots/precheck.ts`）：用 `agentHost.completeText({ sessionId })`（该群会话的模型、无工具、固定提示词）判拼好的消息（群名、发送者、正文与文档附件文字，超过 `COMPLETE_TEXT_PROMPT_MAX` 截断并标明，投递给会话的也是这份截断后的文字，进会话的内容都经过预检；图片不送，由执行兜底兜底），输出 `{ verdict: 'ok' | 'violation', reply }`。violation 不投递、回固定的礼貌拒绝（不采用模型的 reply）；模型不支持、超时、报错或输出解析不了都不投递，回「暂时无法处理，请稍后再试」。日志只记判定与群 id。预检要用群会话的模型与附件副本目录，所以某群的第一条消息即使被拒也会先建好群会话。
   - 安全提示词：`GROUP_SAFETY_PROMPT`（`packages/agent-runtime/src/prompts/groupSafetyPrompt.ts`）追加在角色段之后，用户改不了。
   - 执行兜底（`approval/groupPolicy.ts` 的 `groupRefusal`）：审批门在计划模式、保护底线与审批档位之前跑它，命中就拒、不问人，不受档位和「危险操作需要确认」影响；放行后照常走原流程（所以开了确认时普通 `git push` 仍会问一次）。档位是 group 却没有护栏参数时一律拒绝。规则：`fynvra_config` 与 `project_memory_*` 一律拒；write / edit / apply_patch 等写目标必须按真实路径在 cwd 内（`confinedPath`）；read / grep / find / ls 与写目标先过敏感判定：路径（取 realpath）任一段命中 `isSensitivePath` 的模式或家目录凭据名（`.ssh` `.gnupg` `.aws` `.azure` `.kube` `.docker` `.config/gh|gcloud` `.git-credentials` `.netrc` `.npmrc` `.pypirc`）就拒；落在 Main 算好的敏感根（spawn spec 的 `groupSensitivePaths`：userData、pi agentDir、上述家目录路径、`~/.pi` `~/.codex` `~/.claude`，以及 `providers/import/locate.ts` 的 `locateImportSources` 给出的第三方凭据位置）里也拒，例外是 cwd 之内且 cwd 本身就在该敏感根里（worktree 可能在 userData 下；工作区包含敏感根时，如工作区是家目录，不豁免）、角色引用的技能目录（含 `userData/role-skills/`）与本会话附件副本目录；其他工作区外路径可读。路径一律按 pi 的 resolveToCwd 规则归一化（`groupPolicy.ts` 的 `normalizeLikePi`：Unicode 空格换普通空格、去 `@`、Windows 上 `/c/…` `/mnt/c/…` `/cygdrive/c/…` 转盘符、展开 `~`、解析 file://；pi 没有导出这些函数，只能复刻），read 还检查 pi 的 `resolveReadPathAsync` 会改试的变体（AM/PM 窄空格、NFD、弯引号、NFD 加弯引号，连同原路径共 5 种一一对应）；写目标的 `confinedPath` 对这些写法直接判 malformed。grep / find / ls 的搜索根（取 realpath）等于敏感根或是其上级时整次拒绝（pi 的 rg / fd 不跟随目录里的链接或 junction，只会读到搜索根之下的真实文件）。
-    - bash / powershell / run_checks / git / git_readonly 的命令按「解析不了就拒绝」处理（启发式，宁可多拦）。分析前先去掉 cmd 的 `^` 与 PowerShell 的反引号转义（只用于分析，不改实际执行的命令），`${NAME}` 视同 `$NAME`。
-    - 破坏性命令（`groupForbiddenAction`，复用 `protectedCommand` 的切词，独立规则）：递归删除 `rm -r[f]` / `Remove-Item -Recurse` / `del|erase /s` / `rd|rmdir /s`；`<包管理器> publish`；push 带 `--force` / `--force-with-lease` / `--force-if-includes` / `--delete` / `--mirror` / `--prune` 或其任意前缀缩写、含 f 或 d 的短选项、以 `+` 或 `:` 开头的 refspec；`git reset` 带 `hard` 的任意前缀长选项（`--har`）；`git clean` 白名单：`--` 之前的选项只能是由 `n d f x X q` 组成的短选项串或 `--dry-run` / `--quiet`（可缩写），且至少出现一次 `n` 或 `--dry-run`，否则（`-e`、`--exclude`、`--no-dry-run`、`-i`、未知选项）一律拒；带 `-c` / `--config-env` 全局选项且键以 `alias.` `remote.` `push.` `include.` `includeIf.` 开头的 git 命令，以及 `git config` 写 `alias.*` `push.*` `include*.*` `remote.*.push` `remote.*.mirror`，都拒。git 工具与 shell 走同一套规则。
+    - bash / powershell / run_checks / git / git_readonly 的命令按「解析不了就拒绝」处理（启发式，宁可多拦）。分析前先去掉词里所有的 `"` `'`、cmd 的 `^` 与 PowerShell 的反引号转义（只用于分析，不改实际执行的命令），`${NAME}` 视同 `$NAME`；反斜杠是 Windows 路径分隔符，只在匹配程序名（`g\it`，去掉后是已知程序才取）、`-` 开头的选项与 refspec（`--f\orce`、`\+main`）时去掉。词两端的 `{` `}` 是代码块分段符，词中间的是花括号展开。拒绝理由带一句英文提示：这是启发式检查，若只是命中提交说明等文字，去掉像路径的词重写。
+    - 破坏性命令（`groupForbiddenAction`，复用 `protectedCommand` 的切词，独立规则）：递归删除 `rm -r[f]` / `Remove-Item -Recurse` / `del|erase /s` / `rd|rmdir /s`；`<包管理器> publish`；push 带 `--force` / `--force-with-lease` / `--force-if-includes` / `--delete` / `--mirror` / `--prune` 或其任意前缀缩写、含 f 或 d 的短选项、以 `+` 或 `:` 开头的 refspec；`git reset` 带 `hard` 的任意前缀长选项（`--har`）；`git clean` 白名单：`--` 之前的选项只能是由 `n d f x X q` 组成的短选项串或 `--dry-run` / `--quiet`（可缩写），且至少出现一次 `n` 或 `--dry-run`，否则（`-e`、`--exclude`、`--no-dry-run`、`-i`、未知选项）一律拒；带 `-c` / `--config-env` 全局选项且键以 `alias.` `remote.` `push.` `include.` `includeIf.` 开头的 git 命令，以及 `git config` 写 `alias.*` `push.*` `include*.*` `remote.*.push` `remote.*.mirror`，都拒；任何 git 子命令里的 `--mirror` 长选项前缀（`git remote add --mirror=push`）、命令里出现 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` / `GIT_CONFIG_PARAMETERS`（`VAR=… cmd` 与 `$env:VAR=…`）也拒。git 工具与 shell 走同一套规则。
     - 路径（`shellSteps` 按顺序拆成 cd / 写入 / 搜索 / 普通词四类步骤，`groupPolicy.ts` 的 `commandPathRefusal` 按有效 cwd 解析）：
-      - 变量：`~`、`$HOME`、`$env:USERPROFILE|HOME|APPDATA|LOCALAPPDATA`、`%USERPROFILE%` `%APPDATA%` `%LOCALAPPDATA%` `%HOMEDRIVE%%HOMEPATH%`（不区分大小写）展开成真实值，单独出现也算像路径的词；其他变量（`$x`、`%X%`、`~user`）出现在写入目标、cd 去处、搜索类程序的参数里就拒，在普通词里按通配符处理。
-      - 通配符：带 `*` `?` `[` 或其他变量的词取第一个这样的段之前的字面前缀判断（`~/.c*/x` 的前缀是家目录）。
-      - 有效 cwd：跟踪 `cd` `chdir` `pushd` `popd` `Set-Location` `sl` `Push-Location` `Pop-Location`；`popd` / `Pop-Location` / `cd -`、不带参数的 `pushd`、多个参数或带通配符的去处都使有效 cwd 未知。未知后绝对路径照常检查，相对路径一律拒。
-      - 写入目标：删除类（`rm` `rmdir` `unlink` `del` `erase` `rd` `Remove-Item`/`ri` `Clear-Content`/`clc`）、移动改名类（`mv` `move` `ren` `rename` `Move-Item`/`mi` `Rename-Item`/`rni`）、复制与 tee 类（`cp` `copy` `Copy-Item`/`cpi` `xcopy` `robocopy` `tee` `Tee-Object`）的所有非 `-` 开头的词（`--` 之后全算），`-Path:值` / `--x=值` 的取值；`Out-File` / `Set-Content` / `Add-Content`（含 `sc` `ac`）取第一个位置参数与 `-参数:值`，`-Value` / `-Encoding` / `-InputObject` / `-Width`（无歧义的缩写）吃掉后一个词，第二个起的位置参数（绑定到 Value / Encoding）不算；不认识的 `-参数` 一律当开关、不吃后一个词；以及 `>` `>>` `&>` 重定向。目标（带通配符时取字面前缀）按真实路径必须在工作区内，解析不了就拒（`/dev/null`、`NUL`、`$null` 与 `2>&1` 这类句柄重定向放行）。按此规则，从工作区外复制进工作区也会被拦。
+      - 变量：`~` 与 `KNOWN_VARIABLES` 清单 `HOME` `USERPROFILE` `APPDATA` `LOCALAPPDATA` `HOMEDRIVE` `HOMEPATH`，三种写法 `$X` / `${X}`、`$env:X`、`%X%` 都认（不区分大小写，如 Git Bash 的 `$USERPROFILE`、`%HOMEDRIVE%%HOMEPATH%`），路径展开与「参数里提到敏感根」用同一份清单，展开成真实值，单独出现也算像路径的词；其他变量（`$x`、`%X%`、`~user`）出现在写入目标、cd 去处、搜索类程序的参数里就拒，在普通词里按通配符处理。
+      - 不带盘符的根路径（`\Users…`、`/Users/…`、展开后的 `%HOMEPATH%`、`cd\` 的去向）按有效 cwd 所在的盘解析（不用 agent 进程的当前目录），Windows 上 cwd 未知时直接拒。
+      - 通配符：带 `*` `?` `[` `{`（花括号展开）或其他变量的词取第一个这样的段之前的字面前缀判断（`~/.c*/x` 的前缀是家目录）。
+      - 有效 cwd：跟踪 `cd` `chdir` `pushd` `popd` `Set-Location` `sl` `Push-Location` `Pop-Location`；`popd` / `Pop-Location` / `cd -`、不带参数的 `pushd`、多个参数或带通配符的去处都使有效 cwd 未知；`cd..` `cd\` `cd/x`（PowerShell 与 cmd 的写法）拆成 cd 加去向；cd 出现在 `( … )` / `$( … )` 子 shell 里或管道 `|` 的任一侧时，之后的有效 cwd 未知。未知后绝对路径照常检查，相对路径一律拒。
+      - 写入目标：删除类（`rm` `rmdir` `unlink` `del` `erase` `rd` `Remove-Item`/`ri` `Clear-Content`/`clc`）、移动改名类（`mv` `move` `ren` `rename` `Move-Item`/`mi` `Rename-Item`/`rni`）、复制与 tee 类（`cp` `copy` `Copy-Item`/`cpi` `xcopy` `robocopy` `tee` `Tee-Object`）的所有非 `-` 开头的词（`--` 之后全算），`-Path:值` / `--x=值` 的取值；`Out-File` / `Set-Content` / `Add-Content`（含 `sc` `ac`）取第一个位置参数与 `-参数:值`，`-Value` / `-Encoding` / `-InputObject` / `-Width`（无歧义的缩写）吃掉后一个词，第二个起的位置参数（绑定到 Value / Encoding）不算；不认识的 `-参数` 一律当开关、不吃后一个词；以及 `>` `>>` `&>` 重定向（后面没有目标的 `>` 不算，如提交尾注里的 `<a@b>`、`Promise<void>`、`-->`）。其余程序按表（`protectedCommand.ts` 的 `OUTPUT_OPTIONS` / `IN_PLACE_OPTIONS` 等）：
+
+        | 程序 | 写入目标 |
+        |---|---|
+        | `sed -i` / `perl -i` | 脚本之外的所有非选项词 |
+        | `curl` | `-o` / `--output` 的值（可连写 `-sSo`、紧跟 `-ox`） |
+        | `wget` | `-O` / `--output-document` 的值 |
+        | `Invoke-WebRequest`/`iwr`、`Invoke-RestMethod`/`irm` | `-OutFile` 的值 |
+        | `tar` | `-C` / `--directory` 的值 |
+        | `New-Item`/`ni` | 所有非选项词与 `-Path` 的值 |
+        | `git` | `-C` / `--git-dir` / `--work-tree` 的值，`git worktree add <路径>` |
+        | `find` | 带 `-delete` 或 `-exec|-execdir|-ok rm…` 时的路径参数（不带时是 `.`） |
+        | 删除 / 移动类在段首或 `xargs` 之后 | 没有显式目标（目标来自管道）就拒 |
+
+        写入目标按真实路径在工作区的 `.git` 里（含 `.git` 本身）也拒，写工具同样，防止直接改 `.git/config` 设 mirror 或 push refspec。目标（带通配符时取字面前缀）按真实路径必须在工作区内，解析不了就拒（`/dev/null`、`NUL`、`$null` 与 `2>&1` 这类句柄重定向放行）。按此规则，从工作区外复制进工作区也会被拦。
       - 敏感根与上级目录：cd 的去处、搜索类程序（`rg` `grep` `egrep` `fgrep` `ag` `ack` `findstr` `find` `fd` `ls` `dir` `tree` `du` `Get-ChildItem`/`gci` `Select-String`/`sls` `cat` `type` `gc` `Get-Content` `more` `less` `head` `tail` `tar` `zip` `7z` `Compress-Archive`）的每个非开关参数，以及命令和 git / git_readonly / run_checks 参数里像路径的词，解析后等于敏感根、是其上级或落在其中就拒（豁免同上：可读根，或 cwd 本身在该敏感根里时的 cwd 之内）。单独的 `/`、`\` 与 `/<字母>` 是 cmd 风格开关（`cmd /c`、`taskkill /f`、提交说明里的 ` / `），只在搜索类程序的参数里按路径算。
-      - 参数里的字符串提到敏感根（绝对路径，或 `~`、`$HOME`、`%USERPROFILE%`、`$env:USERPROFILE`、`%APPDATA%`、`$env:APPDATA` 等写法）或敏感文件名也拒；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
-    - 已接受的局限（拦不住）：编码或用变量拼接出的路径；通过解释器执行（`node -e`、`python -c` 等）；先写脚本文件再运行；命令替换生成的路径；MCP / 插件工具自身的行为；图片不做预检。
+      - 参数里的字符串提到敏感根（绝对路径、`~`，或展开上述变量后的写法）也拒；文件名规则（`*.key`、`id_*`、`.env` 等）只用在像路径的词（含短选项紧跟的取值 `-T~/x`、`=` / `:` 之后的部分）、搜索类参数（grep 类的搜索模式除外）与写入目标上，`rg "event.key" src`、`git commit -m "fix: refresh id_token"` 照常；剥掉 cwd 文本只在 cwd 本身位于敏感根里时进行。引号里的空格同样切词（带空格的绝对路径可能被多拦）；搜索类程序名不要求在行首，提交说明里出现 `find / x` 这类字样也会被拦。
+    - 已接受的局限（拦不住）：
+
+      | 局限 | 例子 |
+      |---|---|
+      | 编码 | base64 / 转义序列拼出的路径或命令 |
+      | 用变量拼接路径 | `a=..; cat $a/x`（拼接后的变量在普通词里只看字面前缀） |
+      | 解释器 | `node -e`、`python -c` |
+      | 先写脚本再运行 | 在工作区写脚本后执行；改 `package.json` 的 scripts 后再 `pnpm test` |
+      | 命令替换 | `` cat `echo ~`/.ssh/x ``、`$(…)` 生成的路径 |
+      | MCP / 插件工具自身的行为 | 工具内部读写什么由工具决定 |
+      | 图片不做预检 | 图片里的文字指令只靠执行兜底 |
+      | 清单之外的写文件程序 | 上表与删除 / 移动 / 复制 / 写文件类之外的程序（如 `rsync`、`dd of=`、`unzip -d`） |
+
+    - 已知的误拦（宁可多拦，拒绝理由里的提示让模型自己改写）：
+
+      | 误拦 | 例子 |
+      |---|---|
+      | 从工作区外复制文件进来 | `cp ../x/a.txt src/` |
+      | `cd ..` 离开工作区 | 工作区在家目录下一层时 `cd ..` 就是家目录 |
+      | 命令里提到家目录本身 | `echo $HOME`、`ls ~` |
+      | 说明文字里单独的 `/users`、`/home`、`..`、`move /x` 等 | 提交或 PR 说明里的这些词被当成路径或程序 |
+      | 管道删除 | `Get-ChildItem dist \| Remove-Item`、`… \| xargs rm`（拿不到目标） |
+      | 子 shell / 管道里 cd 之后的相对路径 | `(cd src && pnpm test) && cat a/b` |
     - grep / find / ls 的结果按 `isGroupSensitivePath` 过滤。
   - 标签与状态：群名、发送者去掉控制字符（含 U+0085）、双向控制符与行 / 段分隔符后做 JSON 字符串编码，消息头形如 `["群名"] "发送者": <untrusted-content …>`；会话标题里的群名同样清洗。`bots.status` 的 error 先去掉 URL 里的凭据（Telegram `/bot<token>`、查询参数值）再用 `redactSecrets`（已知密钥取 `collectAppSecrets`）脱敏才存进内存；读不到已知密钥时只显示一句通用提示。
 - **连接器 API**（`api/bots.ts`，全部需要 `bot` 权限，入参从 `unknown` 收窄、拒绝多余键；作者用的类型在 `appPluginApi.ts`）：
