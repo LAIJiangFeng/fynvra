@@ -665,7 +665,25 @@ describe('createPiSessionFactory 项目记忆', () => {
     });
     const { memory: _memory, ...noMemory } = spec;
     await open({ identity: { sessionId: 'm3', generation: 1 }, spec: noMemory, ...base });
+    // group：照常带角色的 MCP 与插件，把敏感路径交给护栏，但不带记忆
+    await open({
+      identity: { sessionId: 'm4', generation: 1 },
+      spec: {
+        ...spec,
+        profile: 'group',
+        mcpServers: [{ name: 'docs', command: 'docs-mcp' }],
+        plugins: ['/plugins/p'],
+        groupSensitivePaths: ['/data/fynvra'],
+      },
+      ...base,
+    });
     const calls = mocks.createRoleSession.mock.calls.map((call) => call[0]);
+    expect(calls[3]).toMatchObject({
+      profile: 'group',
+      groupSensitivePaths: ['/data/fynvra'],
+      resourcePaths: { mcpServers: [{ name: 'docs' }], extensions: ['/plugins/p'] },
+    });
+    expect(calls[3]).not.toHaveProperty('memory');
     expect(calls[0]?.memory).toEqual({
       host: memoryHost,
       index: '- #1 [rule] 用 pnpm',

@@ -93,7 +93,7 @@ export interface SessionRef {
   profile?: SessionProfile;   // 会话档位（§5、§7.14）：只由 Main 写入并随 SpawnSessionSpec 下发，IPC 不接受；缺省为普通会话，旧记录兼容
   bot?: SessionBotRef;        // 所属 Bot（§7.17）：只由 Main 写入，IPC 不接受；带 chat 的是小助理的群会话（桌面端只读）；读不懂时整条丢弃
 }
-export type SessionProfile = 'triage' | 'restricted';
+export type SessionProfile = 'triage' | 'restricted' | 'group'; // group：小助理群会话及其 worker（§7.17 护栏）
 export interface SessionBotRef { id: string; chat?: { pluginId: string; chatId: string } }
 
 // Bot（§7.17）：名称 + 角色 + 工作区，能力全部来自角色；builtin 只有内置小助理（id 固定 'assistant'）
@@ -192,7 +192,8 @@ export interface Message {
     onExtensionError?: (error: ExtensionError) => void;
     extensions?: readonly InlineExtension[]; // Fynvra 受控的附加扩展（当前为 Magic Context）；不由设置或文件发现产生
     approval?: ApprovalPolicyHooks;     // 按 role.approvalMode 拦截 tool_call 的人工审批通道；不提供时需审批的调用一律拒绝
-    profile?: SessionProfile;           // 'triage' | 'restricted'（§7.14）；来自会话记录，缺省为普通会话
+    profile?: SessionProfile;           // 'triage' | 'restricted'（§7.14）| 'group'（§7.17）；来自会话记录，缺省为普通会话
+    groupSensitivePaths?: string[];     // 只有 group：Main 算好的敏感根（§7.17 护栏）
     memory?: { host: MemoryHost; index: string; write: boolean }; // 项目记忆（§7.15）；档位会话忽略
     browserHost?: BrowserHost | null;   // 内置开发预览浏览器宿主（§7.16）；档位会话忽略
   }
@@ -910,11 +911,18 @@ interface MemoryHost {
   1. 插件调 `bots.inbound`，入参收窄（见下）。
   2. 不在 chats：加入或更新 candidates，返回 `{ accepted: false, reason: 'candidate' }`；已停用：`inactive`；小助理没有（可用的）工作区：`no-workspace`。
   3. 排队：小助理同一时间只处理一条，所有群共用一个内存里的串行队列；等待中的最多 50 条（不含正在处理的），超出返回 `queue-full` 并记日志；否则立即返回 `{ accepted: true }`，异步处理。应用退出时队列丢弃。
-  4. 处理（`processJob`）：再核对群仍已允许且启用（否则跳过、不回复）→ 取小助理的角色与工作区 → 找该群的会话，没有就新建 → 拼消息 `[群名] 发送者: <untrusted-content source="chat">内容</untrusted-content>`（群名与发送者压成一行；三者里的 `</untrusted-content` 转成 `<\/untrusted-content`），附件同 `channel.prompt`（图片原样、文档抽文字包进 `source="attachment"` 块、超长存会话副本并按渠道规则 prune）→ 等会话空闲后 `agentHost.prompt` 投递，等这一轮 `agent_settled`（没有 settled 时，会话被删、状态变 `error`、activity abort、或投递后见过 running 又回到 idle 都结束等待并按失败处理；error 无通知，靠每秒重查），取这一轮最后一段非空的助手文字 → 出站过滤（先 `sanitizeLocalInfo` 再 `scanSecrets`，已知密钥用 `collectAppSecrets`；命中密钥时改发一句提示）→ 只向该群所属的插件推 `bots.reply { chatId, replyToMessageId, text }`。后续护栏任务在「新建群会话」处加群档位、在「拼消息之后、投递之前」加违规预检。
-  5. 失败（建会话失败、投递失败、模型 / 宿主报错、这一轮被中止或没有文字、这一轮没有 `agent_settled` 就结束）：回群一句通用失败提示（不带错误细节与本机信息），错误只进本机日志，继续下一条。本任务不做任何护栏。
+  4. 处理（`processJob`）：再核对群仍已允许且启用（否则跳过、不回复）→ 取小助理的角色与工作区 → 找该群的会话，没有就新建 → 拼消息 `["群名"] "发送者": <untrusted-content source="chat">内容</untrusted-content>`（群名与发送者清洗后 JSON 编码；三者里的 `</untrusted-content` 转成 `<\/untrusted-content`），附件同 `channel.prompt`（图片原样、文档抽文字包进 `source="attachment"` 块、超长存会话副本并按渠道规则 prune）→ 等会话空闲后 `agentHost.prompt` 投递，等这一轮 `agent_settled`（没有 settled 时，会话被删、状态变 `error`、activity abort、或投递后见过 running 又回到 idle 都结束等待并按失败处理；error 无通知，靠每秒重查），取这一轮最后一段非空的助手文字 → 出站过滤（先 `sanitizeLocalInfo` 再 `scanSecrets`，已知密钥用 `collectAppSecrets`；命中密钥时改发一句提示）→ 只向该群所属的插件推 `bots.reply { chatId, replyToMessageId, text }`。护栏插在其中（见下「群会话护栏」）：群会话建时写 `profile: 'group'`，拼消息之后、投递之前做违规预检。
+  5. 失败（建会话失败、投递失败、模型 / 宿主报错、这一轮被中止或没有文字、这一轮没有 `agent_settled` 就结束、出站过滤读不到本机信息）：回群一句通用失败提示（不带错误细节与本机信息，也不发未过滤的原文），错误只进本机日志，继续下一条。
+- **群会话护栏**（只作用于带 `bot.chat` 的会话与它派出的 worker；桌面对话、自建 Bot、普通会话不变；没有开关）：
+  - 档位：`agentHost.create` 见到 `bot.chat` 就写 `profile: 'group'`（只由 Main 写，IPC 不接受），`approvalMode` 取角色的；`sessionStore` 读到 group 保留记录里的审批档位（triage / restricted 仍规范成 supervised）。找群会话只认 group 档位的，早先无档位的群会话不再复用。`createProfileSession` / `profileDefaultModel` 拒绝 group（角色来自 Bot）。与其他档位一样：审批档位不可切换、禁用 agy / pi-ultra、无 `fynvra_config` 与内置浏览器（Main 的 host-invoke 也拒）、不注入也不作为项目记忆来源、只读 cwd 内的 AGENTS.md。与 triage / restricted 不同：照常解析角色的 MCP、插件、skills、指令文件，不带 `profileLanguage`，restricted 协调者的限制（拒 merge、run_checks 白名单、任务数）与命令环境白名单不生效。
+  - worker 继承：`createWorkerSession` 的协调者是 group 时 worker 也写 `profile: 'group'`，审批档位照普通规则随协调者。
+  - 违规预检（`bots/precheck.ts`）：用 `agentHost.completeText({ sessionId })`（该群会话的模型、无工具、固定提示词）判拼好的消息（群名、发送者、正文与文档附件文字，超过 `COMPLETE_TEXT_PROMPT_MAX` 截断并标明；图片不送，由执行兜底兜底），输出 `{ verdict: 'ok' | 'violation', reply }`。violation 不投递、回固定的礼貌拒绝（不采用模型的 reply）；模型不支持、超时、报错或输出解析不了都不投递，回「暂时无法处理，请稍后再试」。日志只记判定与群 id。预检要用群会话的模型与附件副本目录，所以某群的第一条消息即使被拒也会先建好群会话。
+  - 安全提示词：`GROUP_SAFETY_PROMPT`（`packages/agent-runtime/src/prompts/groupSafetyPrompt.ts`）追加在角色段之后，用户改不了。
+  - 执行兜底（`approval/groupPolicy.ts` 的 `groupRefusal`）：审批门在计划模式、保护底线与审批档位之前跑它，命中就拒、不问人，不受档位和「危险操作需要确认」影响；放行后照常走原流程（所以开了确认时普通 `git push` 仍会问一次）。档位是 group 却没有护栏参数时一律拒绝。规则：`fynvra_config` 与 `project_memory_*` 一律拒；write / edit / apply_patch 等写目标必须按真实路径在 cwd 内（`confinedPath`）；read / grep / find / ls 与写目标先过敏感判定：路径（取 realpath）任一段命中 `isSensitivePath` 的模式或家目录凭据名（`.ssh` `.gnupg` `.aws` `.azure` `.kube` `.docker` `.config/gh|gcloud` `.git-credentials` `.netrc` `.npmrc` `.pypirc`）就拒；落在 Main 算好的敏感根（spawn spec 的 `groupSensitivePaths`：userData、pi agentDir、上述家目录路径）里也拒，例外是 cwd 之内（worktree 可能在 userData 下）、角色引用的技能目录（含 `userData/role-skills/`）与本会话附件副本目录；其他工作区外路径可读。bash / powershell / run_checks / git / git_readonly：命令命中 `groupForbiddenAction`（复用 `protectedCommand` 的切词，独立规则：递归删除 `rm -r[f]` / `Remove-Item -Recurse` / `del|erase /s` / `rd|rmdir /s`、`git clean`（`-n` / `--dry-run` 除外）、`git reset --hard`、`<包管理器> publish`、push 带 `--force*` / `--delete` / `--mirror` / `--prune` / 含 f 或 d 的短选项 / 以 `+` 或 `:` 开头的 refspec）就拒；参数里的字符串提到敏感根（绝对路径，或 `~`、`$HOME`、`%USERPROFILE%`、`$env:USERPROFILE`、`%APPDATA%`、`$env:APPDATA` 等写法）或敏感文件名也拒——这是启发式规则，挡不住变量拼接、编码等写法。grep / find / ls 的结果按 `isGroupSensitivePath` 过滤。MCP 与插件工具的内部行为不在兜底范围内。
+  - 标签与状态：群名、发送者去掉控制字符（含 U+0085）、双向控制符与行 / 段分隔符后做 JSON 字符串编码，消息头形如 `["群名"] "发送者": <untrusted-content …>`；会话标题里的群名同样清洗。`bots.status` 的 error 先去掉 URL 里的凭据（Telegram `/bot<token>`、查询参数值）再用 `redactSecrets`（已知密钥取 `collectAppSecrets`）脱敏才存进内存；读不到已知密钥时只显示一句通用提示。
 - **连接器 API**（`api/bots.ts`，全部需要 `bot` 权限，入参从 `unknown` 收窄、拒绝多余键；作者用的类型在 `appPluginApi.ts`）：
   - `bots.inbound({ chatId, chatType: 'group' | 'p2p', chatTitle, sender: { id, label }, messageId, text, attachments? })` → `{ accepted: boolean; reason?: 'candidate' | 'inactive' | 'no-workspace' | 'queue-full' }`。chatId / messageId / sender.id 1–200 字符，chatTitle / sender.label ≤ 200 字符，text ≤ 64 KB（UTF-8）且没有附件时非空；attachments 最多 20 个，文件与名称规则同 `channel.prompt`（写在 `${api.dataDir}/attachments/`）。消息是异步处理的：附件文件在收到这条的 `bots.reply` 之前不要删。
-  - `bots.status({ connected: boolean; error?: string })` → `null`：error ≤ 500 字符；按插件记在内存里给界面显示，插件进程退出时清除。
+  - `bots.status({ connected: boolean; error?: string })` → `null`：error ≤ 500 字符，脱敏后（见「群会话护栏」）按插件记在内存里给界面显示，插件进程退出时清除。
   - 事件 `bots.reply { chatId, replyToMessageId?, text }`：只推给该群所属的插件，文字已经过出站过滤。
   - 生命周期：进程启动后（`runtime` 的 `onLaunched`）带 `bot` 权限且还没有小助理就创建它；进程退出（`onExited`）清掉连接状态；插件被删除（`appplugins:remove` 的 `onRemoved`）时删掉它的 chats、candidates、连接状态与排队中的消息，小助理保留。
   - 旧的 `channel` 权限与 `channel.*` API 保留不动。

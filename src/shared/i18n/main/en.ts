@@ -502,5 +502,8 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',
     replyBlocked: 'The reply may contain a secret and was blocked.',
     replyNoContent: 'Sorry, this message has no readable content.',
+    replyViolation: "Sorry, I can't help with that request here.",
+    replyUnavailable: 'Unable to handle this right now. Please try again later.',
+    statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
   },
 };

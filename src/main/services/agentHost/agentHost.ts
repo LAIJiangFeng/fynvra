@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
 import type {
   ApprovalMode,
@@ -510,6 +511,28 @@ const PROFILE_LANGUAGE_NAMES: Record<Locale, string> = {
   'zh-CN': 'Simplified Chinese',
   en: 'English',
 };
+/** 家目录下的凭据目录与文件：group 档位不可读写 */
+const HOME_SECRET_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.azure',
+  '.kube',
+  '.docker',
+  join('.config', 'gh'),
+  join('.config', 'gcloud'),
+  '.git-credentials',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+];
+
+/** group 档位禁止读写的绝对路径：Fynvra userData（agentDir 的上级）、pi agentDir（含 auth.json）与家目录下的凭据 */
+function groupSensitivePaths(agentDir: string): string[] {
+  const home = homedir();
+  return [dirname(agentDir), agentDir, ...HOME_SECRET_PATHS.map((name) => join(home, name))];
+}
+
 const TITLE_MAX_CHARS = 60;
 /** restricted 会话所在工作区同时未结束的任务上限（§7.14 第 12 条） */
 const MAX_RESTRICTED_OPEN_TASKS = 3;
@@ -864,8 +887,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
         return fail(translate('piUltra.profileForbidden'));
       }
-      // 档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读
-      const resources: RoleResources = profile
+      // 渠道档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读；group 照常用角色的
+      const channelProfile = profile === 'triage' || profile === 'restricted';
+      const resources: RoleResources = channelProfile
         ? { skills: [], mcpServers: [], warnings: [] }
         : await resolveResources(role);
       for (const warning of resources.warnings) log('warn', `session ${stored.id}: ${warning}`);
@@ -926,8 +950,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
             ? { planMode: true }
             : {}),
           // 档位会话按界面语言输出：只带语言名，不读用户的指令文件
-          ...(profile
+          ...(channelProfile
             ? { profile, plugins: [], profileLanguage: PROFILE_LANGUAGE_NAMES[mainLocale()] }
+            : {}),
+          ...(profile === 'group'
+            ? { profile, groupSensitivePaths: groupSensitivePaths(deps.agentDir) }
             : {}),
           ...(memory ? { memory } : {}),
         },
@@ -2403,6 +2430,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   async function profileRoleOf(
     profile: SessionProfile
   ): Promise<Result<{ roleId: string; role: Role }>> {
+    // group 用 Bot 传进来的角色，不走这里
+    if (profile === 'group') return fail('group sessions are created by the bot service');
     const roleId = profile === 'triage' ? WORKER_ROLE_ID : ORCHESTRATOR_ROLE_ID;
     let role: Role | undefined;
     try {
@@ -2443,6 +2472,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
       const parentSessionId = coordinatorOf(input.workspaceId, input.runId);
       const parent = parentSessionId ? deps.store.get(parentSessionId) : undefined;
+      // 群会话派出的 worker 继承 group：同样的安全提示词与执行兜底，审批档位照普通规则随主会话
+      const groupParent = parent?.profile === 'group';
       // 派发时指定的模型优先；否则角色配了模型用角色的；没配就跟主 agent 当前的模型、思考档位与 Fast
       // （restricted 主会话例外：主会话模型优先于角色模型）
       let requested: SessionModelRef | undefined;
@@ -2461,13 +2492,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       const resolved = await resolveChoice(requested, input.thinking);
       if (!resolved.ok) return resolved;
       if (
-        (parent === undefined || parent.profile === 'restricted') &&
+        (parent === undefined || parent.profile === 'restricted' || groupParent) &&
         resolved.model.api === AGY_API_ID
       ) {
         return fail(translate('agy.profileForbidden'));
       }
       if (
-        (parent === undefined || parent.profile === 'restricted') &&
+        (parent === undefined || parent.profile === 'restricted' || groupParent) &&
         resolved.model.api === PI_ULTRA_API_ID
       ) {
         return fail(translate('piUltra.profileForbidden'));
@@ -2503,7 +2534,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         // restricted 协调者派出的 worker 一律受限；查不到协调者或它的记录时也按受限（fail-closed）
         ...(parent === undefined || parent.profile === 'restricted'
           ? { profile: 'restricted' as const }
-          : {}),
+          : groupParent
+            ? { profile: 'group' as const }
+            : {}),
       };
       deps.store.put(stored);
       changed(stored.workspaceId);
@@ -2683,6 +2716,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         approvalMode: role.approvalMode,
         ...(input.title === undefined ? { autoTitle: true } : {}),
         ...(input.bot ? { bot: input.bot } : {}),
+        // 小助理的群会话：加护栏，审批档位仍取角色的
+        ...(input.bot?.chat ? { profile: 'group' as const } : {}),
       };
       deps.store.put(stored);
       deps.lastModels?.set(workspace.id, model);

@@ -133,9 +133,17 @@ describe('parseSessionsFile', () => {
         session({ id: 'triage', profile: 'triage', approvalMode: 'auto-edits' }),
         session({ id: 'restricted', profile: 'restricted', approvalMode: 'full' }),
         session({ id: 'plain', approvalMode: 'auto-edits' }),
+        // 群会话保留角色的审批档位（重启后不变成需要审批）
+        session({ id: 'group', profile: 'group', approvalMode: 'full' }),
       ],
     });
-    expect(parsed.map((s) => s.approvalMode)).toEqual(['supervised', 'supervised', 'auto-edits']);
+    expect(parsed.map((s) => s.approvalMode)).toEqual([
+      'supervised',
+      'supervised',
+      'auto-edits',
+      'full',
+    ]);
+    expect(parsed[3]?.profile).toBe('group');
   });
 
   it('keeps the thinking level of the session model and drops only a level fynvra does not know', () => {

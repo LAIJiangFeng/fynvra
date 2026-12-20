@@ -606,7 +606,7 @@ export const en: MessagesShape<typeof zhCN> = {
     ruleGated: 'Automatic (rule-gated)',
     ruleGatedHint:
       'Channel sessions never ask for approval: fixed rules allow or deny every action directly, so nothing waits on you',
-    profileBadge: { triage: 'Triage', restricted: 'Restricted' },
+    profileBadge: { triage: 'Triage', restricted: 'Restricted', group: 'Group chat' },
     kinds: {
       command: 'Command',
       'file-edit': 'Edit file',

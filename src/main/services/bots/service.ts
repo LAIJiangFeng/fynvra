@@ -22,24 +22,39 @@ import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
 import type { AgentHostService } from '../agentHost/agentHost';
 import { loadAttachments } from '../channels/attachments';
-import { type LocalInfoContext, sanitizeLocalInfo, scanSecrets } from '../secrets';
+import {
+  type LocalInfoContext,
+  REDACTED_SECRET,
+  redactSecrets,
+  sanitizeLocalInfo,
+  scanSecrets,
+} from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
-import { formatChatMessage, withAttachmentBlocks } from './prompt';
+import {
+  PRECHECK_MAX_TOKENS,
+  PRECHECK_SYSTEM_PROMPT,
+  PRECHECK_TIMEOUT_MS,
+  parsePrecheck,
+  precheckPrompt,
+} from './precheck';
+import { cleanLabel, formatChatMessage, withAttachmentBlocks } from './prompt';
 import type { BotStore } from './store';
 
 /** 小助理排队等待处理的群消息上限（不含正在处理的那条） */
 export const MAX_BOT_QUEUE = 50;
 /** 等会话空闲时的定时重查间隔（兜底，正常靠事件唤醒） */
 const IDLE_RECHECK_MS = 1000;
+/** 连接器报错里 URL 携带的凭据：Telegram 的 `/bot<token>`（前面没有词边界，通用格式匹配不到）与查询参数值 */
+const URL_CREDENTIALS = /(\/bot)\d{6,12}:[\w-]{35}|([?&][\w-]+=)[^&\s#]+/g;
 
 type SessionRecord = Pick<
   SessionSummary,
-  'id' | 'workspaceId' | 'roleId' | 'bot' | 'updatedAt' | 'archivedAt'
+  'id' | 'workspaceId' | 'roleId' | 'bot' | 'updatedAt' | 'archivedAt' | 'profile'
 >;
 
 export interface BotServiceDeps {
   store: BotStore;
-  agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe'>;
+  agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
   workspaces: { get(id: string): Workspace | undefined };
@@ -82,7 +97,8 @@ export interface BotService {
   newSession(botId: string): Promise<IpcResult<{ session: SessionSummary }>>;
   /** 插件交来的群消息（已在 API 入口收窄）；接受后异步处理 */
   inbound(pluginId: string, message: BotInboundMessage, dataDir: string): Promise<BotInboundResult>;
-  setStatus(pluginId: string, status: { connected: boolean; error?: string }): void;
+  /** error 先用已知密钥与常见密钥格式脱敏再存 */
+  setStatus(pluginId: string, status: { connected: boolean; error?: string }): Promise<void>;
   /** 插件进程启动：带 bot 权限且还没有小助理时创建它 */
   pluginStarted(pluginId: string, permissions: readonly string[]): Promise<void>;
   /** 插件进程退出：清掉它的连接状态 */
@@ -114,6 +130,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
   const newId = deps.newId ?? (() => `bot-${randomUUID()}`);
   const now = deps.now ?? Date.now;
   const statuses = new Map<string, { connected: boolean; error?: string }>();
+  /** 每个插件最后一次 setStatus 的序号：脱敏是异步的，只认最新的一次 */
+  const statusSeq = new Map<string, number>();
   const queue: Job[] = [];
   let pumping = false;
   /** 候选群只在内存里更新的 lastSeenAt，随下一次写盘一起保存 */
@@ -161,7 +179,10 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return { ok: true, roleId: role.id, workspaceId: workspace.id };
   }
 
-  /** 角色与工作区都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话 */
+  /**
+   * 角色与工作区都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话。
+   * 群会话只认带 group 档位的（早先没有护栏的群会话不再复用）
+   */
   function latestSession(
     botId: string,
     target: { roleId: string; workspaceId: string },
@@ -174,7 +195,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         return false;
       }
       return chat
-        ? bot.chat !== undefined && sameChat(bot.chat, chat)
+        ? bot.chat !== undefined && sameChat(bot.chat, chat) && session.profile === 'group'
         : bot.chat === undefined && session.archivedAt === undefined;
     });
     return matches.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id;
@@ -188,12 +209,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const ref: SessionBotRef = chat
       ? { id: bot.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } }
       : { id: bot.id };
-    // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名
+    // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名（去掉控制字符）；
+    // 带 chat 的会话由 agentHost.create 写入 group 档位
     return agentHost.create({
       workspaceId: target.workspaceId,
       roleId: target.roleId,
       bot: ref,
-      ...(chat ? { title: chat.title || chat.chatId } : {}),
+      ...(chat ? { title: cleanLabel(chat.title) || chat.chatId } : {}),
     });
   }
 
@@ -208,8 +230,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return session ? { ok: true as const, session } : createSession(bot, target);
   }
 
+  /** 含密钥返回 null；读不到本机信息时抛错（fail-closed：不发原文，回通用提示） */
   async function filterOutbound(text: string): Promise<string | null> {
-    const info = await deps.localInfo().catch((): LocalInfoContext => ({ paths: [] }));
+    let info: LocalInfoContext;
+    try {
+      info = await deps.localInfo();
+    } catch (error) {
+      throw new Error(`读取本机信息失败，不发送回复：${errorMessage(error)}`);
+    }
     const sanitized = sanitizeLocalInfo(text, info);
     let known: readonly string[] = [];
     try {
@@ -333,7 +361,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   /**
    * 处理一条群消息，返回要回群的文字；群在排队期间被停用或移除时返回 undefined（不回复）。
-   * 流程：核对群与小助理 → 找或建该群的会话 → 拼消息 → 投递并等这一轮结束 → 出站过滤。
+   * 流程：核对群与小助理 → 找或建该群的会话 → 拼消息 → 违规预检 → 投递并等这一轮结束 → 出站过滤。
    */
   async function processJob({ pluginId, message, dataDir }: Job): Promise<string | undefined> {
     const data = store.data();
@@ -380,11 +408,42 @@ export function createBotService(deps: BotServiceDeps): BotService {
       files
     );
 
-    // 3. 投递并等这一轮结束
+    // 3. 违规预检：违规或预检失败都不进会话、不执行；日志只记判定与群 id
+    const verdict = await precheck(currentSession, text);
+    if (verdict !== 'ok') {
+      log(`群 ${message.chatId} 的消息预检结果：${verdict}`);
+      return translate(verdict === 'violation' ? 'bots.replyViolation' : 'bots.replyUnavailable');
+    }
+
+    // 4. 投递并等这一轮结束
     const reply = await runRound(currentSession, text, images);
 
-    // 4. 出站过滤：含密钥不发原文，本机路径替换掉
+    // 5. 出站过滤：含密钥不发原文，本机路径替换掉
     return (await filterOutbound(reply)) ?? translate('bots.replyBlocked');
+  }
+
+  /**
+   * 用群会话的模型单独判一次（不带工具）。图片不送预检，由执行兜底兜底。
+   * 模型不支持、超时、报错或输出解析不了都返回 'failed'
+   */
+  async function precheck(sessionId: string, text: string): Promise<'ok' | 'violation' | 'failed'> {
+    try {
+      const result = await agentHost.completeText({
+        sessionId,
+        systemPrompt: PRECHECK_SYSTEM_PROMPT,
+        prompt: precheckPrompt(text),
+        maxTokens: PRECHECK_MAX_TOKENS,
+        timeoutMs: PRECHECK_TIMEOUT_MS,
+      });
+      if (!result.ok) {
+        log(`预检调用失败：${result.error}`);
+        return 'failed';
+      }
+      return parsePrecheck(result.text) ?? 'failed';
+    } catch (error) {
+      log(`预检调用失败：${errorMessage(error)}`);
+      return 'failed';
+    }
   }
 
   async function pump(): Promise<void> {
@@ -579,11 +638,29 @@ export function createBotService(deps: BotServiceDeps): BotService {
       void pump();
       return { accepted: true };
     },
-    setStatus(pluginId, status) {
-      statuses.set(pluginId, {
-        connected: status.connected,
-        ...(status.error ? { error: status.error.slice(0, MAX_BOT_STATUS_ERROR_CHARS) } : {}),
-      });
+    async setStatus(pluginId, status) {
+      const seq = (statusSeq.get(pluginId) ?? 0) + 1;
+      statusSeq.set(pluginId, seq);
+      let error: string | undefined;
+      if (status.error) {
+        // 连接器报错常带含 token 的 URL：密钥明文不进内存状态，也不到界面
+        const known = await deps.knownSecrets().catch((reason: unknown) => {
+          log(`读取已知密钥失败：${errorMessage(reason)}`);
+          return null;
+        });
+        // 读不到已知密钥就不展示原文（fail-closed）
+        error = known
+          ? redactSecrets(
+              status.error.replace(
+                URL_CREDENTIALS,
+                (_match, bot?: string, query?: string) => `${bot ?? query}${REDACTED_SECRET}`
+              ),
+              known
+            ).slice(0, MAX_BOT_STATUS_ERROR_CHARS)
+          : translate('bots.statusErrorHidden');
+      }
+      if (statusSeq.get(pluginId) !== seq) return;
+      statuses.set(pluginId, { connected: status.connected, ...(error ? { error } : {}) });
       deps.onChanged();
     },
     async pluginStarted(pluginId, permissions) {
@@ -596,9 +673,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
       if (!saved.ok) log(`插件 ${pluginId} 启动时创建小助理失败：${saved.error}`);
     },
     pluginStopped(pluginId) {
+      statusSeq.set(pluginId, (statusSeq.get(pluginId) ?? 0) + 1);
       if (statuses.delete(pluginId)) deps.onChanged();
     },
     async removePlugin(pluginId) {
+      statusSeq.set(pluginId, (statusSeq.get(pluginId) ?? 0) + 1);
       statuses.delete(pluginId);
       for (let index = queue.length - 1; index >= 0; index--) {
         if (queue[index]?.pluginId === pluginId) queue.splice(index, 1);

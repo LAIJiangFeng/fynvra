@@ -579,7 +579,7 @@ export const zhCN = {
     statusHint: '审批档位（Shift+Tab 切换）',
     ruleGated: '自动执行（规则把关）',
     ruleGatedHint: '渠道会话不会弹审批：每个操作都由固定规则直接放行或拒绝，不会卡住等你',
-    profileBadge: { triage: '分诊', restricted: '受限' },
+    profileBadge: { triage: '分诊', restricted: '受限', group: '群聊' },
     kinds: {
       command: '执行命令',
       'file-edit': '编辑文件',

@@ -55,7 +55,19 @@ const GIT_OPTIONS_WITH_VALUE = new Set([
 /** 命中的保护底线规则名；没有命中返回 undefined */
 export function protectedAction(command: string): string | undefined {
   for (const words of segments(command)) {
-    const hit = matchSegment(words);
+    const hit = matchSegment(words, matchGit);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/**
+ * 群会话（group 档位）一律拒绝的破坏性命令：递归删除、`git clean`（试运行除外）、`git reset --hard`、发布包、
+ * 强制推送与删除远端分支。普通 `git push` 不算。解析与 {@link protectedAction} 相同（宁可多拦）。
+ */
+export function groupForbiddenAction(command: string): string | undefined {
+  for (const words of segments(command)) {
+    const hit = matchSegment(words, matchGroupGit);
     if (hit) return hit;
   }
   return undefined;
@@ -75,7 +87,10 @@ function segments(command: string): string[][] {
     .filter((words) => words.length > 0);
 }
 
-function matchSegment(words: string[]): string | undefined {
+function matchSegment(
+  words: string[],
+  gitRule: (rest: string[], at: number) => string | undefined
+): string | undefined {
   const subcommands = new Set<number>();
   for (let index = 0; index < words.length; index++) {
     if (subcommands.has(index)) continue;
@@ -84,7 +99,7 @@ function matchSegment(words: string[]): string | undefined {
     if (program === 'git') {
       const at = gitSubcommandIndex(rest);
       if (at >= 0) subcommands.add(index + 1 + at);
-      const hit = matchGit(rest, at);
+      const hit = gitRule(rest, at);
       if (hit) return hit;
     } else if (SUBCOMMAND_HOSTS.has(program)) {
       subcommands.add(index + 1);
@@ -115,6 +130,34 @@ function matchGit(rest: string[], at: number): string | undefined {
   if (subcommand === 'push') return 'git push';
   if (subcommand === 'reset' && rest.slice(at + 1).some((word) => word === '--hard')) {
     return 'git reset --hard';
+  }
+  return undefined;
+}
+
+/** group 档位的 git 规则：push 只拦强推与删远端分支；clean 只放行试运行 */
+function matchGroupGit(rest: string[], at: number): string | undefined {
+  const subcommand = rest[at]?.toLowerCase();
+  const args = rest.slice(at + 1);
+  if (subcommand === 'reset' && args.some((word) => word === '--hard')) return 'git reset --hard';
+  if (subcommand === 'clean') {
+    const dryRun = args.some(
+      (word) => word === '--dry-run' || (/^-[a-z]+$/i.test(word) && word.includes('n'))
+    );
+    return dryRun ? undefined : 'git clean';
+  }
+  if (subcommand !== 'push') return undefined;
+  for (const word of args) {
+    const lower = word.toLowerCase();
+    if (
+      ['--force', '--delete', '--mirror', '--prune'].some((flag) => lower.startsWith(flag)) ||
+      // 短选项可以连写：-f、-d、-uf
+      (/^-[a-z0-9]+$/i.test(word) && /[fd]/.test(word)) ||
+      // `+main` 强推、`:main` 删除远端分支
+      word.startsWith('+') ||
+      word.startsWith(':')
+    ) {
+      return 'git push --force / --delete';
+    }
   }
   return undefined;
 }
