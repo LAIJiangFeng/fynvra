@@ -8,6 +8,7 @@ import {
   isRoleId,
   MAX_README_SIZE,
   MAX_SKILL_SIZE,
+  pathKey,
   validateRevoked,
   validateRole,
 } from './contract.mjs';
@@ -62,8 +63,8 @@ function loadSkills(roleDir, label, skills, errs) {
       else present.push(name);
     }
   }
-  const lower = skills.map((s) => s.toLowerCase());
-  const dupCase = skills.find((s, i) => skills[lower.indexOf(lower[i])] !== s);
+  const keys = skills.map(pathKey);
+  const dupCase = skills.find((s, i) => skills[keys.indexOf(keys[i])] !== s);
   if (dupCase) errs.push(`${label}/role.json: role.skills 中有只差大小写的技能 ${dupCase}`);
   for (const s of skills) {
     if (!present.includes(s)) errs.push(`${label}/skills/${s}: role.skills 引用了不存在的技能目录`);

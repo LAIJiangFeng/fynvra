@@ -194,6 +194,13 @@ test('插件来源', () => {
     'https://github.com/a/b.git',
     'local:abc',
     'market:Com.Example',
+    // 与客户端 parseRemotePluginSource 对齐：含空白、没有仓库路径
+    'git:https://github.com/a b/c.git',
+    'git:https://github.com/a/b.git\t',
+    'git:https://github.com/a/b.git#v 1',
+    'git:https://github.com',
+    'git:https://github.com/',
+    'git:https://github.com/#v1',
   ]) {
     rejects((_, x) => {
       x.plugins = [{ source }];
@@ -204,6 +211,7 @@ test('插件来源', () => {
     'npm:pi-foo',
     'npm:pi-foo@latest',
     'git:https://github.com/example/pi-bar.git',
+    'git:https://git.example.com:8443/x/y#v3',
     'market:com.example.foo-bar',
   ]) {
     assert.deepEqual(
@@ -400,6 +408,12 @@ test('技能文件名符合 Windows 限制：禁用字符、保留名、结尾�
     'a ',
     '.',
     '..',
+    // 与客户端 RESERVED_NAME 对齐：上标数字、CONIN$ / CONOUT$、保留名后跟空格
+    'COM¹',
+    'lpt³.txt',
+    'CONIN$',
+    'conout$.md',
+    'con .md',
   ];
   for (const n of bad) assert.ok(entryNameProblem(n), JSON.stringify(n));
   const ok = [
@@ -597,6 +611,46 @@ test('包内路径转小写后相同时完整校验报错（开尔文符号 U+21
       `${a} 与 ${b} 应当冲突：\n${errs.join('\n')}`
     );
   }
+});
+
+test('重名按客户端口径：NFC 规整后转大写（σ / ς、NFC / NFD）', (t) => {
+  const nfc = '\u00e9.md';
+  const nfd = 'e\u0301.md';
+  assert.equal(caseConflicts(['skills/a/σ.md', 'skills/a/ς.md']).length, 1);
+  assert.equal(caseConflicts([`skills/a/${nfc}`, `skills/a/${nfd}`]).length, 1);
+  assert.equal(caseConflicts([`skills/${nfc}/x`, `skills/${nfd}/y`]).length, 1);
+  // 开尔文符号经 NFC 规整成 K，仍与 k 冲突
+  assert.equal(caseConflicts(['skills/a/\u212a.md', 'skills/a/k.md']).length, 1);
+  // 文件系统能让两者并存时走一遍完整校验
+  for (const [a, b] of [
+    ['σ.md', 'ς.md'],
+    [nfc, nfd],
+  ]) {
+    const { root, roleDir } = makeRegistry();
+    const demo = join(roleDir, 'skills', 'demo');
+    writeFileSync(join(demo, a), 'a');
+    writeFileSync(join(demo, b), 'b');
+    if (readdirSync(demo).length !== 3) {
+      t.diagnostic(`当前文件系统把 ${a} 和 ${b} 视为同名，跳过完整校验`);
+      continue;
+    }
+    assert.ok(
+      loadRoles(root).errors.some((e) => /只差大小写/.test(e)),
+      `${a} / ${b}`
+    );
+  }
+});
+
+test('技能目录名不合法时带上具体原因', () => {
+  rejects((_, x) => {
+    x.skills = ['demo', 'con'];
+  }, /技能目录名不合法 "con"：.*Windows 保留名/);
+  rejects((_, x) => {
+    x.skills = ['demo', 'a.'];
+  }, /技能目录名不合法 "a\."：.*以 \. 或空格结尾/);
+  rejects((_, x) => {
+    x.skills = ['demo', 'a/b'];
+  }, /技能目录名不合法 "a\/b"：只能含/);
 });
 
 test('预发布标识每段不能为空', () => {

@@ -32,20 +32,23 @@ export const MAX_ZIP_ENTRIES = 20_000;
 export const MAX_INDEX_BYTES = 2 * 1024 * 1024;
 const MAX_LIST = 50;
 
-// Windows 保留设备名，不分大小写，带扩展名也算（con.md 同样写不出来）
-const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+// Windows 保留设备名，不分大小写，带扩展名或名字后跟空格也算（con.md、con .md 同样写不出来）；与客户端 RESERVED_NAME 一致
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i;
 
 // 包内文件名或目录名的问题：客户端要在 Windows 上写盘，NTFS 禁用字符、保留名、结尾的点或空格都会写入失败或重名
 export function entryNameProblem(name) {
   if (/[\\:*?"<>|]/.test(name) || CONTROL_RE.test(name))
     return '文件名或目录名不能含 \\ : * ? " < > | 或控制字符';
   if (WIN_RESERVED_RE.test(name))
-    return '文件名或目录名不能是 Windows 保留名（CON、PRN、AUX、NUL、COM1–9、LPT1–9）';
+    return '文件名或目录名不能是 Windows 保留名（CON、PRN、AUX、NUL、CONIN$、CONOUT$、COM1–9、COM¹²³、LPT1–9、LPT¹²³）';
   if (/[. ]$/.test(name)) return '文件名或目录名不能以 . 或空格结尾';
   return null;
 }
 
-// 包内路径（含各级目录）转小写后的冲突：Windows 客户端不分大小写，会报 duplicate-entry 或写坏文件
+// 不分大小写比较路径用的键：NFC 规整后转大写，与客户端 rolePackagePathKey 一致（σ / ς、NFC / NFD 也算重名）
+export const pathKey = (p) => p.normalize('NFC').toUpperCase();
+
+// 包内路径（含各级目录）按 pathKey 的冲突：Windows 客户端不分大小写，会报 duplicate-entry 或写坏文件
 // 返回冲突描述数组，如 ['skills/a/Notes.md 与 skills/a/notes.md']
 export function caseConflicts(paths) {
   const seen = new Map();
@@ -54,7 +57,7 @@ export function caseConflicts(paths) {
     const segs = p.split('/');
     for (let i = 1; i <= segs.length; i++) {
       const sub = segs.slice(0, i).join('/');
-      const key = sub.toLowerCase();
+      const key = pathKey(sub);
       const prev = seen.get(key);
       if (prev === undefined) seen.set(key, sub);
       else if (prev !== sub) {
@@ -236,7 +239,11 @@ export function checkPluginSource(src) {
   if (src.startsWith('git:')) {
     const e = [];
     checkHttps(e, 'x', src.slice(4));
-    return e.length ? `git 地址必须是 https:// 且不超过 500 字符：${src}` : null;
+    if (e.length) return `git 地址必须是 https:// 且不超过 500 字符：${src}`;
+    // 客户端 parseRemotePluginSource 拒绝含空白的来源，也拒绝没有仓库路径的地址
+    if (/[\s\0]/.test(src)) return `git 地址不能含空白字符：${JSON.stringify(src)}`;
+    if (new URL(src.slice(4)).pathname.length <= 1) return `git 地址缺少仓库路径：${src}`;
+    return null;
   }
   return `来源只能是 market:、npm: 或 git:https://（当前 ${JSON.stringify(src)}）`;
 }
@@ -295,7 +302,11 @@ export function validateRole(r, dirName) {
   if (role.model !== undefined) checkModel(errs, `${rw}.model`, role.model);
   if (role.skills !== undefined) {
     checkList(errs, `${rw}.skills`, role.skills, MAX_LIST, (s, iw) => {
-      if (!isSkillDir(s)) errs.push(`${iw}: 技能目录名不合法 ${JSON.stringify(s)}`);
+      if (isSkillDir(s)) return;
+      const why =
+        (typeof s === 'string' && SKILL_DIR_RE.test(s) && entryNameProblem(s)) ||
+        '只能含字母、数字、. _ -，长度 1–64';
+      errs.push(`${iw}: 技能目录名不合法 ${JSON.stringify(s)}：${why}`);
     });
   }
   if (role.mcpServers !== undefined) {
