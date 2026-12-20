@@ -1,18 +1,41 @@
-import type { Bot } from '@fynvra/core';
+import type { Bot, BotChat } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
+import type { SessionSummary } from '@shared/types/chat';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
 import { BotsSection } from './BotsSection';
+import { knownBotIds, workspaceSessions } from './botView';
 
-const data = vi.hoisted(() => ({ view: null as BotsView | null }));
+type Row = { session: SessionSummary; title?: string };
+
+const data = vi.hoisted(() => ({
+  view: null as BotsView | null,
+  expanded: {} as Record<string, boolean>,
+  workspaces: [] as Array<{ id: string; name: string }>,
+  lists: {} as Record<string, SessionSummary[]>,
+  botIds: null as ReadonlySet<string> | null,
+  loadSessions: vi.fn(async (_workspaceId: string) => {}),
+  rows: [] as Row[],
+  owns: null as ((sessionId: string) => boolean) | null,
+}));
+// 服务端渲染不跑 effect：改成渲染时就地执行，用来验证展开 Bot 时的补加载
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useEffect: (effect: () => void) => {
+      effect();
+    },
+  };
+});
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 // 真实的 store 模块加载时会碰 window.fynvra：只给分区读到的字段
 vi.mock('@/stores/bots', () => {
   const state = () => ({
     view: data.view,
     error: null,
-    expanded: {},
+    expanded: data.expanded,
     toggle: () => {},
     refresh: async () => {},
   });
@@ -27,28 +50,37 @@ vi.mock('@/stores/roles', () => {
   return { useRolesStore };
 });
 vi.mock('@/stores/workspaces', () => {
-  const state = { workspaces: [{ id: 'ws', name: 'repo' }], selectedId: 'ws' };
-  const useWorkspacesStore = (select: (value: typeof state) => unknown) => select(state);
-  useWorkspacesStore.getState = () => state;
+  const state = () => ({ workspaces: data.workspaces, selectedId: 'ws' });
+  const useWorkspacesStore = (select: (value: ReturnType<typeof state>) => unknown) =>
+    select(state());
+  useWorkspacesStore.getState = state;
   return { useWorkspacesStore };
 });
 vi.mock('@/stores/sessions', () => {
-  const state = {
-    sessionsByWorkspace: {},
+  const state = () => ({
+    sessionsByWorkspace: data.lists,
     workspaceId: 'ws',
     activeSessionId: null,
-    loadSessions: async () => {},
+    loadSessions: data.loadSessions,
     selectSession: async () => {},
-  };
-  const useSessionsStore = (select: (value: typeof state) => unknown) => select(state);
-  useSessionsStore.getState = () => state;
+  });
+  const useSessionsStore = (select: (value: ReturnType<typeof state>) => unknown) =>
+    select(state());
+  useSessionsStore.getState = state;
   return { useSessionsStore, selectStatusOf: () => () => 'idle' };
 });
+// 会话行和删除确认框来自工作区会话列表（另有用例）：这里只记下 Bot 分区交给它们的参数
 vi.mock('@/components/chat/SessionList', () => ({
-  SessionRow: () => null,
-  BulkRemoveDialog: () => null,
+  SessionRow: (props: Row) => {
+    data.rows.push(props);
+    return null;
+  },
+  BulkRemoveDialog: ({ owns }: { owns: (sessionId: string) => boolean }) => {
+    data.owns = owns;
+    return null;
+  },
 }));
-vi.mock('./useBotIds', () => ({ useBotIds: () => null }));
+vi.mock('./useBotIds', () => ({ useBotIds: () => data.botIds }));
 vi.mock('./BotDialog', () => ({ BotDialog: () => null }));
 vi.mock('./BotGroupsDialog', () => ({ BotGroupsDialog: () => null }));
 
@@ -56,9 +88,34 @@ const HINT = translatorOf('zh-CN')('bots.noWorkspace');
 const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general', builtin: true };
 const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'general' };
 
-function render(bots: Bot[]): string {
-  data.view = { bots, chats: [], candidates: [], connectors: [] };
-  return renderToStaticMarkup(<BotsSection />);
+function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id,
+    workspaceId: 'ws',
+    roleId: 'general',
+    title: id,
+    cwd: '/repo',
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+    approvalMode: 'auto-edits',
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  data.expanded = {};
+  data.workspaces = [{ id: 'ws', name: 'repo' }];
+  data.lists = {};
+  data.botIds = null;
+  data.loadSessions.mockClear();
+  data.rows = [];
+  data.owns = null;
+});
+
+function render(bots: Bot[], chats: BotChat[] = [], Section = BotsSection): string {
+  data.view = { bots, chats, candidates: [], connectors: [] };
+  return renderToStaticMarkup(<Section />);
 }
 
 describe('Bot 分区：小助理没选工作区的提示', () => {
@@ -71,5 +128,83 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
 
   it('小助理选了工作区后不再提示', () => {
     expect(render([{ ...assistant, workspaceId: 'ws' }, custom])).not.toContain(HINT);
+  });
+});
+
+describe('Bot 分区：展开后的会话', () => {
+  const chat = { pluginId: 'p', chatId: 'c' };
+  const plain = session('plain');
+  const mine = session('mine', { bot: { id: 'b1' } });
+  const orphan = session('orphan', { bot: { id: 'gone' } });
+  const group = session('group', { bot: { id: 'assistant', chat } });
+
+  it('展开的 Bot 用会话行列出它在各工作区的会话，最近的在前；群会话按群名显示，群已移除时用会话标题', () => {
+    data.lists = {
+      ws: [
+        plain,
+        session('older', { bot: { id: 'b1' }, updatedAt: 1 }),
+        session('known', { bot: { id: 'assistant', chat }, updatedAt: 3 }),
+        session('removed', {
+          bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'gone' } },
+          updatedAt: 2,
+        }),
+      ],
+      old: [session('newer', { workspaceId: 'old', bot: { id: 'b1' }, updatedAt: 5 })],
+    };
+    data.expanded = { assistant: true, b1: true };
+    render([assistant, custom], [{ ...chat, type: 'group', title: '研发群', active: true }]);
+    expect(data.rows.map((row) => [row.session.id, row.title])).toEqual([
+      ['known', '研发群'],
+      ['removed', 'removed'],
+      ['newer', 'newer'],
+      ['older', 'older'],
+    ]);
+  });
+
+  it('删除确认框只开一个：Bot 分区接管的未归档会话恰好是工作区列表不显示的（Bot 列表读到前后都是）', () => {
+    const list = [plain, mine, orphan, group];
+    data.lists = { ws: list };
+    const owned = () => list.filter((item) => data.owns?.(item.id)).map((item) => item.id);
+    for (const botIds of [knownBotIds([assistant, custom]), null]) {
+      data.botIds = botIds;
+      render([assistant, custom]);
+      const shown = workspaceSessions(list, botIds).map((item) => item.id);
+      expect(owned()).toEqual(list.map((item) => item.id).filter((id) => !shown.includes(id)));
+    }
+    data.botIds = knownBotIds([assistant, custom]);
+    render([assistant, custom]);
+    expect(owned()).toEqual(['mine', 'group']);
+  });
+
+  // 放在最后：补加载的标记是模块级的（整个应用只做一次），这里换一份新加载的模块
+  it('首次展开时补加载还没加载过的工作区，只加载一次；工作区还没读到时等读到再加载，加载失败不重试', async () => {
+    vi.resetModules();
+    const { BotsSection: Fresh } = await import('./BotsSection');
+    const loads = (workspaceId: string) =>
+      data.loadSessions.mock.calls.filter(([id]) => id === workspaceId).length;
+    data.lists = { ws: [] };
+    data.workspaces = [];
+
+    render([custom], [], Fresh);
+    expect(data.loadSessions).not.toHaveBeenCalled();
+
+    // 展开了，但工作区列表还没读到
+    data.expanded = { b1: true };
+    render([custom], [], Fresh);
+    expect(data.loadSessions).not.toHaveBeenCalled();
+
+    // 读到后补加载没加载过的；已加载过的 ws 不重拉
+    data.workspaces = [
+      { id: 'ws', name: 'repo' },
+      { id: 'old', name: 'old' },
+      { id: 'other', name: 'other' },
+    ];
+    render([custom], [], Fresh);
+    expect([loads('ws'), loads('old'), loads('other')]).toEqual([0, 1, 1]);
+
+    // 加载失败（列表里仍没有 old / other），再渲染也不重试
+    render([custom], [], Fresh);
+    render([custom], [], Fresh);
+    expect([loads('ws'), loads('old'), loads('other')]).toEqual([0, 1, 1]);
   });
 });
