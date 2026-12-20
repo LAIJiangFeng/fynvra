@@ -1,0 +1,42 @@
+# PR 检查：校验角色、不签名地构建、生成审核报告。
+# 只用 pull_request（不用 pull_request_target），只读权限，不引用任何 secret。
+name: check
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 校验角色
+        run: node scripts/validate.mjs
+
+      - name: 脚本自测
+        run: node --test "scripts/**/*.test.mjs"
+
+      - name: 构建（不签名）
+        run: node scripts/build.mjs --out .build --commit "$GITHUB_SHA"
+
+      - name: 审核报告
+        if: always()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # 只报告本 PR 改动到的角色
+          ids=$(git diff --name-only "origin/$BASE_REF...HEAD" -- roles/ | cut -d/ -f2 | sort -u)
+          if [ -n "$ids" ]; then
+            node scripts/scan.mjs $ids
+          else
+            echo "本 PR 没有改动角色。" >> "$GITHUB_STEP_SUMMARY"
+          fi

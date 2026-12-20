@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from './lib/build.mjs';
+import { makeRegistry, ROLE_ID, tmp, validRole } from './lib/fixture.mjs';
+import { sha256 } from './lib/sign.mjs';
+import { verifyDist } from './lib/verify.mjs';
+import { readZip } from './lib/zip.mjs';
+
+const SCRIPTS = dirname(fileURLToPath(import.meta.url));
+const C1 = '1'.repeat(40);
+const C2 = '2'.repeat(40);
+const readIndex = (dir) => JSON.parse(readFileSync(join(dir, 'roles-index.json'), 'utf8'));
+
+test('同样内容两次构建的包字节相同，包内只有 role.json 和 skills/', () => {
+  const { root } = makeRegistry();
+  const a = build({ root, out: tmp(), commit: C1 }).index;
+  const b = build({ root, out: tmp(), commit: C1, now: new Date(Date.now() + 5000) }).index;
+  const pa = a.roles[0].versions[0].package;
+  assert.equal(pa.sha256, b.roles[0].versions[0].package.sha256);
+  assert.equal(pa.path, `packages/${ROLE_ID}/1.0.0.zip`);
+  assert.equal(a.roles[0].versions[0].readme.path, `readme/${ROLE_ID}/1.0.0.md`);
+  assert.equal(a.sequence, 1);
+
+  const out = tmp();
+  build({ root, out, commit: C1 });
+  const entries = readZip(readFileSync(join(out, pa.path))).map((e) => e.path);
+  assert.deepEqual(entries, ['role.json', 'skills/demo/SKILL.md']);
+});
+
+test('sequence 递增、历史版本保留、已删除角色保留、revoked 写进索引', () => {
+  const { root, writeRole } = makeRegistry();
+  const d1 = tmp();
+  build({ root, out: d1, commit: C1 });
+
+  const r2 = validRole();
+  r2.version = '1.1.0';
+  r2.changelog = '第二版';
+  writeRole(r2);
+  writeFileSync(
+    join(root, 'revoked.json'),
+    JSON.stringify([{ id: ROLE_ID, versions: ['1.0.0'], reason: '有缺陷' }])
+  );
+  const d2 = tmp();
+  const idx2 = build({ root, out: d2, prev: d1, commit: C2 }).index;
+  assert.equal(idx2.sequence, 2);
+  const vs = idx2.roles[0].versions;
+  assert.deepEqual(
+    vs.map((v) => [v.version, v.commit]),
+    [
+      ['1.1.0', C2],
+      ['1.0.0', C1],
+    ]
+  );
+  // 旧版本的包与 publishedAt 原样保留
+  const old = readIndex(d1).roles[0].versions[0];
+  assert.deepEqual(vs[1], old);
+  assert.equal(sha256(readFileSync(join(d2, old.package.path))), old.package.sha256);
+  assert.deepEqual(idx2.revoked, [{ id: ROLE_ID, versions: ['1.0.0'], reason: '有缺陷' }]);
+
+  // 角色从 roles/ 删除后，上一版的条目和文件照样保留
+  const empty = tmp();
+  writeFileSync(join(empty, 'revoked.json'), '[]');
+  const d3 = tmp();
+  const idx3 = build({ root: empty, out: d3, prev: d2, commit: C2 }).index;
+  assert.equal(idx3.sequence, 3);
+  assert.deepEqual(idx3.roles, idx2.roles);
+  assert.deepEqual(idx3.revoked, []);
+});
+
+test('同一版本号内容不同时构建失败，内容相同时复用原包', () => {
+  const { root, roleDir } = makeRegistry();
+  const d1 = tmp();
+  const idx1 = build({ root, out: d1, commit: C1 }).index;
+  const idx2 = build({ root, out: tmp(), prev: d1, commit: C2 }).index;
+  assert.deepEqual(idx2.roles[0].versions, idx1.roles[0].versions);
+
+  writeFileSync(join(roleDir, 'skills', 'demo', 'SKILL.md'), '# 改过了\n');
+  assert.throws(() => build({ root, out: tmp(), prev: d1, commit: C2 }), /内容不同/);
+});
+
+test('签名往返：gen-key、构建签名后 verify 通过，改一个字节后失败', () => {
+  const keys = tmp();
+  execFileSync(process.execPath, [join(SCRIPTS, 'gen-key.mjs'), '--out', keys]);
+  const priv = readFileSync(join(keys, 'fynvra-role-index-signing-key.pem'), 'utf8');
+  const pubFile = join(keys, 'role-index-public.pem');
+  assert.match(priv, /BEGIN PRIVATE KEY/);
+  assert.match(readFileSync(pubFile, 'utf8'), /BEGIN PUBLIC KEY/);
+
+  const { root } = makeRegistry();
+  const out = tmp();
+  // 走 CLI，覆盖「环境变量里有私钥时签名」
+  const run = spawnSync(
+    process.execPath,
+    [join(SCRIPTS, 'build.mjs'), '--root', root, '--out', out, '--commit', C1],
+    { env: { ...process.env, FYNVRA_ROLE_INDEX_SIGNING_KEY: priv }, encoding: 'utf8' }
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const sig = readFileSync(join(out, 'roles-index.json.sig'), 'utf8');
+  assert.equal(Buffer.from(sig.trim(), 'base64').length, 64);
+
+  const verify = (dist) =>
+    spawnSync(
+      process.execPath,
+      [join(SCRIPTS, 'verify.mjs'), '--dist', dist, '--public-key', pubFile],
+      { encoding: 'utf8' }
+    );
+  assert.equal(verify(out).status, 0, verify(out).stderr);
+
+  // 改索引一个字节：验签失败
+  const idxFile = join(out, 'roles-index.json');
+  const bytes = readFileSync(idxFile);
+  const bad = Buffer.from(bytes);
+  bad[bad.length - 2] ^= 1;
+  writeFileSync(idxFile, bad);
+  assert.notEqual(verify(out).status, 0);
+  writeFileSync(idxFile, bytes);
+
+  // 改包一个字节：sha256 核对失败
+  const pkg = join(out, readIndex(out).roles[0].versions[0].package.path);
+  const zip = readFileSync(pkg);
+  zip[0] ^= 1;
+  writeFileSync(pkg, zip);
+  const pub = readFileSync(pubFile, 'utf8');
+  assert.ok(verifyDist(out, pub).errors.some((e) => /sha256/.test(e)));
+});
+
+test('没有私钥时只构建不签名', () => {
+  const { root } = makeRegistry();
+  const out = tmp();
+  const env = { ...process.env };
+  delete env.FYNVRA_ROLE_INDEX_SIGNING_KEY;
+  const run = spawnSync(
+    process.execPath,
+    [join(SCRIPTS, 'build.mjs'), '--root', root, '--out', out, '--commit', C1],
+    { env, encoding: 'utf8' }
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /未签名/);
+  assert.throws(() => readFileSync(join(out, 'roles-index.json.sig')));
+});

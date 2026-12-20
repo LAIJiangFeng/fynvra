@@ -1,0 +1,165 @@
+# Fynvra 角色注册表
+
+这是 Fynvra 角色市场的注册表。Fynvra 的「设置 → 角色 → 市场」从这里读取角色列表并安装。结构和发布流程参照插件注册表 `fynvra-plugins`，但两者互相独立。
+
+> **现状**：暂时放在 Fynvra 项目里的 `fynvra-roles/` 目录下，以后整个目录搬到单独的 GitHub 仓库（下文的路径都相对本目录，搬过去后就是仓库根目录）。校验、构建、签名、验签、扫描脚本和 CI 工作流已经就绪；`.github/workflows/` 要搬到独立仓库后才会生效。仓库建好后，要把仓库地址和签名公钥填进 Fynvra 客户端的角色市场配置；在此之前，Fynvra 里的角色市场显示「暂未开放」。
+
+## 目录结构
+
+```
+roles/<市场 id>/role.json          角色配置（不含作者本机的角色 id）
+roles/<市场 id>/skills/<目录>/      打包进来的技能（每个技能一个目录，含 SKILL.md）
+roles/<市场 id>/README.md          可选：角色说明
+revoked.json                       撤回列表
+keys/role-index-public.pem         签名公钥（第一次发布前提交，publish 工作流用它验签）
+scripts/                           validate / build / verify / gen-key / scan（只用 Node 22+ 内置模块）
+.github/workflows/                 check.yml（PR 检查）、publish.yml（发布）
+```
+
+角色目录里只允许 `role.json`、`README.md` 和 `skills/`，其他文件会被校验拒绝。示例见 `roles/example-reviewer-000001/`。
+
+CI 的构建产物写入 `dist` 分支：
+
+```
+roles-index.json                   角色索引
+roles-index.json.sig               对 roles-index.json 原始字节的 Ed25519 签名（base64，一行）
+packages/<市场 id>/<版本>.zip       角色包（role.json + skills/）
+readme/<市场 id>/<版本>.md          角色说明
+```
+
+## 市场 id
+
+- 格式 `^[a-z0-9]+(-[a-z0-9]+)*-[0-9a-f]{6}$`，总长不超过 64，例如 `fullstack-dev-3f9a1c`、`role-3f9a1c`。
+- 市场 id 不使用作者本机的角色 id。第一次从 Fynvra 发布时自动生成，格式为 `<名称 slug>-<6 位随机十六进制>`；名称规整后为空（比如纯中文）时用 `role-<随机>`。同一个角色以后再发布沿用这个 id，作为新版本。
+- 使用者安装时，由他自己给本机的角色定 id：默认按名称自动生成，可以修改。
+
+## role.json
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "id": "fullstack-dev-3f9a1c",          // 市场 id，必须和目录名一致
+  "version": "1.0.0",                    // x.y.z[-pre]
+  "name": "全栈开发工程师",               // 1–60 字符
+  "description": "一句话用途",            // 0–1000 字符
+  "author": "GitHub 用户名",              // 1–100 字符
+  "changelog": "这个版本的说明",          // 0–2000 字符
+  "role": {
+    "systemPrompt": "……",                // 可选，UTF-8 不超过 64 KB
+    "tools": "all",                      // all | readonly | orchestrator，原样安装
+    "approvalMode": "auto-edits",        // supervised | auto-edits | full，原样安装，不改不降
+    "model": { "modelId": "claude-opus-5-5", "thinking": "high" }, // 可选，不写 providerId
+    "skills": ["frontend-review"],       // 对应 skills/ 下的目录名，一一对应
+    "mcpServers": [
+      { "name": "playwright", "transport": "stdio", "command": "npx", "args": ["-y", "@playwright/mcp@latest"], "envKeys": [] },
+      { "name": "context7", "transport": "http", "url": "https://mcp.context7.com/mcp", "headerKeys": ["CONTEXT7_API_KEY"] }
+    ],
+    "plugins": [
+      { "source": "market:com.example.foo" },
+      { "source": "npm:pi-foo@1.2.3" },
+      { "source": "git:https://github.com/example/pi-bar.git" }
+    ]
+  }
+}
+```
+
+要点（完整规则见 `scripts/lib/contract.mjs`）：
+
+- **任何一层出现未知字段都直接报错**，用来挡住误带进来的密钥值。`providerId`、`instructionFileId`、`env`、`headers` 以及作者本机的角色 id 都不允许出现。
+- `thinking` 取 `off | minimal | low | medium | high | xhigh | max`，或 `effort:<名称>`。
+- 技能、MCP、插件各最多 50 个，不重复。技能目录名匹配 `^[A-Za-z0-9._-]{1,64}$`。
+- MCP `stdio`：`command` 只能是 `npx` 或 `uvx` 本身；`args` 最多 50 个、每个不超过 500 字符，不能是本机路径（以 `.` `/` `\` `~` 开头、含盘符、以 `file:` 开头）；不能有 `url`、`headerKeys`。
+- MCP `http` / `sse`：`url` 是不超过 500 字符的 `https://` 地址；不能有 `command`、`args`、`envKeys`。
+- `envKeys` / `headerKeys` 只写键名，匹配 `^[A-Za-z_][A-Za-z0-9_-]{0,127}$`，同一服务器内不重复。
+- 插件 `source` 只能是 `market:<插件市场 id>`、`npm:<包名>[@<版本或标签>]` 或 `git:https://…`（可带 `#<ref>`）。
+- 每个技能目录必须含 `SKILL.md`，整个目录不超过 5 MB，不能有符号链接。`README.md` 不超过 256 KB。
+
+## 什么样的角色能发布
+
+Fynvra 发布前会先检查一遍，PR 检查时再按同样的规则查一遍。**只要有一项不满足就不能发布**，并说明是哪一项。
+
+| 引用 | 能发布的条件 | 包里写什么 |
+| --- | --- | --- |
+| 技能 | 本机技能目录存在，单个不超过 5 MB | 原样打包进 `skills/` |
+| MCP | stdio 且命令是 `npx` / `uvx`，包名参数不是本机路径；或 http / sse 且地址以 `https://` 开头 | 名称、传输方式、命令、参数、地址；env / headers **只写键名，不写值** |
+| 插件 | 插件市场的插件、npm 包，或 https 的 git 仓库 | 来源（含版本） |
+| 模型 | 可选 | 只写 `modelId` 和 `thinking` |
+| 本地插件、本地路径的 MCP、全局指令文件 | **不能发布** | — |
+
+提示词、工具策略和审批档位原样发布、原样安装。
+
+## roles-index.json
+
+`dist` 分支根目录的索引，客户端读取它和 `roles-index.json.sig`，用内置公钥验签后再使用：
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "sequence": 12,                        // 正整数，每次发布加 1；客户端拒绝比见过的最大值小的索引（防回滚）
+  "generatedAt": "2026-12-20T03:10:00.000Z",
+  "roles": [
+    {
+      "id": "fullstack-dev-3f9a1c",
+      "name": "全栈开发工程师",           // name / description / author 取 roles/ 里的当前内容
+      "description": "一句话用途",
+      "author": "someone",
+      "versions": [                      // 按版本从新到旧排列
+        {
+          "version": "1.0.0",
+          "commit": "<40 位 hex>",        // 这个版本合并进 main 时的 commit
+          "changelog": "……",
+          "publishedAt": "2026-12-20T03:10:00.000Z",
+          "package": { "path": "packages/fullstack-dev-3f9a1c/1.0.0.zip", "sha256": "<64 位小写 hex>", "size": 12345 },
+          "readme": { "path": "readme/fullstack-dev-3f9a1c/1.0.0.md", "sha256": "<64 位小写 hex>", "size": 678 } // 可选
+        }
+      ]
+    }
+  ],
+  "revoked": [{ "id": "fullstack-dev-3f9a1c", "versions": ["1.0.0"], "reason": "……" }] // versions 也可以是 "all"
+}
+```
+
+- 文件路径只含 `[A-Za-z0-9._/-]`，不以 `/` 开头，不含 `..`，没有空段。
+- 角色包根目录只有 `role.json` 和 `skills/<目录>/…`，不超过 50 MB。包是确定性的：同样的内容打出来字节完全相同。
+- 已发布的版本永远保留原包和原 `publishedAt`；从 `roles/` 删掉的角色也照样保留在索引里，下架请用 `revoked.json`。
+
+## 脚本
+
+都在本目录下运行，只需要 Node 22+，没有 npm 依赖。
+
+| 命令 | 作用 |
+| --- | --- |
+| `node scripts/validate.mjs [--root <dir>]` | 按契约校验 `roles/*/` 和 `revoked.json`；出错时逐条列出「文件: 原因」，退出码非 0 |
+| `node scripts/build.mjs --out <dir> [--prev <上一版 dist>] [--commit <sha>] [--root <dir>]` | 生成 `roles-index.json`、`packages/`、`readme/`。传 `--prev` 时保留上一版的全部版本，`sequence` 取上一版加 1；同一版本号内容不同时失败。`--commit` 缺省用 `git rev-parse HEAD`。环境变量 `FYNVRA_ROLE_INDEX_SIGNING_KEY`（PKCS8 PEM）存在时写 `roles-index.json.sig`，否则只构建不签名 |
+| `node scripts/verify.mjs --dist <dir> --public-key <pem>` | 用 SPKI 公钥验签，检查索引符合契约，核对每个文件的 sha256 和大小 |
+| `node scripts/gen-key.mjs [--out <dir>]` | 生成 Ed25519 密钥对：私钥 `fynvra-role-index-signing-key.pem`（PKCS8）和公钥 `role-index-public.pem`（SPKI），默认写到 `~/.fynvra-signing/`，不覆盖已有文件 |
+| `node scripts/scan.mjs [--root <dir>] [市场 id ...]` | 生成审核报告（名称、版本、工具策略、审批档位、提示词长度、技能大小、MCP 命令 / 地址与键名、插件来源），写入 `$GITHUB_STEP_SUMMARY`，没有该变量时打印出来 |
+| `node --test "scripts/**/*.test.mjs"` | 脚本自测 |
+
+本地试构建：`node scripts/build.mjs --out .build`（`.build/` 已被 `.gitignore` 忽略）。
+
+## 发布流程
+
+- **作者**：在 Fynvra 的「设置 → 角色」里，点角色的「…」→「发布到市场」，填写版本号（默认是上次版本的补丁号 +1）和更新说明。检查通过后，Fynvra 用本机的 `gh` fork 注册表仓库、提交 `roles/<市场 id>/`、开 PR，并把 PR 链接返回给作者。本机要先装好 `gh` 并登录。
+- **PR 检查**（`check.yml`）：CI 校验条目、按上面的规则复查、不签名地打包，并在运行的 Summary 页生成扫描报告。扫描只作参考，是否上架由维护者人工审核决定，重点看提示词、MCP 命令、插件来源和审批档位。
+- **合并到 main**（`publish.yml`）：构建全部版本、签名索引、用公钥验证后写入 `dist` 分支。已发布的版本直接复用原来的包；同一个版本号内容不同时，构建失败。
+- **第一次发布前**要做这些事：
+  - 用 `node scripts/gen-key.mjs` 生成签名密钥；
+  - 把私钥设为仓库 secret `FYNVRA_ROLE_INDEX_SIGNING_KEY`；
+  - 把公钥提交为 `keys/role-index-public.pem`；
+  - 在 Settings → Actions → General 里把 Workflow permissions 设为 **Read and write**。
+
+  最后把公钥内置进 Fynvra 客户端。
+
+## 撤回
+
+在 `revoked.json` 里追加一条 `{ "id": "...", "versions": ["1.2.0"]（或 "all"）, "reason": "..." }`（`reason` 不超过 200 字符），合并后 CI 会重新签名发布。
+
+## 安装（使用者）
+
+Fynvra → 设置 → 角色 → 市场，找到角色后点「安装」：
+
+- 填写本机的角色 id（默认自动生成）；
+- 填写 MCP 需要的 env / header 的值；
+- 确认后，Fynvra 依次安装技能、MCP 和插件，本机已有的直接复用；
+- 装好的角色出现在角色列表里，可以直接用，也可以点「用于 Bot」挂到某个 Bot 上。
