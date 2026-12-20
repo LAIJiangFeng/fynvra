@@ -366,6 +366,8 @@ export function registerSessionHandlers(
 
   // 只拦用户经 IPC 发的：send_to_worker / reject_work 走 launcher，不受影响
   const retryBlocked = (sessionId: string): string | undefined => {
+    // 小助理的群会话只接群消息，桌面端只读
+    if (host().get(sessionId)?.bot?.chat) return translate('bots.groupSessionReadOnly');
     const failed = getOrchestrationRegistry().retryRequired(sessionId);
     return failed && translate('sessions.workerRetryRequired', { title: failed.title });
   };

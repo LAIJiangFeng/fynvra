@@ -472,4 +472,17 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     captureUnavailable: 'Page screenshot is unavailable right now; ensure the preview is loaded',
     actionFailed: 'Browser action failed: {error}',
   },
+  bots: {
+    invalid: 'Invalid Bot arguments',
+    notFound: 'Bot not found',
+    builtinUndeletable: "The built-in assistant can't be deleted",
+    noWorkspace: 'Choose a workspace for this Bot first',
+    roleMissing: "This Bot's role was deleted; choose a role again",
+    chatNotFound: 'Chat not found',
+    groupSessionReadOnly:
+      "This is the assistant's group chat session; it only takes chat messages and can't be sent to from the desktop",
+    saveFailed: 'Failed to save Bot data: {error}',
+    replyFailed: 'Sorry, this message could not be handled. Please try again later.',
+    replyBlocked: 'The reply may contain a secret and was blocked.',
+  },
 };

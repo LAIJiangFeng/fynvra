@@ -79,6 +79,46 @@ export interface SessionRef {
   parentSessionId?: string;
   /** 会话档位：只由 Main 写入，缺省为普通会话。 */
   profile?: SessionProfile;
+  /** 会话所属的 Bot：只由 Main 写入；缺省为普通会话。 */
+  bot?: SessionBotRef;
+}
+
+/** 会话的 Bot 归属：`chat` 只有内置小助理的群会话才有（每个群 / 私聊一个会话）。 */
+export interface SessionBotRef {
+  id: string;
+  chat?: { pluginId: string; chatId: string };
+}
+
+/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`builtin` 只有内置小助理有。 */
+export interface Bot {
+  id: string;
+  /** 显示名，1–40 字符（只在 Fynvra 里显示）。 */
+  name: string;
+  roleId: string;
+  /** 没有工作区时不能开会话（小助理不接群消息）。 */
+  workspaceId?: string;
+  builtin?: true;
+}
+
+/** 群聊类型：群或私聊。 */
+export type BotChatType = 'group' | 'p2p';
+
+/** 小助理已允许的群 / 私聊；停用（active: false）时不处理消息。 */
+export interface BotChat {
+  pluginId: string;
+  chatId: string;
+  type: BotChatType;
+  title: string;
+  active: boolean;
+}
+
+/** 发过消息但还没被允许的群 / 私聊。 */
+export interface BotCandidate {
+  pluginId: string;
+  chatId: string;
+  type: BotChatType;
+  title: string;
+  lastSeenAt: number;
 }
 
 /** 会话档位（渠道插件会话，如群反馈值班）：triage 分诊、restricted 受限值班与其 worker。 */

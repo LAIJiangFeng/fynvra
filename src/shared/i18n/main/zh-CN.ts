@@ -446,4 +446,16 @@ export const mainZhCN = {
     captureUnavailable: '当前无法截取页面图像，请确保预览页面已加载并可见',
     actionFailed: '浏览器操作失败：{error}',
   },
+  bots: {
+    invalid: '无效的 Bot 参数',
+    notFound: 'Bot 不存在',
+    builtinUndeletable: '内置小助理不能删除',
+    noWorkspace: '请先为 Bot 选择工作区',
+    roleMissing: 'Bot 的角色已被删除，请重新选择角色',
+    chatNotFound: '群不存在',
+    groupSessionReadOnly: '这是小助理的群会话，只接收群消息，不能在桌面端发送',
+    saveFailed: '保存 Bot 数据失败：{error}',
+    replyFailed: '抱歉，这条消息处理失败了，请稍后再试。',
+    replyBlocked: '回复里可能包含密钥，已拦截。',
+  },
 };

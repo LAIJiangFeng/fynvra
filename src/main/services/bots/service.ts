@@ -1,0 +1,529 @@
+// Bot 服务（ARCHITECTURE §7.17）：自建 Bot 与内置小助理的增删改、群管理、桌面会话，
+// 以及小助理的群消息路由（全局串行队列 → 群会话 → 出站过滤 → bots.reply）。
+import { randomUUID } from 'node:crypto';
+import {
+  ASSISTANT_ROLE_ID,
+  type Bot,
+  type BotChat,
+  type BotsData,
+  defaultAssistantBot,
+  MAX_BOT_CANDIDATES,
+  type Role,
+  type SessionBotRef,
+} from '@fynvra/core';
+import type { ChatFileExtractors } from '@shared/chatFileText';
+import { errorMessage } from '@shared/guards';
+import type { BotInboundMessage, BotInboundResult } from '@shared/types/appPluginApi';
+import type { BotChatRefInput, BotCreateInput, BotsView, BotUpdateInput } from '@shared/types/bots';
+import { MAX_BOT_STATUS_ERROR_CHARS } from '@shared/types/bots';
+import type { ChatImage, SessionSummary } from '@shared/types/chat';
+import type { IpcResult } from '@shared/types/ipc';
+import type { Workspace } from '@shared/types/workspace';
+import { translate } from '../../i18n';
+import type { AgentHostService } from '../agentHost/agentHost';
+import { loadAttachments } from '../channels/attachments';
+import { type LocalInfoContext, sanitizeLocalInfo, scanSecrets } from '../secrets';
+import type { SessionAttachments } from '../sessions/attachments';
+import { formatChatMessage, withAttachmentBlocks } from './prompt';
+import type { BotStore } from './store';
+
+/** 小助理排队等待处理的群消息上限（不含正在处理的那条） */
+export const MAX_BOT_QUEUE = 50;
+
+type SessionRecord = Pick<
+  SessionSummary,
+  'id' | 'workspaceId' | 'roleId' | 'bot' | 'updatedAt' | 'archivedAt'
+>;
+
+export interface BotServiceDeps {
+  store: BotStore;
+  agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe'>;
+  /** 全部会话记录（生产为 sessionStore.all） */
+  sessions(): readonly SessionRecord[];
+  workspaces: { get(id: string): Workspace | undefined };
+  roles: { get(id: string): Promise<Role | undefined> };
+  /** 已安装且带 bot 权限的插件（连接器） */
+  connectors(): Promise<Array<{ id: string; name: string }>>;
+  /** 已知密钥（生产为 collectAppSecrets） */
+  knownSecrets(): Promise<readonly string[]>;
+  localInfo(): Promise<LocalInfoContext>;
+  /** 向插件推事件 */
+  emit(pluginId: string, event: string, payload: unknown): void;
+  /** 数据或连接状态变了（广播 bots:changed） */
+  onChanged(): void;
+  /** 文档超过内联上限时存会话副本；不传则超限的记为 size */
+  attachments?: Pick<SessionAttachments, 'save' | 'prune'>;
+  /** 附件抽取器；不传则在隔离进程里解析（测试传进程内抽取器） */
+  attachmentExtractors?: ChatFileExtractors;
+  log?(message: string): void;
+  newId?(): string;
+  now?(): number;
+}
+
+export interface BotService {
+  load(): Promise<void>;
+  view(): Promise<BotsView>;
+  create(input: BotCreateInput): Promise<IpcResult<{ bot: Bot }>>;
+  /** 内置小助理也能改名称、角色、工作区 */
+  update(input: BotUpdateInput): Promise<IpcResult<{ bot: Bot }>>;
+  /** 删自建 Bot（会话保留）；内置小助理拒绝 */
+  remove(id: string): Promise<IpcResult>;
+  /** 候选 → 已允许（启用） */
+  allowCandidate(ref: BotChatRefInput): Promise<IpcResult>;
+  /** 从候选移除；再发消息会重新出现 */
+  ignoreCandidate(ref: BotChatRefInput): Promise<IpcResult>;
+  setChatActive(ref: BotChatRefInput & { active: boolean }): Promise<IpcResult>;
+  /** 移除已允许的群；再发消息会重新成为候选 */
+  removeChat(ref: BotChatRefInput): Promise<IpcResult>;
+  /** 最近一次桌面会话（不含群会话，角色与工作区须与 Bot 当前一致），没有就新建 */
+  openSession(botId: string): Promise<IpcResult<{ session: SessionSummary }>>;
+  newSession(botId: string): Promise<IpcResult<{ session: SessionSummary }>>;
+  /** 插件交来的群消息（已在 API 入口收窄）；接受后异步处理 */
+  inbound(pluginId: string, message: BotInboundMessage, dataDir: string): Promise<BotInboundResult>;
+  setStatus(pluginId: string, status: { connected: boolean; error?: string }): void;
+  /** 插件进程启动：带 bot 权限且还没有小助理时创建它 */
+  pluginStarted(pluginId: string, permissions: readonly string[]): Promise<void>;
+  /** 插件进程退出：清掉它的连接状态 */
+  pluginStopped(pluginId: string): void;
+  /** 插件被删除：清掉它的群、候选、连接状态与排队的消息；小助理保留 */
+  removePlugin(pluginId: string): Promise<void>;
+}
+
+interface Job {
+  pluginId: string;
+  message: BotInboundMessage;
+  dataDir: string;
+}
+
+interface RoundResult {
+  aborted: boolean;
+  failed: boolean;
+  text: string;
+}
+
+const sameChat = (a: BotChatRefInput, b: BotChatRefInput) =>
+  a.pluginId === b.pluginId && a.chatId === b.chatId;
+
+const fail = (error: string) => ({ ok: false as const, error });
+
+export function createBotService(deps: BotServiceDeps): BotService {
+  const { store, agentHost } = deps;
+  const log = deps.log ?? ((message: string) => console.warn(`[bots] ${message}`));
+  const newId = deps.newId ?? (() => `bot-${randomUUID()}`);
+  const now = deps.now ?? Date.now;
+  const statuses = new Map<string, { connected: boolean; error?: string }>();
+  const queue: Job[] = [];
+  let pumping = false;
+
+  const assistantOf = (data: Readonly<BotsData>) => data.bots.find((bot) => bot.builtin);
+
+  /** 串行改写并广播；写盘失败返回可读错误 */
+  async function save(change: (data: BotsData) => BotsData): Promise<IpcResult> {
+    try {
+      await store.mutate(change);
+    } catch (error) {
+      return fail(translate('bots.saveFailed', { error: errorMessage(error) }));
+    }
+    deps.onChanged();
+    return { ok: true };
+  }
+
+  async function checkRefs(roleId?: string, workspaceId?: string | null): Promise<string | null> {
+    if (roleId !== undefined && !(await deps.roles.get(roleId))) {
+      return translate('agent.roleNotFound', { id: roleId });
+    }
+    if (workspaceId && !deps.workspaces.get(workspaceId)) {
+      return translate('common.workspaceNotFound');
+    }
+    return null;
+  }
+
+  /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant；自建 Bot 报错 */
+  async function targetOf(bot: Bot): Promise<IpcResult<{ roleId: string; workspaceId: string }>> {
+    let role = await deps.roles.get(bot.roleId);
+    if (!role && bot.builtin) role = await deps.roles.get(ASSISTANT_ROLE_ID);
+    if (!role) return fail(translate('bots.roleMissing'));
+    const workspace = bot.workspaceId ? deps.workspaces.get(bot.workspaceId) : undefined;
+    if (!workspace) return fail(translate('bots.noWorkspace'));
+    return { ok: true, roleId: role.id, workspaceId: workspace.id };
+  }
+
+  /** 角色与工作区都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话 */
+  function latestSession(
+    botId: string,
+    target: { roleId: string; workspaceId: string },
+    chat?: BotChatRefInput
+  ): string | undefined {
+    const matches = deps.sessions().filter((session) => {
+      const bot = session.bot;
+      if (bot?.id !== botId) return false;
+      if (session.roleId !== target.roleId || session.workspaceId !== target.workspaceId) {
+        return false;
+      }
+      return chat
+        ? bot.chat !== undefined && sameChat(bot.chat, chat)
+        : bot.chat === undefined && session.archivedAt === undefined;
+    });
+    return matches.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id;
+  }
+
+  async function createSession(
+    bot: Bot,
+    target: { roleId: string; workspaceId: string },
+    chat?: BotChat
+  ): Promise<IpcResult<{ session: SessionSummary }>> {
+    const ref: SessionBotRef = chat
+      ? { id: bot.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } }
+      : { id: bot.id };
+    // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名
+    return agentHost.create({
+      workspaceId: target.workspaceId,
+      roleId: target.roleId,
+      bot: ref,
+      ...(chat ? { title: chat.title || chat.chatId } : {}),
+    });
+  }
+
+  async function desktopSession(botId: string, reuse: boolean) {
+    await store.load();
+    const bot = store.data().bots.find((item) => item.id === botId);
+    if (!bot) return fail(translate('bots.notFound'));
+    const target = await targetOf(bot);
+    if (!target.ok) return target;
+    const existing = reuse ? latestSession(bot.id, target) : undefined;
+    const session = existing ? agentHost.get(existing) : undefined;
+    return session ? { ok: true as const, session } : createSession(bot, target);
+  }
+
+  async function filterOutbound(text: string): Promise<string | null> {
+    const info = await deps.localInfo().catch((): LocalInfoContext => ({ paths: [] }));
+    const sanitized = sanitizeLocalInfo(text, info);
+    let known: readonly string[] = [];
+    try {
+      known = await deps.knownSecrets();
+    } catch (error) {
+      // 读不到已知密钥时仍按通用模式扫描
+      log(`读取已知密钥失败：${errorMessage(error)}`);
+    }
+    return scanSecrets(sanitized, known).hit ? null : sanitized;
+  }
+
+  /** 订阅一个会话的下一轮：记下最后一段助手文字，agent_settled 时结算 */
+  function watchRound(sessionId: string) {
+    let stop: () => void = () => undefined;
+    const done = new Promise<RoundResult>((resolve) => {
+      let text = '';
+      let failed = false;
+      stop = agentHost.observe({
+        event: ({ sessionId: id, event }) => {
+          if (id !== sessionId) return;
+          if (event.type === 'message_end' && event.role === 'assistant') {
+            if (event.errorMessage) failed = true;
+            else if (event.text.trim()) text = event.text;
+          } else if (event.type === 'error' && event.source !== 'compaction') {
+            failed = true;
+          } else if (event.type === 'agent_settled') {
+            resolve({ aborted: event.aborted, failed, text });
+          }
+        },
+      });
+    });
+    return { done, stop: () => stop() };
+  }
+
+  const isBusy = (sessionId: string) => {
+    const status = agentHost.get(sessionId)?.status;
+    return status === 'running' || status === 'waiting-approval';
+  };
+
+  /** 等会话空闲后投递，再等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
+  async function runRound(sessionId: string, text: string, images: ChatImage[]) {
+    while (isBusy(sessionId)) {
+      const previous = watchRound(sessionId);
+      try {
+        await previous.done;
+      } finally {
+        previous.stop();
+      }
+    }
+    const round = watchRound(sessionId);
+    try {
+      const sent = await agentHost.prompt(sessionId, text, images.length > 0 ? images : undefined);
+      if (!sent.ok) throw new Error(sent.error);
+      const result = await round.done;
+      if (result.aborted) throw new Error('round aborted');
+      if (result.failed) throw new Error('round failed');
+      if (!result.text.trim()) throw new Error('round ended without a reply');
+      return result.text;
+    } finally {
+      round.stop();
+    }
+  }
+
+  /**
+   * 处理一条群消息，返回要回群的文字；群在排队期间被停用或移除时返回 undefined（不回复）。
+   * 流程：核对群与小助理 → 找或建该群的会话 → 拼消息 → 投递并等这一轮结束 → 出站过滤。
+   */
+  async function processJob({ pluginId, message, dataDir }: Job): Promise<string | undefined> {
+    const data = store.data();
+    const chat = data.chats.find((item) => sameChat(item, { pluginId, chatId: message.chatId }));
+    if (!chat?.active) {
+      log(`群 ${message.chatId} 在排队期间被停用或移除，跳过这条消息`);
+      return undefined;
+    }
+    const assistant = assistantOf(data);
+    if (!assistant) throw new Error('assistant bot is missing');
+    const target = await targetOf(assistant);
+    if (!target.ok) throw new Error(target.error);
+
+    // 1. 找该群的会话，没有（或角色 / 工作区变了）就新建
+    let sessionId = latestSession(assistant.id, target, chat);
+    if (!sessionId) {
+      const created = await createSession(assistant, target, chat);
+      if (!created.ok) throw new Error(created.error);
+      sessionId = created.session.id;
+    }
+
+    // 2. 拼消息：内容包进 untrusted 标签，附件同渠道规则（图片原样、文档抽文字）
+    const items = message.attachments ?? [];
+    const copies = deps.attachments;
+    const currentSession = sessionId;
+    const { files, images } =
+      items.length > 0
+        ? await loadAttachments(
+            dataDir,
+            items,
+            deps.attachmentExtractors,
+            undefined,
+            copies ? (name, content) => copies.save(currentSession, name, content) : undefined
+          )
+        : { files: [], images: [] };
+    if (items.length > 0 && copies) await copies.prune(currentSession);
+    const text = withAttachmentBlocks(
+      formatChatMessage(message.chatTitle || chat.title, message.sender.label, message.text),
+      files
+    );
+
+    // 3. 投递并等这一轮结束
+    const reply = await runRound(currentSession, text, images);
+
+    // 4. 出站过滤：含密钥不发原文，本机路径替换掉
+    return (await filterOutbound(reply)) ?? translate('bots.replyBlocked');
+  }
+
+  async function pump(): Promise<void> {
+    if (pumping) return;
+    pumping = true;
+    try {
+      for (let job = queue.shift(); job; job = queue.shift()) {
+        const { pluginId, message } = job;
+        let text: string | undefined;
+        try {
+          text = await processJob(job);
+        } catch (error) {
+          // 回群的只是通用提示，错误细节只进本机日志
+          log(`群 ${message.chatId} 的消息处理失败：${errorMessage(error)}`);
+          text = translate('bots.replyFailed');
+        }
+        if (text !== undefined) {
+          deps.emit(pluginId, 'bots.reply', {
+            chatId: message.chatId,
+            replyToMessageId: message.messageId,
+            text,
+          });
+        }
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+
+  return {
+    load: () => store.load(),
+    async view() {
+      await store.load();
+      const data = store.data();
+      let connectors: Array<{ id: string; name: string }> = [];
+      try {
+        connectors = await deps.connectors();
+      } catch (error) {
+        log(`读取连接器列表失败：${errorMessage(error)}`);
+      }
+      return {
+        // 小助理在前
+        bots: [...data.bots].sort(
+          (a, b) => Number(b.builtin === true) - Number(a.builtin === true)
+        ),
+        chats: data.chats.map((chat) => ({ ...chat })),
+        candidates: data.candidates.map((candidate) => ({ ...candidate })),
+        connectors: connectors.map(({ id, name }) => {
+          const status = statuses.get(id);
+          return {
+            pluginId: id,
+            name,
+            connected: status?.connected ?? false,
+            ...(status?.error ? { error: status.error } : {}),
+          };
+        }),
+      };
+    },
+    async create(input) {
+      const error = await checkRefs(input.roleId, input.workspaceId);
+      if (error) return fail(error);
+      const bot: Bot = {
+        id: newId(),
+        name: input.name,
+        roleId: input.roleId,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      };
+      const saved = await save((data) => ({ ...data, bots: [...data.bots, bot] }));
+      return saved.ok ? { ok: true, bot } : saved;
+    },
+    async update(input) {
+      await store.load();
+      const current = store.data().bots.find((bot) => bot.id === input.id);
+      if (!current) return fail(translate('bots.notFound'));
+      const error = await checkRefs(input.roleId, input.workspaceId);
+      if (error) return fail(error);
+      const { workspaceId: _old, ...rest } = current;
+      const workspaceId =
+        input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
+      const bot: Bot = {
+        ...rest,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+      };
+      const saved = await save((data) => ({
+        ...data,
+        bots: data.bots.map((item) => (item.id === bot.id ? bot : item)),
+      }));
+      return saved.ok ? { ok: true, bot } : saved;
+    },
+    async remove(id) {
+      await store.load();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (bot.builtin) return fail(translate('bots.builtinUndeletable'));
+      return save((data) => ({ ...data, bots: data.bots.filter((item) => item.id !== id) }));
+    },
+    async allowCandidate(ref) {
+      await store.load();
+      const candidate = store.data().candidates.find((item) => sameChat(item, ref));
+      if (!candidate) return fail(translate('bots.chatNotFound'));
+      const chat: BotChat = {
+        pluginId: candidate.pluginId,
+        chatId: candidate.chatId,
+        type: candidate.type,
+        title: candidate.title,
+        active: true,
+      };
+      return save((data) => ({
+        ...data,
+        chats: [...data.chats.filter((item) => !sameChat(item, ref)), chat],
+        candidates: data.candidates.filter((item) => !sameChat(item, ref)),
+      }));
+    },
+    async ignoreCandidate(ref) {
+      await store.load();
+      if (!store.data().candidates.some((item) => sameChat(item, ref))) {
+        return fail(translate('bots.chatNotFound'));
+      }
+      return save((data) => ({
+        ...data,
+        candidates: data.candidates.filter((item) => !sameChat(item, ref)),
+      }));
+    },
+    async setChatActive(input) {
+      await store.load();
+      if (!store.data().chats.some((item) => sameChat(item, input))) {
+        return fail(translate('bots.chatNotFound'));
+      }
+      return save((data) => ({
+        ...data,
+        chats: data.chats.map((item) =>
+          sameChat(item, input) ? { ...item, active: input.active } : item
+        ),
+      }));
+    },
+    async removeChat(ref) {
+      await store.load();
+      if (!store.data().chats.some((item) => sameChat(item, ref))) {
+        return fail(translate('bots.chatNotFound'));
+      }
+      return save((data) => ({
+        ...data,
+        chats: data.chats.filter((item) => !sameChat(item, ref)),
+      }));
+    },
+    openSession: (botId) => desktopSession(botId, true),
+    newSession: (botId) => desktopSession(botId, false),
+    async inbound(pluginId, message, dataDir) {
+      await store.load();
+      const data = store.data();
+      const ref = { pluginId, chatId: message.chatId };
+      const chat = data.chats.find((item) => sameChat(item, ref));
+      if (!chat) {
+        const candidate = {
+          ...ref,
+          type: message.chatType,
+          title: message.chatTitle,
+          lastSeenAt: now(),
+        };
+        const saved = await save((current) => ({
+          ...current,
+          candidates: [
+            ...current.candidates.filter((item) => !sameChat(item, ref)),
+            candidate,
+          ].slice(-MAX_BOT_CANDIDATES),
+        }));
+        if (!saved.ok) log(saved.error);
+        return { accepted: false, reason: 'candidate' };
+      }
+      if (!chat.active) return { accepted: false, reason: 'inactive' };
+      const assistant = assistantOf(data);
+      if (!assistant?.workspaceId || !deps.workspaces.get(assistant.workspaceId)) {
+        return { accepted: false, reason: 'no-workspace' };
+      }
+      if (queue.length >= MAX_BOT_QUEUE) {
+        log(`排队已满（${MAX_BOT_QUEUE} 条），丢弃群 ${message.chatId} 的消息`);
+        return { accepted: false, reason: 'queue-full' };
+      }
+      queue.push({ pluginId, message, dataDir });
+      void pump();
+      return { accepted: true };
+    },
+    setStatus(pluginId, status) {
+      statuses.set(pluginId, {
+        connected: status.connected,
+        ...(status.error ? { error: status.error.slice(0, MAX_BOT_STATUS_ERROR_CHARS) } : {}),
+      });
+      deps.onChanged();
+    },
+    async pluginStarted(pluginId, permissions) {
+      if (!permissions.includes('bot')) return;
+      await store.load();
+      if (assistantOf(store.data())) return;
+      const saved = await save((data) =>
+        assistantOf(data) ? data : { ...data, bots: [defaultAssistantBot(), ...data.bots] }
+      );
+      if (!saved.ok) log(`插件 ${pluginId} 启动时创建小助理失败：${saved.error}`);
+    },
+    pluginStopped(pluginId) {
+      if (statuses.delete(pluginId)) deps.onChanged();
+    },
+    async removePlugin(pluginId) {
+      statuses.delete(pluginId);
+      for (let index = queue.length - 1; index >= 0; index--) {
+        if (queue[index]?.pluginId === pluginId) queue.splice(index, 1);
+      }
+      await store.load();
+      const saved = await save((data) => ({
+        ...data,
+        chats: data.chats.filter((item) => item.pluginId !== pluginId),
+        candidates: data.candidates.filter((item) => item.pluginId !== pluginId),
+      }));
+      if (!saved.ok) log(`清理插件 ${pluginId} 的群数据失败：${saved.error}`);
+    },
+  };
+}

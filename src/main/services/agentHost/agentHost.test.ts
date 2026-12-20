@@ -1543,6 +1543,21 @@ describe('createAgentHost sessions', () => {
     });
   });
 
+  it('Main 内部建 Bot 会话：带 bot 归属；给了标题就固定，不再自动取名', async () => {
+    const env = setup();
+    const bot = { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } };
+    const created = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot,
+      title: '反馈群',
+    });
+    if (!created.ok) throw new Error(created.error);
+    expect(created.session).toMatchObject({ bot, title: '反馈群' });
+    await env.host.prompt(created.session.id, '另一个标题');
+    expect(env.host.get(created.session.id)?.title).toBe('反馈群');
+  });
+
   it('refuses unknown workspaces and roles, and models it cannot resolve', async () => {
     const env = setup({ models: modelsOf([]) });
     expect(await env.host.create({ workspaceId: 'nope', roleId: 'worker' })).toMatchObject({
@@ -1684,6 +1699,7 @@ describe('createAgentHost sessions', () => {
     expect(spawn?.type === 'spawn-session' && spawn.spec.roles).toEqual([
       { id: 'orchestrator', name: 'Orchestrator', description: expect.any(String) },
       { id: 'worker', name: 'Worker', description: expect.any(String) },
+      { id: 'assistant', name: '小助理', description: expect.any(String) },
       { id: 'tester', name: 'Test Engineer', description: 'Writes tests' },
     ]);
   });

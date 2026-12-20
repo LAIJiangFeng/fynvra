@@ -80,6 +80,7 @@ export interface FynvraApi {
   appPlugins: import('./domains/appPlugins').AppPluginsApi;
   notifications: import('./domains/notifications').NotificationsApi;
   usage: import('./domains/usage').UsageApi;
+  bots: import('./domains/bots').BotsApi;
 }
 
 declare global {

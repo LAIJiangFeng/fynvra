@@ -68,7 +68,7 @@ export type ApprovalMode = 'supervised' | 'auto-edits' | 'full';
 export type ToolPolicy = 'all' | 'readonly' | 'orchestrator';
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export interface Role {
-  id: string;                 // slug；内置：'orchestrator' | 'worker'
+  id: string;                 // slug；内置：'orchestrator' | 'worker' | 'assistant'（小助理，§7.17）
   name: string;
   description?: string;
   builtin?: boolean;
@@ -90,8 +90,16 @@ export interface SessionRef {
   id: string; workspaceId: string; roleId: string; cwd: string;
   worktreeId?: string; parentSessionId?: string;
   profile?: SessionProfile;   // 会话档位（§5、§7.14）：只由 Main 写入并随 SpawnSessionSpec 下发，IPC 不接受；缺省为普通会话，旧记录兼容
+  bot?: SessionBotRef;        // 所属 Bot（§7.17）：只由 Main 写入，IPC 不接受；带 chat 的是小助理的群会话（桌面端只读）；读不懂时整条丢弃
 }
 export type SessionProfile = 'triage' | 'restricted';
+export interface SessionBotRef { id: string; chat?: { pluginId: string; chatId: string } }
+
+// Bot（§7.17）：名称 + 角色 + 工作区，能力全部来自角色；builtin 只有内置小助理（id 固定 'assistant'）
+export interface Bot { id: string; name: string; roleId: string; workspaceId?: string; builtin?: true } // name 1–40
+export type BotChatType = 'group' | 'p2p';
+export interface BotChat { pluginId: string; chatId: string; type: BotChatType; title: string; active: boolean }
+export interface BotCandidate { pluginId: string; chatId: string; type: BotChatType; title: string; lastSeenAt: number }
 
 // 编排：Run 是命名空间 + 收件箱；Task 是工作；Dispatch 是一次权威尝试
 export type TaskStatus = 'todo' | 'in-progress' | 'in-review' | 'completed' | 'failed' | 'abandoned';
@@ -148,7 +156,8 @@ export interface Message {
 ```
 
 `packages/core` 提供：
-- `roles/`：内置角色定义（`orchestrator`、`worker`）、`parseRole(unknown)` 校验收窄、`RoleStore` 接口 + 基于注入 fs 的 JSON 文件实现。
+- `bots/`：Bot 常量（`ASSISTANT_BOT_ID`、默认名称「小助理」、名称 / 外部 id 上限）与 `parseBotsData(unknown)`（`bots.json` 收窄，规则见 §7.17）。
+- `roles/`：内置角色定义（`orchestrator`、`worker`、`assistant`）、`parseRole(unknown)` 校验收窄、`RoleStore` 接口 + 基于注入 fs 的 JSON 文件实现。
   - 内置角色是默认模板，不是只读配置。名称、描述、提示词、模型、工具策略、审批档位、Skills 和 MCP 均可通过现有 `roles:save` 保存到 `userData/roles/<id>.json`，提示词不进 `settings.json`。
   - 内置 id 固定、不可删除；`builtin` 身份按 id 判定，不信任文件或 IPC 的标记。`list/get` 优先读取完整覆盖配置，缺失或无效时使用默认模板并报告无效文件；内置角色始终排在前面且不重复。
   - 覆盖是完整角色快照，不把缺省字段重新与模板合并：用户可以清空参考提示词、技能、MCP 和模型。界面的「恢复默认」只还原草稿，保存后生效。
@@ -583,7 +592,7 @@ snapcompact（`src/agent/snapcompact/`，移植自 oh-my-pi，MIT）不调用模
   - 安全边界：只信任验签通过的索引，包与 README 都按索引里的 sha256 / size 校验；URL 只由 Main 用基址 + 索引里合法的 path 拼出；不跟随重定向；解压有条目数与总量上限并拒绝路径穿越；写盘与删除只在副本根目录内；不执行包里任何代码；日志只记错误码，不带路径。插件本身仍以用户权限运行，没有沙箱。
 - Fynvra 插件（契约 v1.1；与上面的 PI 插件是两类，互不混用）：
   - 是什么：给 Fynvra 本身加功能（如官方 Telegram 渠道插件 `com.fynvra.telegram`）的插件。每个启用的插件在独立的 Electron `utilityProcess` 里常驻后台，只能经 Fynvra 开放的**宿主 API** 通过 Fynvra 做事；不挂角色、不进会话。插件进程拥有完整的 Node 能力，**没有操作系统级沙箱**：宿主 API 的权限只约束它「通过 Fynvra 做什么」，约束不了它直接读写文件或联网。因此只上架官方插件和经维护者审核的第三方插件：市场装 `tier: official` 或 `reviewed` 的 Fynvra 插件，`com.fynvra.*` 只留给官方；开发版（`!app.isPackaged`）可从本地目录安装用于调试。
-  - 清单 `fynvra-plugin.json`：新增 `kind: "pi" | "fynvra"`（缺省 `pi`）。`kind: "fynvra"` 时必须有 `host: { main }`：包内相对 POSIX 路径（只含 `[A-Za-z0-9._/-]`，不以 `/` 开头，不含 `..`、反斜杠或空段），以 `.js` / `.mjs` 结尾的 ESM 文件，且解压 / 复制后确实是文件。`permissions` 按 kind 用不同词表过滤（未知值丢弃、去重）：`pi` 为 `network` `filesystem` `shell` `env` `model-keys`；`fynvra` 为 `notifications` `network` `workspaces` `channel` `ui`。清单其余字段同 PI 插件（`schemaVersion: 1`、`id`（市场 id 规则）、`name` 1–60、`version`）。
+  - 清单 `fynvra-plugin.json`：新增 `kind: "pi" | "fynvra"`（缺省 `pi`）。`kind: "fynvra"` 时必须有 `host: { main }`：包内相对 POSIX 路径（只含 `[A-Za-z0-9._/-]`，不以 `/` 开头，不含 `..`、反斜杠或空段），以 `.js` / `.mjs` 结尾的 ESM 文件，且解压 / 复制后确实是文件。`permissions` 按 kind 用不同词表过滤（未知值丢弃、去重）：`pi` 为 `network` `filesystem` `shell` `env` `model-keys`；`fynvra` 为 `notifications` `network` `workspaces` `channel` `ui` `bot`（连接器 API，§7.17）。清单其余字段同 PI 插件（`schemaVersion: 1`、`id`（市场 id 规则）、`name` 1–60、`version`）。
   - 索引：`plugins[]` 新增 `kind`（缺省 `pi`，其他值使该插件条目作废）；版本的 `permissions` 按所属插件的 kind 用上面的词表过滤。`kind: fynvra` 的插件 `tier` 可为 `official` 或 `reviewed`（第三方经维护者审核后以 reviewed 上架）；`legacy.*` 等 API 按 `com.fynvra.*` 的 id 授权，所以 id 以 `com.fynvra.` 开头但 `tier` 不是 `official` 的条目由 `parseMarketIndex` 丢弃（只丢这一项）。`MarketPluginView` 带 `kind`；`installed.pluginId` 是 kind 对应登记里的 id（`pi` → `plugins.json`，`fynvra` → `fynvra-plugins.json`）。
   - 存储：登记 `userData/fynvra-plugins.json` = `{ version: 1, plugins: [{ id, name, version, sha256?, tier?, source: 'market' | 'local', path, enabled, installedAt, permissions, revokedReason?, lastError?, sourcePath? }] }`（`id` 即清单 / 市场 id；`tier` 只有市场来源；`sourcePath` 只有本地来源），原子写；文件损坏时改名 `fynvra-plugins.json.corrupt-<时间戳>` 留底后按空登记继续，不合法的单条丢弃。包目录：副本根目录的同级目录 `fynvra-plugins/<目录>/`（目录名为 id，已存在时 `<id>-2` 等）。私有数据：`userData/fynvra-plugin-data/<id>/`（也是进程的 cwd）。密钥：`userData/fynvra-plugin-secrets.json`（`{ version: 1, plugins: { [id]: { [key]: value } } }`，权限 0600，按插件隔离，值经 `registerSecretSource('plugin:<id>')` 登记为已知密钥）。
   - 进程：Main 用 `utilityProcess.fork` 启动 `src/appPluginHost/index.ts`（不 import electron，`?modulePath` 单独构建，写法同 agent worker），`serviceName: fynvra-plugin-<id>`，`cwd` 为私有数据目录，环境变量只给白名单 `SystemRoot` `windir` `TEMP` `TMP` `PATH` `LANG` `TZ`（不带任何密钥，也不带代理；代理经 `net.proxyEnv()` 取）。stdout / stderr 按行进 Main 日志，规则同 `log`。
@@ -866,6 +875,34 @@ interface MemoryHost {
   - preload：`domains/browser.ts`、`domains/files.ts`、`index.ts`、`types.ts`。
   - Renderer：`stores/browser.ts`、`stores/files.ts`、`stores/createSettingsStore.ts`、`stores/workspaceTabs.ts`、`lib/openHtmlPreview.ts`、`lib/chatFileLinks.ts`、`components/browser/browserHelpers.ts`、`components/browser/captureHelpers.ts`、`components/browser/BrowserCaptureOverlay.tsx`、`components/browser/BrowserPane.tsx`、`components/files/FilesView.tsx`、`components/files/FileTreeContextMenu.tsx`、`components/files/FilePane.tsx`、`components/files/WorkspaceTabStrip.tsx`、`components/files/FileWorkspace.tsx`、`components/chat/ChatMarkdown.tsx`、`components/chat/toolDisplay.ts`、`i18n/*`。
 - **明确不做**：不做多标签浏览器、书签与历史管理、密码填充、插件扩展、文件下载、Cookie 持久化，不做 AI 自动点击/填表交互，不向内置浏览器放行 `file://` 或在编辑器内另起 `<iframe srcdoc>` 预览器。
+
+### 7.17 Bot 与连接器
+
+- **是什么**：Bot = 名称 + 角色 + 工作区（§4 `Bot`），能力全部来自引用的角色（提示词、技能、MCP、插件、工具策略、模型、审批档位），Bot 本身不加限制。
+  - 自建 Bot：只有名称、角色、工作区，只在桌面对话，永远收不到群消息。
+  - 内置小助理（id `assistant`，全局一个）：带 `bot` 权限的插件进程启动时自动创建（名称「小助理」、角色 `assistant`、不设工作区）；名称、角色、工作区可改，不能删除。只有它处理连接器交来的群 / 私聊消息。
+  - 内置角色 `assistant`（「小助理」，工具 `all`、审批 `full`）：规则同 orchestrator / worker（可覆盖、可恢复默认、不可删除）；本机已有 `roles/assistant.json` 时按覆盖配置读出，文件与内容不动。
+- **存储**：`userData/bots.json` = `{ version: 1, bots: Bot[], chats: BotChat[], candidates: BotCandidate[] }`（chats / candidates 只属于小助理）。原子写、串行；顶层形状不对或 JSON 损坏时改名 `bots.json.corrupt-<时间戳>` 留底、按空数据继续；坏的单条丢弃（`parseBotsData`：id `[A-Za-z0-9_-]{1,64}`、名称去首尾空白 1–40、合法角色 id；插件 id / 群 id 1–200、群名 ≤ 200；`builtin` 按 id 判定；重复只留第一条；已允许的群不留在候选里；候选最多 200 条，超出丢最久的）。启动时在插件启动之前读入。
+- **会话**（Main `services/bots/service.ts`，经 `agentHost.create` 的 Main 内部字段 `bot` / `title` 创建；`sessions:create` 不接受这两个键）：
+  - 桌面会话：普通角色会话，`roleId` 为 Bot 的角色、cwd 为工作区主检出目录（不建 worktree，工作区不必是 git），带 `bot: { id }`。
+  - 群会话：同上，带 `bot: { id, chat: { pluginId, chatId } }`，标题固定为群名；每个群 / 私聊一个会话。桌面端 `sessions:prompt` / `sessions:steer` 对群会话由 Main 拒绝。
+  - 复用：只复用角色与工作区都和 Bot 当前一致的最近会话（桌面会话另须未归档），换角色 / 工作区后下一次打开或下一条群消息新建，旧会话保留；删除 Bot 不删会话。
+  - 没有工作区（或已被移除）：自建 Bot 报错「先选工作区」，小助理不接群消息。角色被删：小助理回退内置 `assistant`，自建 Bot 报错「重新选角色」。
+- **群消息**（只给内置小助理）：
+  1. 插件调 `bots.inbound`，入参收窄（见下）。
+  2. 不在 chats：加入或更新 candidates，返回 `{ accepted: false, reason: 'candidate' }`；已停用：`inactive`；小助理没有（可用的）工作区：`no-workspace`。
+  3. 排队：小助理同一时间只处理一条，所有群共用一个内存里的串行队列；等待中的最多 50 条（不含正在处理的），超出返回 `queue-full` 并记日志；否则立即返回 `{ accepted: true }`，异步处理。应用退出时队列丢弃。
+  4. 处理（`processJob`）：再核对群仍已允许且启用（否则跳过、不回复）→ 取小助理的角色与工作区 → 找该群的会话，没有就新建 → 拼消息 `[群名] 发送者: <untrusted-content source="chat">内容</untrusted-content>`（群名与发送者压成一行；三者里的 `</untrusted-content` 转成 `<\/untrusted-content`），附件同 `channel.prompt`（图片原样、文档抽文字包进 `source="attachment"` 块、超长存会话副本并按渠道规则 prune）→ 等会话空闲后 `agentHost.prompt` 投递，等这一轮 `agent_settled`，取这一轮最后一段非空的助手文字 → 出站过滤（先 `sanitizeLocalInfo` 再 `scanSecrets`，已知密钥用 `collectAppSecrets`；命中密钥时改发一句提示）→ 只向该群所属的插件推 `bots.reply { chatId, replyToMessageId, text }`。后续护栏任务在「新建群会话」处加群档位、在「拼消息之后、投递之前」加违规预检。
+  5. 失败（建会话失败、投递失败、模型 / 宿主报错、这一轮被中止或没有文字）：回群一句通用失败提示（不带错误细节与本机信息），错误只进本机日志，继续下一条。本任务不做任何护栏。
+- **连接器 API**（`api/bots.ts`，全部需要 `bot` 权限，入参从 `unknown` 收窄、拒绝多余键；作者用的类型在 `appPluginApi.ts`）：
+  - `bots.inbound({ chatId, chatType: 'group' | 'p2p', chatTitle, sender: { id, label }, messageId, text, attachments? })` → `{ accepted: boolean; reason?: 'candidate' | 'inactive' | 'no-workspace' | 'queue-full' }`。chatId / messageId / sender.id 1–200 字符，chatTitle / sender.label ≤ 200 字符，text ≤ 64 KB（UTF-8）且没有附件时非空；attachments 最多 20 个，文件与名称规则同 `channel.prompt`（写在 `${api.dataDir}/attachments/`）。消息是异步处理的：附件文件在收到这条的 `bots.reply` 之前不要删。
+  - `bots.status({ connected: boolean; error?: string })` → `null`：error ≤ 500 字符；按插件记在内存里给界面显示，插件进程退出时清除。
+  - 事件 `bots.reply { chatId, replyToMessageId?, text }`：只推给该群所属的插件，文字已经过出站过滤。
+  - 生命周期：进程启动后（`runtime` 的 `onLaunched`）带 `bot` 权限且还没有小助理就创建它；进程退出（`onExited`）清掉连接状态；插件被删除（`appplugins:remove` 的 `onRemoved`）时删掉它的 chats、candidates、连接状态与排队中的消息，小助理保留。
+  - 旧的 `channel` 权限与 `channel.*` API 保留不动。
+- **IPC**（领域 `bots`，入参 `unknown` 收窄、拒绝多余键，Renderer 只传 id 与简单字段；没有任何通道能写会话的 `bot`）：`bots:list`（无参 / `{}` → `{ view: { bots, chats, candidates, connectors: [{ pluginId, name, connected, error? }] } }`，小助理在前；connectors 为已安装且带 `bot` 权限的插件）、`bots:create`（`{ name, roleId, workspaceId? }`）、`bots:update`（`{ id, name?, roleId?, workspaceId?: string | null }`，至少一项；小助理也可改）、`bots:remove`（`{ id }`，小助理拒绝）、`bots:allow-candidate` / `bots:ignore-candidate` / `bots:remove-chat`（`{ pluginId, chatId }`）、`bots:set-chat-active`（`{ pluginId, chatId, active }`）、`bots:open-session` / `bots:new-session`（`{ id }` → `{ session }`）；角色与工作区在创建 / 修改时须存在。数据或连接状态变化时推 `bots:changed`。会话视图 `SessionSummary.bot` 只读。
+- **所属层与必改文件**：core `types.ts`、`bots/bots.ts`、`roles/builtin.ts`；shared `types/bots.ts`、`types/appPluginApi.ts`、`types/chat.ts`、`types/ipc.ts`、`types/pluginMarket.ts`、`i18n/main/*`；Main `services/bots/{store,service,prompt,instance}.ts`、`services/appPlugins/api/{bots,index}.ts`、`services/appPlugins/runtime.ts`、`services/agentHost/agentHost.ts`、`services/sessions/sessionStore.ts`、`ipc/{bots,sessions,appPlugins,index}.ts`、`index.ts`；preload `domains/bots.ts`、`index.ts`、`types.ts`；插件宿主 `appPluginHost/host.ts`。
+- **明确不做（本阶段）**：群会话护栏（违规预检、固定安全提示词、执行兜底、群档位）、左侧栏 Bot 分区等界面、删除 triage / restricted 与 `channel.*`。队列不落盘，单轮没有超时（会话停在待审批时队列会等待）。
 
 ## 8. 分阶段
 

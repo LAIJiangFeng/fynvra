@@ -55,6 +55,7 @@ describe('JsonFileRoleStore', () => {
     expect((await store.list()).map((role) => role.id)).toEqual([
       'orchestrator',
       'worker',
+      'assistant',
       'reviewer',
       'tester',
     ]);
@@ -89,7 +90,11 @@ describe('JsonFileRoleStore', () => {
     expect(JSON.parse(await readFile(join(dir, 'orchestrator.json'), 'utf8'))).toEqual(stored);
     const reopened = createStore();
     expect(await reopened.get('orchestrator')).toEqual({ ...edited, builtin: true });
-    expect((await reopened.list()).map((role) => role.id)).toEqual(['orchestrator', 'worker']);
+    expect((await reopened.list()).map((role) => role.id)).toEqual([
+      'orchestrator',
+      'worker',
+      'assistant',
+    ]);
     expect((await reopened.list())[0]).toEqual({ ...edited, builtin: true });
     expect(getBuiltinRole('orchestrator')).toEqual(original);
     for (const id of ['orchestrator', 'worker']) {
@@ -184,7 +189,7 @@ describe('JsonFileRoleStore', () => {
     const onInvalidFile = vi.fn();
     const store = createStore(realFs, onInvalidFile);
     const roles = await store.list();
-    expect(roles.map((role) => role.id)).toEqual(['orchestrator', 'worker', 'tester']);
+    expect(roles.map((role) => role.id)).toEqual(['orchestrator', 'worker', 'assistant', 'tester']);
     expect(roles[1]?.name).toBe('Worker');
 
     const reasons = Object.fromEntries(onInvalidFile.mock.calls);
@@ -220,6 +225,7 @@ describe('JsonFileRoleStore', () => {
     expect((await store.list()).map((role) => role.id)).toEqual([
       'orchestrator',
       'worker',
+      'assistant',
       'tester',
     ]);
     expect(await store.get('reviewer')).toBeUndefined();

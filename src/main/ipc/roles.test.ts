@@ -57,13 +57,14 @@ beforeEach(() => {
 });
 
 describe('roles IPC', () => {
-  it('list：内置 orchestrator / worker 在前且标记 builtin', async () => {
+  it('list：内置 orchestrator / worker / assistant 在前且标记 builtin', async () => {
     const result = await invoke(IPC_CHANNELS.ROLES_LIST);
     expect(result).toMatchObject({
       ok: true,
       roles: [
         { id: 'orchestrator', builtin: true },
         { id: 'worker', builtin: true },
+        { id: 'assistant', builtin: true },
       ],
     });
   });

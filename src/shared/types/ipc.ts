@@ -375,6 +375,30 @@ export const IPC_CHANNELS = {
   BROWSER_CHANGED: 'browser:changed',
   /** Main → Renderer：内置浏览器内按下截图抓取快捷键（`{ workspaceId }`） */
   BROWSER_CAPTURE_SHORTCUT: 'browser:capture-shortcut',
+
+  // --- bots ---
+  /** 无参 / `{}` → `{ view: BotsView }`（Bot、小助理的群与候选、连接器状态） */
+  BOTS_LIST: 'bots:list',
+  /** `{ name, roleId, workspaceId? }` → `{ bot }` */
+  BOTS_CREATE: 'bots:create',
+  /** `{ id, name?, roleId?, workspaceId?: string | null }` → `{ bot }`；内置小助理也可改 */
+  BOTS_UPDATE: 'bots:update',
+  /** `{ id }`；内置小助理拒绝，会话保留 */
+  BOTS_REMOVE: 'bots:remove',
+  /** `{ pluginId, chatId }`：候选 → 已允许 */
+  BOTS_ALLOW_CANDIDATE: 'bots:allow-candidate',
+  /** `{ pluginId, chatId }`：从候选移除 */
+  BOTS_IGNORE_CANDIDATE: 'bots:ignore-candidate',
+  /** `{ pluginId, chatId, active }`：停用 / 启用已允许的群 */
+  BOTS_SET_CHAT_ACTIVE: 'bots:set-chat-active',
+  /** `{ pluginId, chatId }`：移除已允许的群 */
+  BOTS_REMOVE_CHAT: 'bots:remove-chat',
+  /** `{ id }` → `{ session }`：最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
+  BOTS_OPEN_SESSION: 'bots:open-session',
+  /** `{ id }` → `{ session }`：新建桌面会话 */
+  BOTS_NEW_SESSION: 'bots:new-session',
+  /** Main → Renderer：Bot 数据或连接器状态变了 */
+  BOTS_CHANGED: 'bots:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
