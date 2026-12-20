@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   isLocalPathArg,
+  isPortableFileName,
   isRolePluginSource,
+  nextRoleVersion,
   parseRoleIndex,
   parseRoleMarketInstallInput,
   parseRoleMarketRefreshInput,
   parseRoleMarketVersionInput,
+  parseRolePublishCheckInput,
+  parseRolePublishInput,
   type RoleManifestIssue,
+  rolePublishVersionError,
+  roleSkillDirName,
+  roleSkillDirNames,
   validateRoleManifest,
   validateRolePackage,
 } from './roleMarket';
@@ -554,5 +561,155 @@ describe('IPC 入参', () => {
     });
     expect(parsed && Object.getPrototypeOf(parsed.secrets)).toBe(Object.prototype);
     expect(parsed && Object.hasOwn(parsed.secrets, '__proto__')).toBe(true);
+  });
+});
+
+describe('validateRolePackage：文件名规则', () => {
+  const file = (path: string) => ({ segments: path.split('/'), size: 10 });
+  const base = [file('role.json'), file('skills/a/SKILL.md')];
+  const fieldsOf = (extra: string[]) =>
+    validateRolePackage(['a'], [...base, ...extra.map(file)]).map((issue) => issue.field);
+
+  it('拒绝非法字符、控制字符、Windows 保留名、以点或空格结尾的名字', () => {
+    for (const name of ['a:b', 'a*b', 'a?b', 'a"b', 'a<b', 'a>b', 'a|b', 'a\\b', 'a\u0001b']) {
+      expect(fieldsOf([`skills/a/${name}`])).toEqual([`skills/a/${name}`]);
+    }
+    for (const name of ['CON', 'nul.txt', 'com1', 'Lpt9.md', 'x.', 'x ']) {
+      expect(fieldsOf([`skills/a/${name}`])).toEqual([`skills/a/${name}`]);
+    }
+    expect(fieldsOf(['skills/a/console.md', 'skills/a/.hidden', 'skills/a/com10'])).toEqual([]);
+  });
+
+  it('注册表最终版保留名：上标数字、CONIN$ / CONOUT$、点前带空格', () => {
+    for (const name of ['COM¹', 'lpt³.txt', 'CONIN$', 'conout$.md', 'con .md', 'nul  ']) {
+      expect(fieldsOf([`skills/a/${name}`])).toEqual([`skills/a/${name}`]);
+    }
+    expect(fieldsOf(['skills/a/conin.md', 'skills/a/com0'])).toEqual([]);
+  });
+
+  it('重名按 NFC 规整后转大写比较：σ / ς、NFC / NFD 也算重名', () => {
+    expect(fieldsOf(['skills/a/σ.md', 'skills/a/ς.md'])).toEqual(['skills/a/ς.md']);
+    const nfd = 'skills/a/e\u0301.md';
+    expect(fieldsOf(['skills/a/\u00e9.md', nfd])).toEqual([nfd]);
+  });
+  it('整个包里路径不分大小写重名也拒绝', () => {
+    expect(fieldsOf(['skills/a/Notes.md', 'skills/a/notes.md'])).toEqual(['skills/a/notes.md']);
+    expect(fieldsOf(['skills/a/x/y.md', 'skills/a/X/y.md'])).toEqual(['skills/a/X/y.md']);
+  });
+
+  it('isPortableFileName', () => {
+    expect(isPortableFileName('SKILL.md')).toBe(true);
+    expect(isPortableFileName('')).toBe(false);
+    expect(isPortableFileName('..')).toBe(false);
+    expect(isPortableFileName('aux')).toBe(false);
+  });
+
+  it('保留名带扩展名、点前带空格、出现在目录段，以及 DEL / Tab 等控制字符都拒绝', () => {
+    for (const path of [
+      'skills/a/con.md',
+      'skills/a/COM¹.md',
+      'skills/a/aux/x.md',
+      'skills/a/dir./x.md',
+      'skills/a/dir /x.md',
+      'skills/a/a\u007fb',
+      'skills/a/a\u001fb',
+      'skills/a/a\tb',
+    ]) {
+      expect(fieldsOf([path]), JSON.stringify(path)).toEqual([path]);
+    }
+  });
+
+  it('不误伤：console.md、com10.md、中文名、带空格的名字、以保留名开头的普通名字', () => {
+    expect(
+      fieldsOf([
+        'skills/a/console.md',
+        'skills/a/com10.md',
+        'skills/a/lpt10.txt',
+        'skills/a/nullable.md',
+        'skills/a/auxiliary',
+        'skills/a/CONIN.md',
+        'skills/a/参考资料.md',
+        'skills/a/my notes.md',
+        'skills/a/带 空格 目录/说明 文件.md',
+      ])
+    ).toEqual([]);
+  });
+
+  it('NFC / NFD 写法的同名目录也算重名', () => {
+    expect(fieldsOf(['skills/a/caf\u00e9/x.md', 'skills/a/cafe\u0301/x.md'])).toEqual([
+      'skills/a/cafe\u0301/x.md',
+    ]);
+  });
+});
+
+describe('发布：版本号与技能目录名', () => {
+  it('nextRoleVersion：第一次 1.0.0，之后补丁号加 1', () => {
+    expect(nextRoleVersion()).toBe('1.0.0');
+    expect(nextRoleVersion('1.2.3')).toBe('1.2.4');
+    expect(nextRoleVersion('2.0.9-beta.1')).toBe('2.0.10');
+    // 按数值加 1，不按字符串
+    expect(nextRoleVersion('1.0.9')).toBe('1.0.10');
+    expect(rolePublishVersionError(nextRoleVersion('1.0.9'), '1.0.9')).toBeNull();
+    expect(rolePublishVersionError('1.0.9', '1.0.10')).toBe('notNewer');
+  });
+
+  it('rolePublishVersionError：格式不对、不比上一版新', () => {
+    expect(rolePublishVersionError('1.0.0')).toBeNull();
+    expect(rolePublishVersionError('1.0')).toBe('invalid');
+    expect(rolePublishVersionError('1.0.0', '1.0.0')).toBe('notNewer');
+    expect(rolePublishVersionError('0.9.9', '1.0.0')).toBe('notNewer');
+    expect(rolePublishVersionError('1.0.1', '1.0.0')).toBeNull();
+    expect(rolePublishVersionError('1.0.0', '1.0.0-beta')).toBeNull();
+  });
+
+  it('roleSkillDirName：规整成合规目录名', () => {
+    expect(roleSkillDirName('pdf-tools')).toBe('pdf-tools');
+    expect(roleSkillDirName('我的 技能')).toBe('skill');
+    expect(roleSkillDirName('我的 pdf 技能')).toBe('pdf');
+    expect(roleSkillDirName('a b.')).toBe('a-b');
+    expect(roleSkillDirName('...')).toBe('skill');
+    expect(roleSkillDirName('con')).toBe('skill-con');
+    expect(roleSkillDirName('x'.repeat(80))).toHaveLength(64);
+  });
+
+  it('roleSkillDirNames：规整后不分大小写重名时加后缀', () => {
+    expect(roleSkillDirNames(['My Skill', 'my-skill', 'MY_SKILL', 'my skill'])).toEqual([
+      'My-Skill',
+      'my-skill-2',
+      'MY_SKILL',
+      'my-skill-3',
+    ]);
+    const long = roleSkillDirNames(['y'.repeat(70), 'Y'.repeat(70)]);
+    expect(long[1]).toBe(`${'Y'.repeat(62)}-2`);
+  });
+});
+
+describe('发布 IPC 入参', () => {
+  it('check：只收 roleId', () => {
+    expect(parseRolePublishCheckInput({ roleId: 'dev' })).toEqual({ roleId: 'dev' });
+    expect(parseRolePublishCheckInput({ roleId: '../x' })).toBeNull();
+    expect(parseRolePublishCheckInput({ roleId: 'dev', path: '/tmp' })).toBeNull();
+    expect(parseRolePublishCheckInput('dev')).toBeNull();
+  });
+
+  it('publish：拒绝多余键、非法版本、超长说明、非布尔 asNew、非 64 位 hex 的 digest', () => {
+    const ok = {
+      roleId: 'dev',
+      version: '1.0.0',
+      changelog: '首发',
+      asNew: false,
+      digest: 'a'.repeat(64),
+    };
+    expect(parseRolePublishInput(ok)).toEqual(ok);
+    expect(parseRolePublishInput({ ...ok, repository: 'evil/repo' })).toBeNull();
+    expect(parseRolePublishInput({ ...ok, version: 'v1' })).toBeNull();
+    expect(parseRolePublishInput({ ...ok, changelog: 'x'.repeat(2001) })).toBeNull();
+    expect(parseRolePublishInput({ ...ok, asNew: 'yes' })).toBeNull();
+    expect(parseRolePublishInput({ ...ok, roleId: 'Dev' })).toBeNull();
+    for (const digest of [undefined, 'a'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), 1]) {
+      expect(parseRolePublishInput({ ...ok, digest })).toBeNull();
+    }
+    const { digest: _omit, ...noDigest } = ok;
+    expect(parseRolePublishInput(noDigest)).toBeNull();
   });
 });

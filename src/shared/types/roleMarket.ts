@@ -520,6 +520,25 @@ export function formatRoleManifestIssues(issues: readonly RoleManifestIssue[]): 
 
 // ---------------------------------------------------------------- 角色包结构
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 文件名不许含控制字符，匹配它们正是用途
+const BAD_NAME_CHARS = /[\\:*?"<>|\u0000-\u001f\u007f]/;
+const RESERVED_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i;
+
+/** 不分大小写比较包内路径的键：NFC 规整后转大写（与注册表一致，σ / ς、NFC / NFD 也算重名） */
+export function rolePackagePathKey(path: string): string {
+  return path.normalize('NFC').toUpperCase();
+}
+
+/**
+ * 包内的文件名 / 目录名在各平台都能落盘：非空，不含 `\ : * ? " < > |` 与控制字符，不是 Windows 保留名，
+ * 不以 `.` 或空格结尾（`.`、`..` 也因此被拒）。
+ */
+export function isPortableFileName(name: string): boolean {
+  return (
+    name !== '' && !BAD_NAME_CHARS.test(name) && !RESERVED_NAME.test(name) && !/[. ]$/.test(name)
+  );
+}
+
 /** 角色包里的一个条目：segments 是路径段，size 为 null 表示目录 */
 export interface RolePackageEntry {
   segments: readonly string[];
@@ -528,7 +547,8 @@ export interface RolePackageEntry {
 
 /**
  * 角色包结构校验（契约 v1）：根目录只有 role.json 和 `skills/<目录>/…`；`skills/` 下的目录与
- * manifest.role.skills 一一对应，每个都有 SKILL.md，单个目录总大小不超过 5 MB。
+ * manifest.role.skills 一一对应，每个都有 SKILL.md，单个目录总大小不超过 5 MB；每段名字都要
+ * {@link isPortableFileName}，整个包里的路径不分大小写也不能重名。
  */
 export function validateRolePackage(
   skills: readonly string[],
@@ -537,10 +557,21 @@ export function validateRolePackage(
   const issues = new Issues();
   const sizes = new Map<string, number>();
   const withManifest = new Set<string>();
+  const seen = new Set<string>();
   let hasManifest = false;
   for (const entry of entries) {
     const [first, dir, ...rest] = entry.segments;
     const path = entry.segments.join('/');
+    if (!entry.segments.every(isPortableFileName)) {
+      issues.add(path, 'invalid file or directory name');
+      continue;
+    }
+    const key = rolePackagePathKey(path);
+    if (seen.has(key)) {
+      issues.add(path, 'duplicate path (case-insensitive)');
+      continue;
+    }
+    seen.add(key);
     if (entry.segments.length === 1 && first === ROLE_MANIFEST_FILE && entry.size !== null) {
       hasManifest = true;
       continue;
@@ -707,4 +738,198 @@ export function parseRoleMarketInstallInput(raw: unknown): RoleMarketInstallInpu
     secrets.push([server, Object.fromEntries(parsed)]);
   }
   return { marketId, version, roleId, secrets: Object.fromEntries(secrets) };
+}
+
+// ---------------------------------------------------------------- 发布（作者侧）
+
+/** 更新说明上限（同 role.json 的 changelog） */
+export const MAX_ROLE_CHANGELOG_LENGTH = 2000;
+
+/** 可发布检查的失败项；英文 reason 不出 Main，界面按 code 本地化 */
+export type RolePublishIssueCode =
+  | 'builtin'
+  | 'skillMissing'
+  | 'skillDirMissing'
+  | 'skillNoManifest'
+  | 'skillTooLarge'
+  /** 符号链接或非普通文件 */
+  | 'skillSymlink'
+  /** 文件名不合规（见 isPortableFileName） */
+  | 'skillBadName'
+  | 'skillCaseConflict'
+  /** 合计超过包上限或条目数上限 */
+  | 'packageTooLarge'
+  | 'mcpMissing'
+  /** stdio 命令不是 npx / uvx */
+  | 'mcpCommand'
+  | 'mcpLocalPath'
+  | 'mcpNotHttps'
+  | 'mcpInvalid'
+  | 'pluginMissing'
+  | 'pluginLocal'
+  | 'pluginSource'
+  | 'nameInvalid'
+  | 'descriptionInvalid'
+  | 'promptTooLarge'
+  | 'modelInvalid'
+  | 'tooMany'
+  /** 技能里有常见的密钥文件名（.env、*.pem、id_rsa、.npmrc…），detail 是相对路径 */
+  | 'secretFile'
+  /** 发布内容里可能有密钥；detail 是位置（`role.json`、`skills/…` 或 `PR`），不带命中的值 */
+  | 'secretContent'
+  /** 发布内容里有本机路径、主机名等本机信息；detail 同上 */
+  | 'localInfo'
+  /** MCP 地址、参数或 git 插件来源的 URL 带账号密码；ref 是 MCP 或插件名 */
+  | 'urlCredentials'
+  /** 兜底：契约校验没通过的字段，detail 是字段路径 */
+  | 'field';
+
+/** ref：技能名、MCP 名、插件名或缺失的 id；detail：出问题的相对路径、参数或字段路径 */
+export interface RolePublishIssue {
+  code: RolePublishIssueCode;
+  ref?: string;
+  detail?: string;
+}
+
+export interface RolePublishPreview {
+  /** `role.json`、`skills/<目录>/<相对路径>` */
+  files: Array<{ path: string; size: number }>;
+  totalSize: number;
+  tools: ToolPolicy;
+  approvalMode: ApprovalMode;
+  model?: { modelId: string; thinking?: ThinkingLevel };
+  /** 完整命令、参数或地址，以及键名 */
+  mcpServers: RoleMarketMcpServer[];
+  /** 契约来源串 */
+  plugins: string[];
+  skills: Array<{ dir: string; name: string; size: number }>;
+  /** 角色设了指令文件，但不发布 */
+  instructionFileDropped: boolean;
+}
+
+export interface RolePublishCheck {
+  /** false：对话框提示「注册表仓库未配置」，禁用提交 */
+  repositoryConfigured: boolean;
+  name: string;
+  /** 来自 Role.market */
+  market?: { id: string; version: string };
+  /** 为空表示可以发布 */
+  issues: RolePublishIssue[];
+  /** 只在 issues 为空时有 */
+  preview?: RolePublishPreview;
+  /** 只在 issues 为空时有：确认内容的摘要，发布时原样传回，Main 重算不一致就拒绝 */
+  digest?: string;
+}
+
+export interface RolePublishInput {
+  roleId: string;
+  version: string;
+  changelog: string;
+  /** true：生成新的市场 id，作为新角色发布 */
+  asNew: boolean;
+  /** 可发布检查返回的 digest（64 位小写 hex） */
+  digest: string;
+}
+
+export type RolePublishStep =
+  | 'check'
+  | 'gh'
+  | 'fork'
+  | 'clone'
+  | 'write'
+  | 'commit'
+  | 'push'
+  | 'pr';
+
+/** 发布失败的错误码（文案已在 Main 本地化，码给界面和测试分支用） */
+export type RolePublishErrorCode =
+  | 'notConfigured'
+  | 'ghMissing'
+  | 'ghLoggedOut'
+  | 'contentChanged'
+  | 'otherAuthor'
+  | 'unsafeClone'
+  | 'notFork'
+  | 'prExists'
+  | 'manifestInvalid'
+  | 'notAFile';
+
+export type RolePublishOutcome =
+  | {
+      ok: true;
+      url: string;
+      market: { id: string; version: string };
+      /** PR 已开好，但写回本机角色的 market 失败 */
+      warning?: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      step?: RolePublishStep;
+      code?: RolePublishErrorCode;
+      issues?: RolePublishIssue[];
+    };
+
+/** 默认版本号：上次版本的补丁号加 1；第一次发布为 1.0.0 */
+export function nextRoleVersion(previous?: string): string {
+  const match = previous ? /^(\d+)\.(\d+)\.(\d+)/.exec(previous) : null;
+  if (!match) return '1.0.0';
+  return `${match[1]}.${match[2]}.${(BigInt(match[3] ?? '0') + 1n).toString()}`;
+}
+
+/** 版本号检查：格式不对为 invalid；有上一版时必须比它新 */
+export function rolePublishVersionError(
+  version: string,
+  previous?: string
+): 'invalid' | 'notNewer' | null {
+  if (!isRoleMarketVersion(version)) return 'invalid';
+  if (previous !== undefined && compareRoleVersion(version, previous) <= 0) return 'notNewer';
+  return null;
+}
+
+/** 技能目录名：不合规字符换成 `-`，去掉首尾的 `-` 与结尾的 `.`，保留名加前缀；规整后为空时用 `skill` */
+export function roleSkillDirName(base: string): string {
+  let name = base
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/[.-]+$/, '');
+  if (name === '') name = 'skill';
+  if (RESERVED_NAME.test(name)) name = `skill-${name}`.slice(0, 64).replace(/\.+$/, '');
+  return name;
+}
+
+/** 一组技能目录名：逐个规整，不分大小写重名时加 `-2`、`-3`… */
+export function roleSkillDirNames(bases: readonly string[]): string[] {
+  const used = new Set<string>();
+  return bases.map((base) => {
+    const name = roleSkillDirName(base);
+    let candidate = name;
+    for (let n = 2; used.has(candidate.toLowerCase()); n += 1) {
+      const suffix = `-${n}`;
+      candidate = `${name.slice(0, 64 - suffix.length)}${suffix}`;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
+/** `roles:market-publish-check` 入参：`{ roleId }`，拒绝多余键 */
+export function parseRolePublishCheckInput(raw: unknown): { roleId: string } | null {
+  const record = asRecord(raw);
+  if (!record || !onlyKeys(record, ['roleId'])) return null;
+  return isValidRoleId(record.roleId) ? { roleId: record.roleId } : null;
+}
+
+/** `roles:market-publish` 入参：`{ roleId, version, changelog, asNew, digest }`，拒绝多余键 */
+export function parseRolePublishInput(raw: unknown): RolePublishInput | null {
+  const record = asRecord(raw);
+  if (!record || !onlyKeys(record, ['roleId', 'version', 'changelog', 'asNew', 'digest'])) {
+    return null;
+  }
+  const { roleId, version, changelog, asNew, digest } = record;
+  if (!isValidRoleId(roleId) || !isRoleMarketVersion(version)) return null;
+  if (!isText(changelog, 0, MAX_ROLE_CHANGELOG_LENGTH) || typeof asNew !== 'boolean') return null;
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return null;
+  return { roleId, version, changelog, asNew, digest };
 }

@@ -1,9 +1,17 @@
-import type { RoleInstallPreview, RoleMarketRoleView } from '@shared/types/roleMarket';
+import type {
+  RoleInstallPreview,
+  RoleMarketRoleView,
+  RolePublishStep,
+} from '@shared/types/roleMarket';
 import { describe, expect, it } from 'vitest';
+import { en } from '../../i18n/en';
+import { zhCN } from '../../i18n/zh-CN';
 import {
   buildRoleInstallInput,
   defaultLocalRoleId,
+  formatPublishSize,
   mcpDisplayLine,
+  publishDialogRoleId,
   roleMarketAction,
   roleMarketNeedsRefresh,
 } from './roleMarketView';
@@ -108,5 +116,52 @@ describe('roleMarketView', () => {
     const own = buildRoleInstallInput(preview, 'dev', JSON.parse('{"__proto__":{"H":"v"}}'));
     expect(Object.hasOwn(own.secrets, '__proto__')).toBe(true);
     expect(Object.getOwnPropertyDescriptor(own.secrets, '__proto__')?.value).toEqual({ H: 'v' });
+  });
+});
+
+describe('formatPublishSize', () => {
+  it('B / KB / MB', () => {
+    expect(formatPublishSize(512)).toBe('512 B');
+    expect(formatPublishSize(1536)).toBe('1.5 KB');
+    expect(formatPublishSize(5 * 1024 * 1024)).toBe('5.0 MB');
+  });
+});
+
+describe('publishDialogRoleId', () => {
+  it('发布成功写回 market 后角色内容变了，对话框仍按 id 留着（PR 链接和提示不丢）', () => {
+    const before = [{ id: 'dev', name: 'A' }];
+    const after = [{ id: 'dev', name: 'A', market: { id: 'a-000000', version: '1.0.0' } }];
+    expect(publishDialogRoleId('dev', before)).toBe('dev');
+    // 对话框 key 用的就是这个 id：写回前后相同，组件不会重挂载
+    expect(publishDialogRoleId('dev', after)).toBe(publishDialogRoleId('dev', before));
+  });
+
+  it('没在发布、内置角色、角色已删除：不打开', () => {
+    expect(publishDialogRoleId(null, [{ id: 'dev' }])).toBeNull();
+    expect(publishDialogRoleId('worker', [{ id: 'worker', builtin: true }])).toBeNull();
+    expect(publishDialogRoleId('ghost', [{ id: 'dev' }])).toBeNull();
+  });
+});
+
+describe('发布步骤', () => {
+  it("步骤只有 check … pr 八个（'save' 已去掉），中英文字典的步骤文案与之一一对应", () => {
+    const steps = [
+      'check',
+      'gh',
+      'fork',
+      'clone',
+      'write',
+      'commit',
+      'push',
+      'pr',
+    ] as const satisfies readonly RolePublishStep[];
+    // RolePublishStep 再多出一个值（如加回 'save'）时，这一行在 typecheck 里报错
+    const exhaustive: [Exclude<RolePublishStep, (typeof steps)[number]>] extends [never]
+      ? true
+      : false = true;
+    expect(exhaustive).toBe(true);
+    for (const messages of [zhCN, en]) {
+      expect(Object.keys(messages.settings.roles.publish.steps).sort()).toEqual([...steps].sort());
+    }
   });
 });
