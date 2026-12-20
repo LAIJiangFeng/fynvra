@@ -43,9 +43,9 @@ export function newRole(taken: Iterable<string>): Role {
   };
 }
 
-/** 复制为新角色：内置角色也能复制，副本是普通的自定义角色。 */
+/** 复制为新角色：内置角色也能复制，副本是普通的自定义角色（不再关联市场来源）。 */
 export function copyRole(role: Role, taken: Iterable<string>): Role {
-  const { builtin: _builtin, ...rest } = structuredClone(role);
+  const { builtin: _builtin, market: _market, ...rest } = structuredClone(role);
   return {
     ...rest,
     id: uniqueRoleId(toSlug(`${role.id}-copy`), taken),
@@ -53,9 +53,9 @@ export function copyRole(role: Role, taken: Iterable<string>): Role {
   };
 }
 
-/** 导出格式与 userData/roles/<id>.json 相同，也可以直接放进角色目录。 */
+/** 导出格式与 userData/roles/<id>.json 相同，也可以直接放进角色目录；市场来源只属于本机，不导出。 */
 export function roleToJson(role: Role): string {
-  const { builtin: _builtin, ...custom } = role;
+  const { builtin: _builtin, market: _market, ...custom } = role;
   return `${JSON.stringify(custom, null, 2)}\n`;
 }
 

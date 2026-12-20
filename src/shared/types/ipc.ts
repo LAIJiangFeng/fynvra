@@ -174,6 +174,12 @@ export const IPC_CHANNELS = {
   ROLES_REMOVE: 'roles:remove',
   /** Main → Renderer：角色已变更 */
   ROLES_CHANGED: 'roles:changed',
+  /** 角色市场：Renderer 只传市场 id、版本、本机 id 与 MCP 的 env / header 值 */
+  ROLES_MARKET_STATE: 'roles:market-state',
+  ROLES_MARKET_REFRESH: 'roles:market-refresh',
+  ROLES_MARKET_README: 'roles:market-readme',
+  ROLES_MARKET_PREPARE: 'roles:market-prepare',
+  ROLES_MARKET_INSTALL: 'roles:market-install',
 
   // --- workflows ---
   WORKFLOWS_LIST: 'workflows:list',
