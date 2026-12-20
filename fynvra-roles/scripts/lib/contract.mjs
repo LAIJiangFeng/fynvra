@@ -72,14 +72,14 @@ function checkIso(errs, where, v) {
   }
 }
 
-// 数组：最多 max 项，每项用 check 校验，不允许重复
-function checkList(errs, where, v, max, check) {
+// 数组：最多 max 项，每项用 check 校验；unique 为 true 时不允许重复的字符串
+function checkList(errs, where, v, max, check, unique = true) {
   if (!Array.isArray(v)) return errs.push(`${where}: 必须是数组`);
   if (v.length > max) errs.push(`${where}: 最多 ${max} 项（当前 ${v.length}）`);
   const seen = new Set();
   v.forEach((item, i) => {
     check(item, `${where}[${i}]`);
-    if (typeof item === 'string') {
+    if (unique && typeof item === 'string') {
       if (seen.has(item)) errs.push(`${where}[${i}]: 重复的 ${JSON.stringify(item)}`);
       seen.add(item);
     }
@@ -138,13 +138,21 @@ function checkMcp(errs, where, s) {
       errs.push(`${where}.command: 只能是 npx 或 uvx（当前 ${JSON.stringify(s.command)}）`);
     }
     if (s.args !== undefined) {
-      checkList(errs, `${where}.args`, s.args, MAX_LIST, (a, w) => {
-        const b = errs.length;
-        checkStr(errs, w, a, 0, 500);
-        if (errs.length === b && isLocalPath(a)) {
-          errs.push(`${w}: 不能是本机路径 ${JSON.stringify(a)}`);
-        }
-      });
+      checkList(
+        errs,
+        `${where}.args`,
+        s.args,
+        MAX_LIST,
+        (a, w) => {
+          const b = errs.length;
+          checkStr(errs, w, a, 0, 500);
+          if (errs.length === b && isLocalPath(a)) {
+            errs.push(`${w}: 不能是本机路径 ${JSON.stringify(a)}`);
+          }
+          // 参数允许重复（如 npx -p a -p b），契约不要求去重
+        },
+        false
+      );
     }
     if (s.envKeys !== undefined) checkKeyNames(errs, `${where}.envKeys`, s.envKeys);
   } else if (s.transport === 'http' || s.transport === 'sse') {

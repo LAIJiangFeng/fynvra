@@ -87,6 +87,15 @@ test('MCP 参数不能是本机路径', () => {
   }
 });
 
+test('MCP 参数允许重复的选项（契约只限制个数、长度和本机路径）', () => {
+  assert.deepEqual(
+    errorsFor((_, x) => {
+      x.mcpServers[0].args = ['-y', '-p', 'pkg-a', '-p', 'pkg-b', 'cmd'];
+    }),
+    []
+  );
+});
+
 test('MCP 传输方式与字段', () => {
   rejects((_, x) => {
     x.mcpServers[1].url = 'http://mcp.example.com/mcp';
