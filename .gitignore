@@ -27,6 +27,9 @@ blob-report/
 /website/
 /docs/DEPLOYMENT-jfengl.cn.md
 
+# 角色注册表是独立仓库 LAIJiangFeng/fynvra-roles，本机克隆在这里
+/fynvra-roles/
+
 # 本地环境配置；示例文件只能包含占位值
 .env
 .env.*
