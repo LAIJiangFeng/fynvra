@@ -1,11 +1,16 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { ExecFn, Role } from '@fynvra/core';
 import type { SkillEntry } from '@shared/types/llm';
 import type { PluginEntry } from '@shared/types/plugins';
-import { type RolePublishInput, validateRoleManifest } from '@shared/types/roleMarket';
+import {
+  isRoleMarketId,
+  type RolePublishInput,
+  type RolePublishStep,
+  validateRoleManifest,
+} from '@shared/types/roleMarket';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureMainLocale } from '../../i18n';
 import type { StoredMcpServer } from '../mcp/mcpRegistry';
@@ -17,6 +22,7 @@ import {
   createRolePublisher,
   generateRoleMarketId,
   type RolePublisherDeps,
+  rolePullRequestBody,
 } from './rolePublish';
 
 let root: string;
@@ -156,6 +162,101 @@ describe('映射规则', () => {
     const long = generateRoleMarketId('a'.repeat(100), '000000');
     expect(long.length).toBeLessThanOrEqual(64);
     expect(long.endsWith('-000000')).toBe(true);
+  });
+
+  it('市场 id：各种名称生成的 id 都符合契约（slug-6 位 hex，≤ 64）', () => {
+    for (const name of [
+      '测试工程师',
+      '🚀🚀',
+      '--',
+      'A_B.C v2',
+      '中文 mixed English 名称',
+      'a'.repeat(100),
+      // 截到 57 位时正好停在 `-` 后面，要去掉结尾的 `-`
+      `${'b'.repeat(56)}-${'c'.repeat(10)}`,
+    ]) {
+      const id = generateRoleMarketId(name, '0a1b2c');
+      expect(isRoleMarketId(id), id).toBe(true);
+      expect(id.length, id).toBeLessThanOrEqual(64);
+      expect(id.endsWith('-0a1b2c'), id).toBe(true);
+    }
+    expect(generateRoleMarketId('🚀🚀', 'ffffff')).toBe('role-ffffff');
+    expect(generateRoleMarketId(`${'b'.repeat(56)}-${'c'.repeat(10)}`, '0a1b2c')).toBe(
+      `${'b'.repeat(56)}-0a1b2c`
+    );
+  });
+
+  it('git 来源反向往返：remoteSource(contractGitSource(pi 写法)) 还原成原来的串', () => {
+    for (const remote of [
+      'https://github.com/a/b@v1.2.0',
+      'https://github.com/a/b',
+      'https://git.example.com/team/repo.git@main',
+      'https://git.example.com/x/y.git@release/1.0',
+    ]) {
+      const contract = contractGitSource(remote);
+      expect(contract, remote).not.toBeNull();
+      expect(remoteSource(contract ?? ''), remote).toBe(remote);
+      expect(contractGitSource(remoteSource(contract ?? '')), remote).toBe(contract);
+    }
+    // 本机登记的 `git:<host>[:port]/<path>@ref` 写法：转成契约，装回来是等价的 https 写法
+    expect(contractGitSource('git:git.example.com:8443/x/y@v3')).toBe(
+      'git:https://git.example.com:8443/x/y#v3'
+    );
+    expect(remoteSource('git:https://git.example.com:8443/x/y#v3')).toBe(
+      'https://git.example.com:8443/x/y@v3'
+    );
+  });
+
+  it('插件来源（补充）：npm 不带版本原样；git:<host>/<path>@ref 写法；市场插件缺市场信息不能发布', () => {
+    expect(contractPluginSource(plugin('npm', 'npm:pi-foo'))).toEqual({
+      ok: true,
+      source: 'npm:pi-foo',
+    });
+    expect(contractPluginSource(plugin('git', 'git:github.com/a/pi-bar@v2'))).toEqual({
+      ok: true,
+      source: 'git:https://github.com/a/pi-bar#v2',
+    });
+    expect(contractPluginSource(plugin('market', 'market'))).toEqual({
+      ok: false,
+      code: 'pluginSource',
+    });
+  });
+
+  it('MCP（补充）：uvx 可以发布；http 传输的 http:// 地址、非法地址、非法键名都报出来', () => {
+    expect(
+      contractMcpServer(stdio({ command: 'uvx', args: ['mcp-server-fetch'], env: {} }))
+    ).toEqual({
+      ok: true,
+      server: {
+        name: 'filesystem',
+        transport: 'stdio',
+        command: 'uvx',
+        args: ['mcp-server-fetch'],
+        envKeys: [],
+      },
+    });
+    const http = (url: string, headers?: Record<string, string>): StoredMcpServer => ({
+      id: 'h',
+      name: 'remote',
+      transport: 'http',
+      url,
+      ...(headers ? { headers } : {}),
+      enabled: true,
+    });
+    const codes = (server: StoredMcpServer) => {
+      const result = contractMcpServer(server);
+      return result.ok ? [] : result.issues.map((issue) => [issue.code, issue.ref, issue.detail]);
+    };
+    expect(codes(http('http://mcp.example.com/mcp'))).toEqual([
+      ['mcpNotHttps', 'remote', 'http://mcp.example.com/mcp'],
+    ]);
+    expect(codes(http('not a url'))).toEqual([['mcpNotHttps', 'remote', 'not a url']]);
+    expect(codes(http('https://mcp.example.com', { 'bad key': 'v' }))).toEqual([
+      ['mcpInvalid', 'remote', 'bad key'],
+    ]);
+    expect(codes(stdio({ env: { 'BAD KEY': 'v' } }))).toEqual([
+      ['mcpInvalid', 'filesystem', 'BAD KEY'],
+    ]);
   });
 });
 
@@ -305,6 +406,219 @@ describe('可发布检查', () => {
       meta
     );
     expect(built.issues.map((issue) => issue.code)).toContain('builtin');
+  });
+
+  it('技能目录不存在或不是目录：skillDirMissing；技能目录本身是链接：skillSymlink', async () => {
+    const real = await makeSkill('real', { 'SKILL.md': 'x' });
+    const gone: SkillEntry = {
+      id: 'gone',
+      name: '技能 gone',
+      path: join(root, 'skills', 'gone'),
+      enabled: true,
+    };
+    const filePath = join(root, 'not-a-dir.md');
+    await writeFile(filePath, 'x');
+    const file: SkillEntry = { id: 'file', name: '技能 file', path: filePath, enabled: true };
+    const linkPath = join(root, 'skills', 'linked-root');
+    await symlink(real.path, linkPath, 'junction');
+    const linked: SkillEntry = { id: 'linked', name: '技能 linked', path: linkPath, enabled: true };
+    const built = await buildRolePublication(
+      { ...baseRole, skillIds: ['gone', 'file', 'linked'], mcpServerIds: [] },
+      { skills: [gone, file, linked], mcp: [], plugins: [] },
+      meta
+    );
+    expect(built.issues).toEqual([
+      { code: 'skillDirMissing', ref: '技能 gone' },
+      { code: 'skillDirMissing', ref: '技能 file' },
+      { code: 'skillSymlink', ref: '技能 linked', detail: '.' },
+    ]);
+  });
+
+  it('技能正好 5 MB 可以发布，多 1 字节就报 skillTooLarge', async () => {
+    const limit = 5 * 1024 * 1024;
+    const exact = await makeSkill('exact', { 'SKILL.md': 'x', 'blob.bin': limit - 1 });
+    const over = await makeSkill('over', { 'SKILL.md': 'xy', 'blob.bin': limit - 1 });
+    const fits = await buildRolePublication(
+      { ...baseRole, skillIds: [exact.id], mcpServerIds: [] },
+      { skills: [exact], mcp: [], plugins: [] },
+      meta
+    );
+    expect(fits.issues).toEqual([]);
+    expect(fits.preview.skills).toEqual([{ dir: 'exact', name: '技能 exact', size: limit }]);
+    const tooBig = await buildRolePublication(
+      { ...baseRole, skillIds: [over.id], mcpServerIds: [] },
+      { skills: [over], mcp: [], plugins: [] },
+      meta
+    );
+    expect(tooBig.issues).toEqual([{ code: 'skillTooLarge', ref: '技能 over' }]);
+  });
+
+  it('技能里 NFC / NFD 两种写法的同名文件（NTFS 上也建得出来）报 skillCaseConflict', async () => {
+    const skill = await makeSkill('nfd', { 'SKILL.md': 'x', 'caf\u00e9.md': 'a' });
+    await writeFile(join(skill.path, 'cafe\u0301.md'), 'b');
+    // 文件系统自己做了规整（如 APFS）时只有一个文件，跳过
+    if ((await readdir(skill.path)).length !== 3) return;
+    const built = await buildRolePublication(
+      { ...baseRole, skillIds: [skill.id], mcpServerIds: [] },
+      { skills: [skill], mcp: [], plugins: [] },
+      meta
+    );
+    expect(built.issues).toEqual([
+      { code: 'skillCaseConflict', ref: '技能 nfd', detail: expect.stringMatching(/^caf/) },
+    ]);
+  });
+
+  it('字段类问题按字段映射成错误码，失败项只带 code / ref / detail，不带英文原因', async () => {
+    const fields = await buildRolePublication(
+      {
+        ...baseRole,
+        name: 'x'.repeat(61),
+        description: 'd'.repeat(1001),
+        // 3 字节 × 22000 > 64 KB
+        systemPrompt: '字'.repeat(22_000),
+        model: { providerId: 'p', modelId: 'm'.repeat(201) },
+        mcpServerIds: [],
+      },
+      { skills: [], mcp: [], plugins: [] },
+      meta
+    );
+    expect(fields.issues).toEqual([
+      { code: 'nameInvalid' },
+      { code: 'descriptionInvalid' },
+      { code: 'promptTooLarge' },
+      { code: 'modelInvalid', detail: 'role.model.modelId' },
+    ]);
+
+    const dup = await buildRolePublication(
+      { ...baseRole, mcpServerIds: ['a', 'b'] },
+      {
+        skills: [],
+        mcp: [stdio({ id: 'a', name: 'dup', env: {} }), stdio({ id: 'b', name: 'dup', env: {} })],
+        plugins: [],
+      },
+      meta
+    );
+    expect(dup.issues).toEqual([
+      { code: 'mcpInvalid', ref: 'dup', detail: 'role.mcpServers[1].name' },
+    ]);
+
+    const many = Array.from({ length: 51 }, (_, i) =>
+      stdio({ id: `m${i}`, name: `s${i}`, env: {} })
+    );
+    const tooMany = await buildRolePublication(
+      { ...baseRole, mcpServerIds: many.map((server) => server.id) },
+      { skills: [], mcp: many, plugins: [] },
+      meta
+    );
+    expect(tooMany.issues).toEqual([{ code: 'tooMany', detail: 'role.mcpServers' }]);
+
+    for (const issue of [...fields.issues, ...dup.issues, ...tooMany.issues]) {
+      expect(Object.keys(issue).every((key) => ['code', 'ref', 'detail'].includes(key))).toBe(true);
+    }
+  });
+
+  it('生成的 role.json 与 PR 正文：不含 env / header 值、providerId、本机路径、本机 id 与指令文件', async () => {
+    const skill = { ...(await makeSkill('pdf', { 'SKILL.md': '# pdf' })), id: 'skill-local-id-1' };
+    const servers: StoredMcpServer[] = [
+      stdio({ id: 'mcp-local-id-1', env: { API_TOKEN: 'env-secret-value' } }),
+      {
+        id: 'mcp-local-id-2',
+        name: 'remote',
+        transport: 'http',
+        url: 'https://mcp.example.com/mcp',
+        headers: { Authorization: 'Bearer header-secret-value' },
+        enabled: true,
+      },
+    ];
+    const market = {
+      id: 'fynvra.demo',
+      version: '1.0.0',
+      sha256: 'a'.repeat(64),
+      tier: 'official' as const,
+    };
+    const plugins = [
+      plugin('market', 'market:fynvra.demo@1.0.0', {
+        id: 'plugin-local-id-1',
+        market,
+        path: join(root, 'plugins', 'demo'),
+      }),
+      plugin('npm', 'npm:pi-foo@1.2.3', {
+        id: 'plugin-local-id-2',
+        path: join(root, 'plugins', 'f'),
+      }),
+      plugin('git', 'git:github.com/a/pi-bar@v2', {
+        id: 'plugin-local-id-3',
+        path: join(root, 'plugins', 'bar'),
+      }),
+    ];
+    const role: Role = {
+      ...baseRole,
+      id: 'local-role-id-xyz',
+      model: { providerId: 'my-relay-provider', modelId: 'claude-x', thinking: 'high' },
+      instructionFileId: 'global-instr-1',
+      skillIds: [skill.id],
+      mcpServerIds: servers.map((server) => server.id),
+      pluginIds: plugins.map((entry) => entry.id),
+    };
+    const built = await buildRolePublication(
+      role,
+      { skills: [skill], mcp: servers, plugins },
+      meta
+    );
+    expect(built.issues).toEqual([]);
+    expect(validateRoleManifest(JSON.parse(JSON.stringify(built.manifest))).ok).toBe(true);
+    expect(built.manifest.role).toEqual({
+      systemPrompt: '你是开发。',
+      tools: 'all',
+      approvalMode: 'full',
+      model: { modelId: 'claude-x', thinking: 'high' },
+      skills: ['pdf'],
+      mcpServers: [
+        {
+          name: 'filesystem',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '@modelcontextprotocol/server-filesystem'],
+          envKeys: ['API_TOKEN'],
+        },
+        {
+          name: 'remote',
+          transport: 'http',
+          url: 'https://mcp.example.com/mcp',
+          headerKeys: ['Authorization'],
+        },
+      ],
+      plugins: [
+        { source: 'market:fynvra.demo' },
+        { source: 'npm:pi-foo@1.2.3' },
+        { source: 'git:https://github.com/a/pi-bar#v2' },
+      ],
+    });
+    const text = JSON.stringify(built.manifest);
+    const body = rolePullRequestBody(built.manifest);
+    for (const banned of [
+      'env-secret-value',
+      'header-secret-value',
+      'Bearer',
+      'providerId',
+      'my-relay-provider',
+      // 本机路径：临时目录名不管怎么转义都会出现
+      basename(root),
+      'local-role-id-xyz',
+      'global-instr-1',
+      'instructionFileId',
+      'skill-local-id-1',
+      'mcp-local-id-1',
+      'mcp-local-id-2',
+      'plugin-local-id-1',
+    ]) {
+      expect(text, banned).not.toContain(banned);
+      expect(body, banned).not.toContain(banned);
+    }
+    expect(body).toContain('npx -y @modelcontextprotocol/server-filesystem  [env: API_TOKEN]');
+    expect(body).toContain('https://mcp.example.com/mcp  [headers: Authorization]');
+    expect(body).toContain('git:https://github.com/a/pi-bar#v2');
+    expect(body).toContain('Approval mode: `full`');
   });
 });
 
@@ -584,5 +898,299 @@ describe('发布流程（假执行器）', () => {
       expect(await readdir(tmp)).toEqual([]);
       expect(existsSync(tmp)).toBe(true);
     }
+  });
+
+  type Reply = { code: number; stdout?: string; stderr?: string };
+  const stepFailures: Array<{
+    name: string;
+    fail: (call: Call) => Reply | undefined;
+    step: RolePublishStep;
+    command: string;
+  }> = [
+    {
+      name: 'gh api user 失败',
+      fail: (call) =>
+        call.args[0] === 'api' ? { code: 1, stderr: 'HTTP 401: Bad credentials' } : undefined,
+      step: 'gh',
+      command: 'gh api user',
+    },
+    {
+      name: 'gh 返回的登录名不合规',
+      fail: (call) =>
+        call.args[0] === 'api' ? { code: 0, stdout: 'bad login; rm -rf ~\n' } : undefined,
+      step: 'gh',
+      command: 'gh api user',
+    },
+    {
+      name: 'fork 失败',
+      fail: (call) =>
+        call.args[0] === 'repo' ? { code: 1, stderr: 'HTTP 403: Forbidden' } : undefined,
+      step: 'fork',
+      command: 'gh repo fork',
+    },
+    {
+      name: '建分支失败',
+      fail: (call) =>
+        call.args[2] === 'checkout' ? { code: 128, stderr: 'fatal: bad branch' } : undefined,
+      step: 'clone',
+      command: 'git checkout',
+    },
+    {
+      name: 'git add 失败',
+      fail: (call) =>
+        call.args[2] === 'add' ? { code: 128, stderr: 'fatal: pathspec' } : undefined,
+      step: 'commit',
+      command: 'git add',
+    },
+    {
+      name: 'git commit 失败',
+      fail: (call) =>
+        call.args.includes('commit') ? { code: 1, stderr: 'hook rejected' } : undefined,
+      step: 'commit',
+      command: 'git commit',
+    },
+    {
+      name: 'gh pr create 失败',
+      fail: (call) =>
+        call.args[0] === 'pr' ? { code: 1, stderr: 'GraphQL: No commits between' } : undefined,
+      step: 'pr',
+      command: 'gh pr create',
+    },
+  ];
+
+  it.each(stepFailures)(
+    '$name：停在 $step，后面的命令不再执行，清理临时目录，不写回 market',
+    async ({ fail, step, command }) => {
+      const fake = fakeExec(fail);
+      const { publisher, roles, tmp, saved } = await setup(fake.exec);
+      const result = await publisher.publish(input);
+      expect(result).toMatchObject({ ok: false, step });
+      expect(result.ok ? '' : result.error).toContain(`${command} 失败`);
+      // 失败的就是最后一条命令
+      expect(fail(fake.calls.at(-1) as Call)).toBeDefined();
+      expect(await readdir(tmp)).toEqual([]);
+      expect(roles.current().market).toEqual(published.market);
+      expect(saved()).toBe(0);
+    }
+  );
+
+  it('临时目录建不出来：停在 clone，不调用 git，不写回 market', async () => {
+    const fake = fakeExec();
+    const missing = join(root, 'missing-tmp');
+    const { publisher, roles, saved } = await setup(fake.exec, { tmpRoot: () => missing });
+    const result = await publisher.publish(input);
+    expect(result).toMatchObject({ ok: false, step: 'clone' });
+    expect(result.ok ? '' : result.error).toContain('mkdtemp');
+    expect(fake.calls.some((call) => call.cmd === 'git')).toBe(false);
+    expect(existsSync(missing)).toBe(false);
+    expect(roles.current().market).toEqual(published.market);
+    expect(saved()).toBe(0);
+  });
+
+  it('检查之后技能文件被换成链接：停在 write，不提交不推送，清理临时目录', async () => {
+    const elsewhere = join(root, 'elsewhere');
+    await mkdir(elsewhere, { recursive: true });
+    const skillFile = join(root, 'skills', 'pdf', 'SKILL.md');
+    const fake = fakeExec((call) => {
+      // 检查已通过、克隆完成后，把技能文件换成指向别处的链接
+      if (call.args[2] === 'checkout') {
+        rmSync(skillFile);
+        symlinkSync(elsewhere, skillFile, 'junction');
+      }
+      return undefined;
+    });
+    const { publisher, roles, tmp, saved } = await setup(fake.exec);
+    const result = await publisher.publish(input);
+    expect(result).toMatchObject({ ok: false, step: 'write' });
+    expect(fake.calls.at(-1)?.args[2]).toBe('checkout');
+    expect(await readdir(tmp)).toEqual([]);
+    expect(roles.current().market).toEqual(published.market);
+    expect(saved()).toBe(0);
+  });
+
+  it('发布新版本：先删掉 roles/<id>/skills 里原有的文件再写入，README 和其他角色不动', async () => {
+    let otherKept = false;
+    const fake = fakeExec((call) => {
+      if (call.args[0] === 'clone') {
+        // 模拟上游仓库里已有的上一版与其他角色
+        const roleDir = join(call.args[4] ?? '', 'roles', 'my-dev-3f9a1c');
+        mkdirSync(join(roleDir, 'skills', 'old'), { recursive: true });
+        writeFileSync(join(roleDir, 'skills', 'old', 'SKILL.md'), 'old');
+        mkdirSync(join(roleDir, 'skills', 'pdf'), { recursive: true });
+        writeFileSync(join(roleDir, 'skills', 'pdf', 'stale.md'), 'stale');
+        writeFileSync(join(roleDir, 'README.md'), '# readme');
+        writeFileSync(join(roleDir, 'role.json'), '{"version":"1.0.0"}');
+        const other = join(call.args[4] ?? '', 'roles', 'other-123456');
+        mkdirSync(other, { recursive: true });
+        writeFileSync(join(other, 'role.json'), '{}');
+      }
+      if (call.args[2] === 'add') {
+        otherKept = existsSync(join(call.args[1] ?? '', 'roles', 'other-123456', 'role.json'));
+      }
+      return undefined;
+    });
+    const { publisher } = await setup(fake.exec);
+    expect(await publisher.publish(input)).toMatchObject({ ok: true });
+    expect(fake.snapshot()?.files).toEqual([
+      'README.md',
+      'role.json',
+      'skills',
+      join('skills', 'pdf'),
+      join('skills', 'pdf', 'SKILL.md'),
+    ]);
+    expect(JSON.parse(fake.snapshot()?.roleJson ?? '{}')).toMatchObject({
+      id: 'my-dev-3f9a1c',
+      version: '1.1.0',
+    });
+    expect(otherKept).toBe(true);
+  });
+
+  it('推送第一次失败（fork 还没就绪）：等 3 秒重试，成功就继续开 PR；三次都失败只在中间等两次', async () => {
+    let pushes = 0;
+    const waits: number[] = [];
+    const fake = fakeExec((call) => {
+      if (!call.args.includes('push')) return undefined;
+      pushes += 1;
+      return pushes === 1 ? { code: 128, stderr: 'repository not found' } : undefined;
+    });
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+    };
+    const { publisher, roles } = await setup(fake.exec, { sleep });
+    expect(await publisher.publish(input)).toMatchObject({
+      ok: true,
+      url: 'https://github.com/fynvra/roles/pull/7',
+    });
+    expect(pushes).toBe(2);
+    expect(waits).toEqual([3000]);
+    expect(fake.calls.at(-1)?.args.slice(0, 2)).toEqual(['pr', 'create']);
+    expect(roles.current().market).toEqual({ id: 'my-dev-3f9a1c', version: '1.1.0' });
+
+    waits.length = 0;
+    const always = fakeExec((call) => (call.args.includes('push') ? { code: 1 } : undefined));
+    const second = await setup(always.exec, { sleep });
+    expect(await second.publisher.publish(input)).toMatchObject({ ok: false, step: 'push' });
+    expect(waits).toEqual([3000, 3000]);
+  });
+
+  it('外部命令只用参数数组：名称里的 shell 元字符原样作为单个参数，不拼命令行', async () => {
+    const fake = fakeExec();
+    const name = '我的 "dev" $(whoami) & echo `id` | x; y';
+    const { publisher } = await setup(fake.exec, {}, { ...published, name });
+    expect(await publisher.publish(input)).toMatchObject({ ok: true });
+    const title = `Update role: ${name} 1.1.0`;
+    expect(new Set(fake.calls.map((call) => call.cmd))).toEqual(new Set(['gh', 'git']));
+    for (const call of fake.calls) {
+      expect(call.args.every((arg) => typeof arg === 'string')).toBe(true);
+    }
+    const commit = fake.calls.find((call) => call.args.includes('commit'));
+    expect(commit?.args.slice(-2)).toEqual(['-m', title]);
+    const pr = fake.calls.find((call) => call.args[0] === 'pr');
+    expect(pr?.args[(pr?.args.indexOf('--title') ?? 0) + 1]).toBe(title);
+  });
+
+  it('仓库地址不是 owner/name 时也按未配置处理，不调用任何命令', async () => {
+    for (const repository of [
+      ' ',
+      'roles',
+      'https://github.com/fynvra/roles',
+      'fynvra/roles/extra',
+      'fynvra/roles;rm',
+    ]) {
+      const fake = fakeExec();
+      const { publisher } = await setup(fake.exec, { repository });
+      expect(await publisher.publish(input), repository).toEqual({
+        ok: false,
+        step: 'check',
+        error: '注册表仓库未配置',
+      });
+      expect(fake.calls).toEqual([]);
+    }
+  });
+
+  it('内置角色：检查报 builtin 且没有预览；发布直接拒绝，不调用命令', async () => {
+    const fake = fakeExec();
+    const { publisher, saved } = await setup(
+      fake.exec,
+      {},
+      { ...baseRole, id: 'worker', builtin: true }
+    );
+    const checked = await publisher.check('worker');
+    expect(checked).toMatchObject({ ok: true, check: { issues: [{ code: 'builtin' }] } });
+    expect(checked.ok ? checked.check.preview : 'error').toBeUndefined();
+    expect(await publisher.publish({ ...input, roleId: 'worker', version: '1.0.0' })).toMatchObject(
+      { ok: false, step: 'check', issues: [{ code: 'builtin' }] }
+    );
+    expect(fake.calls).toEqual([]);
+    expect(saved()).toBe(0);
+  });
+
+  it('检查（仓库已配置）：只读本机不调命令，返回将要上传的内容', async () => {
+    const fake = fakeExec();
+    const { publisher } = await setup(
+      fake.exec,
+      { plugins: { list: async () => [plugin('npm', 'npm:pi-foo@1.2.3')] } },
+      { ...published, pluginIds: ['p-npm'] }
+    );
+    const checked = await publisher.check('my-dev');
+    expect(fake.calls).toEqual([]);
+    expect(checked).toMatchObject({
+      ok: true,
+      check: {
+        repositoryConfigured: true,
+        name: '我的开发',
+        market: { id: 'my-dev-3f9a1c', version: '1.0.0' },
+        issues: [],
+        preview: {
+          tools: 'all',
+          approvalMode: 'full',
+          model: { modelId: 'claude-x', thinking: 'high' },
+          mcpServers: [
+            {
+              name: 'filesystem',
+              command: 'npx',
+              args: ['-y', '@modelcontextprotocol/server-filesystem'],
+              envKeys: ['API_TOKEN'],
+            },
+          ],
+          plugins: ['npm:pi-foo@1.2.3'],
+          skills: [{ dir: 'pdf', name: '技能 pdf', size: 5 }],
+        },
+      },
+    });
+    const preview = checked.ok ? checked.check.preview : undefined;
+    expect(preview?.files.map((file) => file.path)).toEqual(['role.json', 'skills/pdf/SKILL.md']);
+    expect(preview?.totalSize).toBe(preview?.files.reduce((sum, file) => sum + file.size, 0));
+    expect(JSON.stringify(checked)).not.toContain('secret-value-123');
+    expect(JSON.stringify(checked)).not.toContain('providerId');
+  });
+
+  it('PR 开好了但写回 market 失败：仍返回 PR 链接并带提示，不广播', async () => {
+    const fake = fakeExec();
+    const role: Role = { ...published, skillIds: ['skill-pdf'] };
+    const { publisher, saved } = await setup(fake.exec, {
+      roles: {
+        get: async (id: string) => (id === role.id ? role : undefined),
+        save: async () => ({ ok: false as const, error: 'disk full' }),
+      },
+    });
+    expect(await publisher.publish(input)).toEqual({
+      ok: true,
+      url: 'https://github.com/fynvra/roles/pull/7',
+      market: { id: 'my-dev-3f9a1c', version: '1.1.0' },
+      warning: 'PR 已创建，但记录市场 id 失败：disk full',
+    });
+    expect(saved()).toBe(0);
+  });
+
+  it('默认的随机后缀：纯中文名称第一次发布得到 role-<6 位 hex>，并写回本机角色', async () => {
+    const fake = fakeExec();
+    const { publisher, roles } = await setup(fake.exec, { randomHex: undefined }, baseRole);
+    const result = await publisher.publish({ ...input, version: '1.0.0' });
+    expect(result).toMatchObject({ ok: true, market: { version: '1.0.0' } });
+    const id = result.ok ? result.market.id : '';
+    expect(id).toMatch(/^role-[0-9a-f]{6}$/);
+    expect(roles.current().market).toEqual({ id, version: '1.0.0' });
+    expect(fake.calls.find((call) => call.args[2] === 'add')?.args[3]).toBe(`roles/${id}`);
   });
 });
