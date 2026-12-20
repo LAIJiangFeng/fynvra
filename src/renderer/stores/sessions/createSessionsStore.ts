@@ -304,8 +304,11 @@ export interface SessionsState extends ChatProjection {
   requestRemoveSessions(workspaceId: string, sessionIds: readonly string[]): void;
   confirmRemoveSessions(force?: boolean): Promise<BulkResult>;
   cancelRemoveSessions(): void;
-  /** 一键归档工作区里的闲置会话：跳过运行中、等审批、消息在途、正在查看与已归档的；还有 worker 在跑的主 agent 经 archiveSessions 跳过并提示 */
-  archiveIdleSessions(workspaceId: string): Promise<BulkResult>;
+  /**
+   * 一键归档工作区里的闲置会话：跳过运行中、等审批、消息在途、正在查看与已归档的；还有 worker 在跑的主 agent 经 archiveSessions 跳过并提示。
+   * 传了 `onlyIds` 时只在其中挑（列表里看得见的会话，不连带 Bot 分区的会话）
+   */
+  archiveIdleSessions(workspaceId: string, onlyIds?: readonly string[]): Promise<BulkResult>;
   /** Main 推送的会话事件：攒批后经 reducer 归并 */
   receiveEvent(envelope: SessionEventEnvelope): void;
   /** Main 推送的审批请求 */
@@ -2114,11 +2117,13 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         set({ pendingRemoval: null });
       },
 
-      archiveIdleSessions(workspaceId) {
+      archiveIdleSessions(workspaceId, onlyIds) {
         flushEvents();
         const state = get();
+        const only = onlyIds ? new Set(onlyIds) : null;
         const idle = (state.sessionsByWorkspace[workspaceId] ?? []).filter(
           (session) =>
+            (only === null || only.has(session.id)) &&
             session.id !== state.activeSessionId &&
             !sending.has(session.id) &&
             !isBusy(statusOf(state, session.id))

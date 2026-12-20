@@ -1,0 +1,54 @@
+import { errorMessage } from '@shared/guards';
+import type { BotsView } from '@shared/types/bots';
+import { create } from 'zustand';
+
+export interface BotsState {
+  /** Main 给的视图；null = 还没读到 */
+  view: BotsView | null;
+  /** 读取失败的原因 */
+  error: string | null;
+  /** 侧栏里展开了会话列表的 Bot */
+  expanded: Readonly<Record<string, boolean>>;
+  refresh(): Promise<void>;
+  toggle(botId: string, open?: boolean): void;
+}
+
+const api = window.fynvra.bots;
+
+/** IPC 调用抛错时也收成 `{ ok: false, error }`，调用方统一按结果提示 */
+export async function callBots<T extends { ok: boolean }>(
+  call: (botsApi: typeof api) => Promise<T>
+): Promise<T | { ok: false; error: string }> {
+  try {
+    return await call(api);
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+let requestSeq = 0;
+
+export const useBotsStore = create<BotsState>()((set) => ({
+  view: null,
+  error: null,
+  expanded: {},
+
+  async refresh() {
+    const request = ++requestSeq;
+    const result = await callBots((botsApi) => botsApi.list());
+    // 过期回包丢弃
+    if (request !== requestSeq) return;
+    set(result.ok ? { view: result.view, error: null } : { error: result.error });
+  },
+
+  toggle(botId, open) {
+    set((state) => ({
+      expanded: { ...state.expanded, [botId]: open ?? state.expanded[botId] !== true },
+    }));
+  },
+}));
+
+api.onChanged(() => {
+  void useBotsStore.getState().refresh();
+});
+void useBotsStore.getState().refresh();

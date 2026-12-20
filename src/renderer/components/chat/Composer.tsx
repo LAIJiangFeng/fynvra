@@ -39,6 +39,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { isGroupSession } from '@/components/bots/botView';
+import { GroupReadOnlyComposer } from '@/components/bots/GroupReadOnlyComposer';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -285,6 +287,10 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const roleId = useSessionsStore((state) => selectSessionOf(sessionId)(state)?.roleId);
   const planMode = useSessionsStore(
     (state) => selectSessionOf(sessionId)(state)?.planMode === true
+  );
+  // 小助理的群会话桌面端只读（Main 也会拒绝发送）
+  const groupReadOnly = useSessionsStore((state) =>
+    isGroupSession(selectSessionOf(sessionId)(state))
   );
   const roles = useRoles();
   const messages = useSessionsStore(selectMessagesOf(sessionId));
@@ -787,6 +793,10 @@ export function Composer({ sessionId }: { sessionId: string }) {
   );
 
   const hasQueue = queue.length > 0;
+
+  if (groupReadOnly) {
+    return <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={() => void abort()} />;
+  }
 
   return (
     <div className="shrink-0 px-4 pb-6">

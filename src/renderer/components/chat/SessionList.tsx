@@ -2,6 +2,9 @@ import type { SessionSummary } from '@shared/types/chat';
 import { Archive, ArchiveRestore, ChevronRight, ListChecks, Trash2 } from 'lucide-react';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
+import { isGroupSession, workspaceSessions } from '@/components/bots/botView';
+import { useBotIds } from '@/components/bots/useBotIds';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -40,7 +43,10 @@ type Row = { kind: 'session'; session: SessionSummary } | { kind: 'archived'; co
  * 渲染为 `<li>`，挂在工作区条目之后；行用虚拟列表，滚动容器借用侧栏的 ScrollArea。
  */
 export function SessionList({ workspaceId }: { workspaceId: string }) {
-  const all = useSessionsStore(selectSessionsOf(workspaceId));
+  // 仍存在的 Bot 的未归档会话只在「Bot」分区显示；Bot 已删的回到这里
+  const botIds = useBotIds();
+  const workspaceAll = useSessionsStore(selectSessionsOf(workspaceId));
+  const all = useMemo(() => workspaceSessions(workspaceAll, botIds), [workspaceAll, botIds]);
   const sessions = useFilteredSessions(workspaceId, all);
   const loadSessions = useSessionsStore((state) => state.loadSessions);
   // 展开其他工作区只加载列表，不切换正在查看的会话
@@ -48,6 +54,7 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
     void loadSessions(workspaceId);
   }, [workspaceId, loadSessions]);
   const error = useSessionsStore(selectListErrorOf(workspaceId));
+  // 归档的会话（含 Bot 的）都收在这里的「已归档」，取消归档后 Bot 的会话回到 Bot 分区
   const archived = useSessionsStore(selectArchivedSessionsOf(workspaceId));
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
@@ -88,6 +95,11 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
       .map((session) => session.id);
   };
   const allPicked = picked.length > 0 && selectable().every((id) => selected.has(id));
+  const visibleIds = useMemo(
+    () => new Set([...all, ...archived].map((session) => session.id)),
+    [all, archived]
+  );
+  const owns = useCallback((sessionId: string) => visibleIds.has(sessionId), [visibleIds]);
   const anchor = useCallback((node: HTMLElement | null) => {
     setScrollParent(node?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null);
   }, []);
@@ -130,7 +142,12 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
               aria-label={t('sessions.bulk.archiveIdle')}
               title={t('sessions.bulk.archiveIdle')}
               disabled={bulkBusy || sessions.length === 0}
-              onClick={() => void archiveIdle(workspaceId)}
+              onClick={() =>
+                void archiveIdle(
+                  workspaceId,
+                  all.map((session) => session.id)
+                )
+              }
             >
               <Archive />
             </Button>
@@ -244,15 +261,28 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
           }
         />
       )}
-      <BulkRemoveDialog workspaceId={workspaceId} onDone={exitSelect} />
+      <BulkRemoveDialog owns={owns} onDone={exitSelect} />
     </li>
   );
 }
 
-/** 删除的确认框（单个与批量共用）：只在 store 登记了本工作区的待确认删除时打开 */
-function BulkRemoveDialog({ workspaceId, onDone }: { workspaceId: string; onDone: () => void }) {
+/**
+ * 删除的确认框（单个与批量共用）：只在待确认的会话归自己显示时打开。
+ * 工作区列表和 Bot 分区各挂一个，两边的会话不重叠，所以只会打开一个
+ */
+export function BulkRemoveDialog({
+  owns,
+  onDone,
+}: {
+  /** 按待删的第一个会话判断归不归自己 */
+  owns: (sessionId: string) => boolean;
+  /** 删除确认后（如退出选择模式） */
+  onDone?: () => void;
+}) {
   const pending = useSessionsStore((state) =>
-    state.pendingRemoval?.workspaceId === workspaceId ? state.pendingRemoval : null
+    state.pendingRemoval && owns(state.pendingRemoval.sessionIds[0] ?? '')
+      ? state.pendingRemoval
+      : null
   );
   const confirm = useSessionsStore((state) => state.confirmRemoveSessions);
   const cancelRemove = useSessionsStore((state) => state.cancelRemoveSessions);
@@ -309,7 +339,7 @@ function BulkRemoveDialog({ workspaceId, onDone }: { workspaceId: string; onDone
             variant="destructive"
             disabled={pending?.blocked === null}
             onClick={() => {
-              onDone();
+              onDone?.();
               setForce(false);
               void confirm(force);
             }}
@@ -363,15 +393,19 @@ function ArchivedToggle({
   );
 }
 
-const SessionRow = memo(function SessionRow({
+/** 会话行：Bot 分区也用它（不带选择模式） */
+export const SessionRow = memo(function SessionRow({
   session,
+  title = session.title,
   checked,
   onCheck,
 }: {
   session: SessionSummary;
+  /** 显示的标题；群会话在 Bot 分区里显示群名 */
+  title?: string;
   /** 选择模式下是否勾选；undefined 表示不在选择模式 */
   checked?: boolean;
-  onCheck: (sessionId: string, on: boolean) => void;
+  onCheck?: (sessionId: string, on: boolean) => void;
 }) {
   const active = useSessionsStore(
     (state) => state.workspaceId === session.workspaceId && state.activeSessionId === session.id
@@ -404,12 +438,12 @@ const SessionRow = memo(function SessionRow({
           aria-label={t('sessions.bulk.selectSession', { title: session.title })}
           checked={checked && !pickDisabled}
           disabled={pickDisabled}
-          onCheckedChange={(on) => onCheck(session.id, on)}
+          onCheckedChange={(on) => onCheck?.(session.id, on)}
           // Space 由复选框自己处理；Enter 也切换
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || pickDisabled) return;
             event.preventDefault();
-            onCheck(session.id, !checked);
+            onCheck?.(session.id, !checked);
           }}
           className="absolute top-3 -left-5"
         />
@@ -421,17 +455,25 @@ const SessionRow = memo(function SessionRow({
         tabIndex={selecting ? -1 : undefined}
         onClick={() => {
           if (!selecting) void select(session.id, session.workspaceId);
-          else if (!pickDisabled) onCheck(session.id, !checked);
+          else if (!pickDisabled) onCheck?.(session.id, !checked);
         }}
         className={cn(rowClass, selecting && pickDisabled && 'cursor-default')}
       >
         <StatusDot status={status} awaitingWorkers={session.awaitingWorkers} />
         <span className="min-w-0 flex-1">
           {/* Only the title reserves space for the hover actions; metadata gets the full width. */}
-          <span className="block h-7 truncate pr-14 leading-7" title={session.title}>
-            {session.title}
+          <span className="block h-7 truncate pr-14 leading-7" title={title}>
+            {title}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+            {session.bot && (
+              <Badge
+                variant="outline"
+                className="shrink-0 px-1 py-0 font-normal text-[10px] leading-4"
+              >
+                {t(isGroupSession(session) ? 'bots.group' : 'bots.title')}
+              </Badge>
+            )}
             <RoleBadge
               roleId={session.roleId}
               profile={session.profile}
