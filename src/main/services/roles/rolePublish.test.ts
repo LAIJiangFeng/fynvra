@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import type { Role } from '@fynvra/core';
 import type { SkillEntry } from '@shared/types/llm';
 import type { PluginEntry } from '@shared/types/plugins';
@@ -11,7 +11,7 @@ import {
   type RolePublishStep,
   validateRoleManifest,
 } from '@shared/types/roleMarket';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureMainLocale } from '../../i18n';
 import type { StoredMcpServer } from '../mcp/mcpRegistry';
 import { contractGitSource, remoteSource } from './roleMarket';
@@ -33,6 +33,7 @@ import {
   type RolePublishExec,
   RolePublishWriteError,
   rolePublishBranch,
+  rolePublishExec,
   submitRolePullRequest,
 } from './rolePublishGit';
 
@@ -1596,5 +1597,192 @@ describe('发布流程（假执行器）', () => {
     expect(id).toMatch(/^role-[0-9a-f]{6}$/);
     expect(roles.current().market).toEqual({ id, version: '1.0.0' });
     expect(fake.calls.find((call) => call.args[2] === 'add')?.args.at(-1)).toBe(`roles/${id}`);
+  });
+
+  it('每条 gh / git 命令执行时 cwd 都是同一个已存在的空目录，与克隆目录互不包含', async () => {
+    const seen: Array<{ cwd: string; entries: string[] }> = [];
+    const fake = fakeExec((call) => {
+      // 目录不存在时 readdirSync 抛错，命令随之失败
+      seen.push({ cwd: call.cwd, entries: readdirSync(call.cwd) });
+      return undefined;
+    });
+    const { publisher, tmp } = await setup(fake.exec);
+    expect(await publisher.publish(input)).toMatchObject({ ok: true });
+    expect(seen).toHaveLength(fake.calls.length);
+    expect(new Set(seen.map((item) => item.cwd)).size).toBe(1);
+    for (const item of seen) expect(item.entries).toEqual([]);
+    const work = seen[0]?.cwd ?? '';
+    const repoDir = fake.calls.find((call) => call.args[0] === 'clone')?.args.at(-1) ?? '';
+    expect(work).not.toBe(tmp);
+    expect(relative(work, repoDir).startsWith('..')).toBe(true);
+    expect(relative(repoDir, work).startsWith('..')).toBe(true);
+    expect(await readdir(tmp)).toEqual([]);
+  });
+
+  it('isSafeRoleDir：roles、roles/<id>、skills、role.json 任一级是链接或被检出成普通文件都拒绝', async () => {
+    const outside = join(root, 'outside');
+    await mkdir(outside, { recursive: true });
+    const id = 'x-000000';
+    const roleDir = (repo: string) => join(repo, 'roles', id);
+    const cases: Array<[string, (repo: string) => Promise<void>]> = [
+      ['roles 是链接', (repo) => symlink(outside, join(repo, 'roles'), 'junction')],
+      [
+        'roles/<id> 是链接',
+        async (repo) => {
+          await mkdir(join(repo, 'roles'));
+          await symlink(outside, roleDir(repo), 'junction');
+        },
+      ],
+      [
+        'skills 是链接',
+        async (repo) => {
+          await mkdir(roleDir(repo), { recursive: true });
+          await symlink(outside, join(roleDir(repo), 'skills'), 'junction');
+        },
+      ],
+      [
+        // 开发顺手修的缺陷：skills 不存在时也要检查 role.json
+        'skills 不存在、role.json 是链接',
+        async (repo) => {
+          await mkdir(roleDir(repo), { recursive: true });
+          await symlink(outside, join(roleDir(repo), 'role.json'), 'junction');
+        },
+      ],
+      [
+        'skills 是目录、role.json 是链接',
+        async (repo) => {
+          await mkdir(join(roleDir(repo), 'skills'), { recursive: true });
+          await symlink(outside, join(roleDir(repo), 'role.json'), 'junction');
+        },
+      ],
+      [
+        // core.symlinks=false 时链接被检出成内容为目标路径的普通文件
+        'roles/<id> 被检出成普通文件',
+        async (repo) => {
+          await mkdir(join(repo, 'roles'));
+          await writeFile(roleDir(repo), '../../outside');
+        },
+      ],
+      [
+        'skills 被检出成普通文件',
+        async (repo) => {
+          await mkdir(roleDir(repo), { recursive: true });
+          await writeFile(join(roleDir(repo), 'skills'), '../../outside');
+        },
+      ],
+    ];
+    for (const [name, arrange] of cases) {
+      const repo = await mkdtemp(join(root, 'repo-'));
+      await arrange(repo);
+      expect(await isSafeRoleDir(repo, id), name).toBe(false);
+    }
+    // 对照：真目录 + 普通文件放行
+    const ok = await mkdtemp(join(root, 'repo-'));
+    await mkdir(join(roleDir(ok), 'skills'), { recursive: true });
+    await writeFile(join(roleDir(ok), 'role.json'), '{}');
+    expect(await isSafeRoleDir(ok, id)).toBe(true);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('带账号密码的 URL（MCP 参数、MCP 地址、git 插件来源）在检查结果里只有类别和引用名', async () => {
+    const fake = fakeExec();
+    const { publisher } = await setup(
+      fake.exec,
+      {
+        mcp: {
+          list: async () => [
+            stdio({ args: ['-y', 'srv', 'postgresql://u:pw-secret-1@h/db'] }),
+            {
+              id: 'remote',
+              name: 'remote',
+              transport: 'sse',
+              url: 'https://tok-secret-2@mcp.example.com/sse',
+              enabled: true,
+            },
+          ],
+        },
+        plugins: {
+          list: async () => [plugin('git', 'https://u:tok-secret-3@github.com/a/b@v1')],
+        },
+      },
+      { ...published, mcpServerIds: ['fs', 'remote'], pluginIds: ['p-git'] }
+    );
+    const checked = await publisher.check('my-dev');
+    expect(checked.ok ? checked.check.issues : checked).toEqual([
+      { code: 'urlCredentials', ref: 'filesystem' },
+      { code: 'urlCredentials', ref: 'remote' },
+      { code: 'urlCredentials', ref: '插件 git' },
+    ]);
+    expect(checked.ok ? checked.check.preview : 'error').toBeUndefined();
+    const text = JSON.stringify(checked);
+    for (const leaked of ['pw-secret-1', 'tok-secret-2', 'tok-secret-3', 'postgresql:']) {
+      expect(text, leaked).not.toContain(leaked);
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('上游已有的 role.json 读不懂或没有字符串 author 时按别人的角色处理，停下不推送', async () => {
+    for (const content of ['not json', '{"version":"1.0.0"}', '{"author":42}']) {
+      const fake = fakeExec((call) => {
+        if (call.args[0] === 'clone') {
+          const dir = join(call.args.at(-1) ?? '', 'roles', 'my-dev-3f9a1c');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'role.json'), content);
+        }
+        return undefined;
+      });
+      const { publisher, saved } = await setup(fake.exec);
+      expect(await publisher.publish(input), content).toMatchObject({
+        ok: false,
+        step: 'write',
+        code: 'otherAuthor',
+      });
+      expect(fake.calls.some((call) => call.args.includes('push'))).toBe(false);
+      expect(saved()).toBe(0);
+    }
+  });
+});
+
+describe('rolePublishExec（生产执行器，真实子进程）', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('参数数组原样传给子进程；追加的提交身份覆盖用户自己的 GIT_* 变量；关掉 git / gh 的交互提示', async () => {
+    // 用户环境里有真实邮箱和交互提示：都要被覆盖
+    vi.stubEnv('GIT_AUTHOR_EMAIL', 'real-user@example.com');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'real-user@example.com');
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
+    const keys = [
+      'GIT_AUTHOR_NAME',
+      'GIT_AUTHOR_EMAIL',
+      'GIT_COMMITTER_NAME',
+      'GIT_COMMITTER_EMAIL',
+      'GIT_TERMINAL_PROMPT',
+      'GH_PROMPT_DISABLED',
+    ];
+    const script = `process.stdout.write(JSON.stringify({ argv: process.argv.slice(1), env: ${JSON.stringify(keys)}.map((key) => process.env[key] ?? null) }))`;
+    const args = ['$(whoami)', 'a & echo injected', '`id`; ls | cat', '"q" %PATH%'];
+    const email = 'octocat@users.noreply.github.com';
+    const result = await rolePublishExec(process.execPath, ['-e', script, ...args], root, {
+      GIT_AUTHOR_NAME: 'octocat',
+      GIT_AUTHOR_EMAIL: email,
+      GIT_COMMITTER_NAME: 'octocat',
+      GIT_COMMITTER_EMAIL: email,
+    });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      argv: args,
+      env: ['octocat', email, 'octocat', email, '0', '1'],
+    });
+  });
+
+  it('非零退出码照常返回；命令起不来时 reject（发布流程据此判定未安装 gh）', async () => {
+    expect(await rolePublishExec(process.execPath, ['-e', 'process.exit(3)'], root)).toMatchObject({
+      code: 3,
+    });
+    await expect(rolePublishExec('fynvra-no-such-command-xyz', [], root)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });

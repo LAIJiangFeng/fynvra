@@ -1,5 +1,11 @@
-import type { RoleInstallPreview, RoleMarketRoleView } from '@shared/types/roleMarket';
+import type {
+  RoleInstallPreview,
+  RoleMarketRoleView,
+  RolePublishStep,
+} from '@shared/types/roleMarket';
 import { describe, expect, it } from 'vitest';
+import { en } from '../../i18n/en';
+import { zhCN } from '../../i18n/zh-CN';
 import {
   buildRoleInstallInput,
   defaultLocalRoleId,
@@ -134,5 +140,28 @@ describe('publishDialogRoleId', () => {
     expect(publishDialogRoleId(null, [{ id: 'dev' }])).toBeNull();
     expect(publishDialogRoleId('worker', [{ id: 'worker', builtin: true }])).toBeNull();
     expect(publishDialogRoleId('ghost', [{ id: 'dev' }])).toBeNull();
+  });
+});
+
+describe('发布步骤', () => {
+  it("步骤只有 check … pr 八个（'save' 已去掉），中英文字典的步骤文案与之一一对应", () => {
+    const steps = [
+      'check',
+      'gh',
+      'fork',
+      'clone',
+      'write',
+      'commit',
+      'push',
+      'pr',
+    ] as const satisfies readonly RolePublishStep[];
+    // RolePublishStep 再多出一个值（如加回 'save'）时，这一行在 typecheck 里报错
+    const exhaustive: [Exclude<RolePublishStep, (typeof steps)[number]>] extends [never]
+      ? true
+      : false = true;
+    expect(exhaustive).toBe(true);
+    for (const messages of [zhCN, en]) {
+      expect(Object.keys(messages.settings.roles.publish.steps).sort()).toEqual([...steps].sort());
+    }
   });
 });
