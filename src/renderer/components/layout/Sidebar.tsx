@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Fragment, useId, useState } from 'react';
+import { BotsSection } from '@/components/bots/BotsSection';
 import { SessionList } from '@/components/chat/SessionList';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Badge } from '@/components/ui/badge';
@@ -106,6 +107,7 @@ export function Sidebar() {
             })}
           </ul>
         )}
+        <BotsSection />
       </ScrollArea>
     </aside>
   );

@@ -7,6 +7,7 @@ import type {
 } from '@shared/types/roleMarket';
 import { BookOpen, Loader2, PackagePlus, RefreshCw, Store } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState } from 'react';
+import { UseForBotMenu } from '@/components/bots/UseForBotMenu';
 import { Markdown } from '@/components/chat/Markdown';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,7 +32,7 @@ import {
   secretKeysOf,
 } from './roleMarketView';
 
-type Status = { tone: 'error' | 'success'; text: string };
+type Status = { tone: 'error' | 'success'; text: string; roleId?: string };
 /** 要安装 / 更新的市场角色与版本 */
 type Target = { marketId: string; version: string };
 
@@ -99,6 +100,7 @@ export function RoleMarketTab() {
           {status.text}
         </InlineMessage>
       )}
+      {status?.roleId && <UseForBotMenu roleId={status.roleId} className="mb-3" />}
 
       {market === null ? (
         !marketError && (
@@ -408,6 +410,7 @@ function InstallForm({
     }
     onDone({
       tone: 'success',
+      roleId: result.role.id,
       text: update
         ? t('settings.roles.market.updatedDone', { name: preview.name, version: preview.version })
         : t('settings.roles.market.installedDone', { name: preview.name, id: result.role.id }),
