@@ -492,5 +492,8 @@ export const mainZhCN = {
     replyFailed: '抱歉，这条消息处理失败了，请稍后再试。',
     replyBlocked: '回复里可能包含密钥，已拦截。',
     replyNoContent: '抱歉，这条消息没有可读的内容。',
+    replyViolation: '抱歉，这个请求我在这里不能处理。',
+    replyUnavailable: '暂时无法处理，请稍后再试',
+    statusErrorHidden: '连接出错（无法核对密钥，已隐藏详情）',
   },
 };

@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type OrchestrationHost, piModelSelection, type WorkerHost } from '@fynvra/agent-runtime';
 import {
@@ -9,6 +9,7 @@ import {
   JsonFileRoleStore,
   type Role,
   type ThinkingLevel,
+  type Workflow,
 } from '@fynvra/core';
 import {
   type AgentApprovalRequest,
@@ -4022,6 +4023,97 @@ describe('createAgentHost profile sessions', () => {
     expect(specOf(env, unknown.sessionId)).toMatchObject({ profile: 'restricted', mcpServers: [] });
   });
 
+  it('group 会话：用角色的资源与审批档位，带敏感路径；worker 继承 group；配置拒绝、合并不拦', async () => {
+    const env = profileEnv();
+    const created = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'orchestrator',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+      title: '群',
+    });
+    if (!created.ok) throw new Error(created.error);
+    const group = created.session;
+    const roleMode = getBuiltinRole('orchestrator')?.approvalMode;
+    expect(group).toMatchObject({ profile: 'group', approvalMode: roleMode });
+    await env.host.prompt(group.id, 'go');
+    const spec = specOf(env, group.id);
+    // 照常加载角色的 MCP、插件、skills 与指令文件；不带记忆与档位语言
+    expect(spec).toMatchObject({
+      profile: 'group',
+      skills: ['/skills/a'],
+      mcpServers: [{ name: 'docs' }],
+      plugins: ['/plugins/p'],
+      instructionFile: { name: 'AGENTS.md' },
+      role: { approvalMode: roleMode },
+    });
+    expect(spec).not.toHaveProperty('profileLanguage');
+    expect(spec).not.toHaveProperty('memory');
+    const agentDir = join(env.dir, 'agent');
+    expect(spec?.groupSensitivePaths).toEqual(
+      expect.arrayContaining([
+        env.dir,
+        agentDir,
+        join(homedir(), '.ssh'),
+        // 其他编码助手的凭据，与导入服务商时已知的位置
+        join(homedir(), '.pi'),
+        join(homedir(), '.codex'),
+        join(homedir(), '.claude'),
+        join(homedir(), '.codex', 'auth.json'),
+        join(homedir(), '.cc-switch', 'cc-switch.db'),
+      ])
+    );
+    // 桌面会话（不带 chat）不加护栏
+    const desktop = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot: { id: 'assistant' },
+    });
+    expect(desktop.ok && desktop.session.profile).toBeFalsy();
+
+    // 护栏不能经渠道入口创建
+    expect(
+      (
+        await env.host.createProfileSession({
+          workspaceId: 'ws-1',
+          profile: 'group',
+          cwd: env.clean,
+        })
+      ).ok
+    ).toBe(false);
+
+    env.host.setCoordinatorLookup(() => group.id);
+    const worker = await env.host.implementsLauncher().createWorkerSession({
+      workspaceId: 'ws-1',
+      runId: 'run_1',
+      dispatchId: 'dsp_1',
+      roleId: 'tester',
+      cwd: join(env.worktrees, 'ws-1', 'fix'),
+      brief: '# Fix it',
+    });
+    if (!worker.ok) throw new Error(worker.error);
+    expect(env.store.get(worker.sessionId)).toMatchObject({
+      profile: 'group',
+      approvalMode: env.store.get(group.id)?.approvalMode,
+    });
+    expect(specOf(env, worker.sessionId)).toMatchObject({
+      profile: 'group',
+      worker: true,
+      mcpServers: [{ name: 'docs' }],
+      groupSensitivePaths: expect.arrayContaining([agentDir]),
+    });
+
+    invoke(env, group.id, 'config', 'list', {});
+    await flush();
+    expect(lastResult(env)).toMatchObject({ ok: false });
+    const host = {
+      mergeWorktree: vi.fn(async () => ({ ok: true as const, merged: true })),
+    } as unknown as OrchestrationHost;
+    env.host.setOrchestrationHostFactory(() => host);
+    invoke(env, group.id, 'orchestration', 'mergeWorktree', { dispatchId: 'd1' }, '2');
+    await flush();
+    expect(host.mergeWorktree).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses merge, non-whitelisted checks and a fourth task of a restricted coordinator', async () => {
     const env = profileEnv();
     const coordinator = await profileSession(env, 'restricted');
@@ -4285,6 +4377,181 @@ describe('restricted coordinator isolation through registry wiring', () => {
     ).toMatchObject({ ok: true });
     const snapshot = await registry.serviceFor('ws-1')?.snapshot();
     expect(snapshot?.dispatches.find((entry) => entry.id === dispatchId)?.outcome).toBeUndefined();
+  });
+});
+
+describe('group coordinator workers through registry wiring', () => {
+  it('dispatch_task、工作流节点与 reject_work 之后的新尝试，一律带 group 档位与护栏参数；桌面与自建 Bot 会话不带', async () => {
+    const env = setup({
+      resolveResources: async () => ({ skills: ['/skills/a'], mcpServers: [], warnings: [] }),
+    });
+    mkdirSync(env.workspace.repoPath, { recursive: true });
+    const workflow: Workflow = {
+      id: 'one',
+      name: 'One step',
+      maxRounds: 2,
+      steps: [{ id: 'dev', name: 'Dev', roleId: 'worker', instructions: 'Build it.', needs: [] }],
+    };
+    const registry = createOrchestrationRegistry({
+      userDataPath: env.dir,
+      listWorkspaces: () => [env.workspace],
+      roles: createFakeRoles(),
+      notifyChanged: vi.fn(),
+      exec: createFakeExec().exec,
+      runChecks: async () => ({ exitCode: 0, output: '', durationMs: 0 }),
+      workflows: { list: async () => [workflow] },
+    });
+    await connectOrchestration(env.host, registry);
+    const created = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'orchestrator',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+      title: '群',
+    });
+    if (!created.ok) throw new Error(created.error);
+    const group = created.session.id;
+    await env.host.prompt(group, 'fix it');
+    const coordinator = registry.hostFor(group, 'ws-1');
+    if (!coordinator) throw new Error('no orchestration host for the group session');
+    const snapshot = async () => {
+      const view = await registry.serviceFor('ws-1')?.snapshot();
+      if (!view) throw new Error('no orchestration service');
+      return view;
+    };
+    const sessionsBefore = new Set<string>();
+    const expectGroupWorker = (sessionId: string) => {
+      expect(env.store.get(sessionId), sessionId).toMatchObject({
+        profile: 'group',
+        approvalMode: env.store.get(group)?.approvalMode,
+      });
+      const spawns = env
+        .sent('spawn-session')
+        .filter(
+          (command) => command.type === 'spawn-session' && command.identity.sessionId === sessionId
+        );
+      expect(spawns.length, sessionId).toBeGreaterThan(0);
+      for (const spawn of spawns) {
+        expect(spawn.type === 'spawn-session' && spawn.spec, sessionId).toMatchObject({
+          profile: 'group',
+          worker: true,
+          skills: ['/skills/a'],
+          groupSensitivePaths: expect.arrayContaining([env.dir, join(env.dir, 'agent')]),
+        });
+      }
+    };
+    const settleRun = (sessionId: string, seq: number) => {
+      const identity = { sessionId, generation: 1 };
+      env.worker().emit({
+        type: 'session-event',
+        identity,
+        seq,
+        event: { type: 'agent_settled', aborted: false, seq },
+      });
+      env.worker().emit({ type: 'session-status', identity, status: 'idle' });
+    };
+
+    // 1. dispatch_task 派出的 worker
+    const plain = await coordinator.dispatchTask({
+      title: 'Fix',
+      spec: 'Do it',
+      roleId: 'worker',
+      dependsOn: [],
+    });
+    if (!plain.ok || !plain.dispatch) throw new Error('dispatch failed');
+    const plainWorker = plain.dispatch.workerSessionId;
+    expectGroupWorker(plainWorker);
+
+    // 2. reject_work（普通任务）：同一 worker 会话上的新尝试，仍是 group
+    expect(await registry.workerHostFor(plainWorker)?.reportDone('succeeded', 'done', [])).toEqual({
+      ok: true,
+    });
+    const retry = coordinator.rejectWork({ dispatchId: plain.dispatch.id, feedback: 'again' });
+    await flush();
+    settleRun(plainWorker, 1);
+    expect(await retry).toMatchObject({ ok: true });
+    const plainAttempts = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === plain.task.id
+    );
+    expect(plainAttempts).toHaveLength(2);
+    expect(plainAttempts[1]?.workerSessionId).toBe(plainWorker);
+    expectGroupWorker(plainWorker);
+
+    // 3. 工作流节点的 worker
+    const flow = await coordinator.dispatchTask({
+      title: 'Flow',
+      spec: 'S',
+      roleId: '',
+      workflowId: 'one',
+      dependsOn: [],
+    });
+    if (!flow.ok) throw new Error(flow.error);
+    expect(
+      await coordinator.assignWorkflowNode({
+        taskId: flow.task.id,
+        nodeId: 'dev',
+        parts: [{ title: 'All', spec: 'Do it all.' }],
+      })
+    ).toMatchObject({ ok: true });
+    const node = (await snapshot()).dispatches.find((entry) => entry.taskId === flow.task.id);
+    if (!node) throw new Error('the workflow node did not start');
+    expectGroupWorker(node.workerSessionId);
+    for (const session of env.store.all()) sessionsBefore.add(session.id);
+
+    // 4. reject_work（工作流任务）：整图重跑，新起的节点 worker 仍是 group
+    expect(
+      await registry.workerHostFor(node.workerSessionId)?.reportDone('succeeded', 'done', [])
+    ).toEqual({ ok: true });
+    await vi.waitFor(async () =>
+      expect((await snapshot()).tasks.find((task) => task.id === flow.task.id)?.status).toBe(
+        'in-review'
+      )
+    );
+    expect(
+      await coordinator.rejectWork({ dispatchId: node.id, feedback: 'redo the workflow' })
+    ).toMatchObject({ ok: true });
+    const rerun = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === flow.task.id && entry.id !== node.id
+    );
+    if (rerun.length === 0) {
+      // 起点节点等编排者重新分配
+      expect(
+        await coordinator.assignWorkflowNode({
+          taskId: flow.task.id,
+          nodeId: 'dev',
+          parts: [{ title: 'All', spec: 'Do it again.' }],
+        })
+      ).toMatchObject({ ok: true });
+    }
+    const restarted = (await snapshot()).dispatches.filter(
+      (entry) => entry.taskId === flow.task.id && entry.id !== node.id
+    );
+    expect(restarted.length).toBeGreaterThan(0);
+    for (const attempt of restarted) expectGroupWorker(attempt.workerSessionId);
+    // 这一路新建的会话全部是 group
+    const added = env.store.all().filter((session) => !sessionsBefore.has(session.id));
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.every((session) => session.profile === 'group')).toBe(true);
+
+    // 不受影响：桌面上和小助理的对话、自建 Bot 的会话、普通会话都没有档位
+    for (const input of [
+      { workspaceId: 'ws-1', roleId: 'assistant', bot: { id: 'assistant' } },
+      { workspaceId: 'ws-1', roleId: 'worker', bot: { id: 'bot-custom-1' } },
+      { workspaceId: 'ws-1', roleId: 'worker' },
+    ]) {
+      const session = await env.host.create(input);
+      if (!session.ok) throw new Error(session.error);
+      expect(env.store.get(session.session.id)?.profile, JSON.stringify(input)).toBeUndefined();
+      await env.host.prompt(session.session.id, 'hi');
+      const spawn = env
+        .sent('spawn-session')
+        .find(
+          (command) =>
+            command.type === 'spawn-session' && command.identity.sessionId === session.session.id
+        );
+      expect(spawn?.type === 'spawn-session' && spawn.spec.profile).toBeFalsy();
+      expect(spawn?.type === 'spawn-session' && spawn.spec.groupSensitivePaths).toBeFalsy();
+    }
+    await registry.flushAll();
   });
 });
 
@@ -4562,7 +4829,11 @@ describe('Bot 群消息经真实 agentHost', () => {
     const emit = vi.fn();
     const bots = createBotService({
       store: createBotStore({ filePath: join(env.dir, 'bots.json') }),
-      agentHost: env.host,
+      // 违规预检一律通过：这组用例只测回合结算
+      agentHost: {
+        ...env.host,
+        completeText: async () => ({ ok: true, text: '{"verdict":"ok"}' }),
+      },
       sessions: () => env.store.all(),
       workspaces: { get: (id) => (id === env.workspace.id ? env.workspace : undefined) },
       roles: { get: async (id) => getBuiltinRole(id) },
@@ -4626,6 +4897,11 @@ describe('Bot 群消息经真实 agentHost', () => {
     expect(await t.send('m1')).toEqual({ accepted: true });
     await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
     const identity = promptIdentity(env, 0);
+    // 群会话由 agentHost.create 写入 group 档位，审批档位保留角色的（内置 assistant 是 full）
+    expect(env.store.get(identity.sessionId)).toMatchObject({
+      profile: 'group',
+      approvalMode: getBuiltinRole('assistant')?.approvalMode,
+    });
     finishRound(env, identity, 1, '好了');
     await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
 

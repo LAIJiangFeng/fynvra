@@ -232,6 +232,11 @@ export interface SpawnSessionSpec {
   profile?: SessionProfile;
   /** 档位会话的输出语言名（如 `Simplified Chinese`）：取自界面语言，普通会话不带 */
   profileLanguage?: string;
+  /**
+   * group 档位禁止读写的绝对路径（Main 算：userData、pi agentDir、家目录下的凭据目录与文件）；
+   * 只有 group 会话带
+   */
+  groupSensitivePaths?: string[];
   /** 项目记忆（§7.15）：只给需要注入的非档位会话带；缺省 = 不注入、不注册工具 */
   memory?: SpawnMemorySpec;
 }
@@ -1103,8 +1108,20 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
   if (!isOptional(shellPath, isNonEmptyString) || !isOptional(inPlace, isBoolean)) return null;
   if (!isOptional(planMode, isBoolean)) return null;
   const { profile } = record;
-  if (profile !== undefined && profile !== 'triage' && profile !== 'restricted') return null;
+  if (
+    profile !== undefined &&
+    profile !== 'triage' &&
+    profile !== 'restricted' &&
+    profile !== 'group'
+  ) {
+    return null;
+  }
   if (!isOptional(record.profileLanguage, isNonEmptyString)) return null;
+  const groupSensitivePaths =
+    record.groupSensitivePaths === undefined
+      ? undefined
+      : parseStringList(record.groupSensitivePaths);
+  if (groupSensitivePaths === null) return null;
   const memory = record.memory === undefined ? undefined : parseMemorySpec(record.memory);
   if (memory === null) return null;
   return {
@@ -1150,6 +1167,7 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
     ...(record.profileLanguage !== undefined
       ? { profileLanguage: record.profileLanguage as string }
       : {}),
+    ...(groupSensitivePaths ? { groupSensitivePaths } : {}),
     ...(memory ? { memory } : {}),
   };
 }

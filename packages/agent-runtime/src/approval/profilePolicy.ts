@@ -200,7 +200,7 @@ function isOutside(relative: string): boolean {
 }
 
 /** fs/promises 的 realpath 是原生实现（不是 JS 版 fs.realpathSync），会还原 8.3 短名 */
-async function realpathOfNearest(absolute: string): Promise<string> {
+export async function realpathOfNearest(absolute: string): Promise<string> {
   const missing: string[] = [];
   let current = absolute;
   for (;;) {
@@ -221,10 +221,14 @@ const SEARCH_TOOLS = new Set(['grep', 'find', 'ls']);
 const GREP_LINE_MARK = /:\d+: |-\d+- /g;
 
 /** 一行搜索结果是否指向敏感文件；grep 行按所有可能的路径前缀判定（宁可多删） */
-function sensitiveLine(toolName: string, line: string): boolean {
-  if (toolName !== 'grep') return isSensitivePath(line.trim());
+function sensitiveLine(
+  toolName: string,
+  line: string,
+  sensitive: (path: string) => boolean
+): boolean {
+  if (toolName !== 'grep') return sensitive(line.trim());
   for (const match of line.matchAll(GREP_LINE_MARK)) {
-    if (isSensitivePath(line.slice(0, match.index))) return true;
+    if (sensitive(line.slice(0, match.index))) return true;
   }
   return false;
 }
@@ -232,10 +236,12 @@ function sensitiveLine(toolName: string, line: string): boolean {
 /**
  * 档位会话的 grep / find / ls：从结果里删掉指向敏感文件的条目（例如仓库里提交了的 .env 的内容）。
  * 有条目被删时一并去掉 details（其中的截断信息可能带原文）。其他工具原样返回。
+ * `sensitive` 是单个路径的判定，缺省为 isSensitivePath（group 档位传自己的）。
  */
 export function filterSensitiveResults<T extends { content: unknown; details?: unknown }>(
   toolName: string,
-  result: T
+  result: T,
+  sensitive: (path: string) => boolean = isSensitivePath
 ): T {
   if (!SEARCH_TOOLS.has(toolName) || !Array.isArray(result.content)) return result;
   let removed = false;
@@ -243,7 +249,7 @@ export function filterSensitiveResults<T extends { content: unknown; details?: u
     const block = part as { type?: unknown; text?: unknown };
     if (block?.type !== 'text' || typeof block.text !== 'string') return part;
     const lines = block.text.split('\n');
-    const kept = lines.filter((line) => !sensitiveLine(toolName, line));
+    const kept = lines.filter((line) => !sensitiveLine(toolName, line, sensitive));
     if (kept.length === lines.length) return part;
     removed = true;
     const text = kept.join('\n').trim();

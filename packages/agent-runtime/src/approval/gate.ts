@@ -7,6 +7,7 @@ import type { ApprovalMode, SessionProfile } from '@fynvra/core';
 import { CONFIG_TOOL_NAME } from '../tools/configTool';
 import { isDocumentPath } from '../tools/documentPath';
 import { errorMessage } from '../tools/result';
+import { type GroupGuard, groupRefusal } from './groupPolicy';
 import {
   type ApprovalDecision,
   type ApprovalKind,
@@ -86,9 +87,13 @@ export interface ApprovalGateOptions extends ApprovalPolicyHooks {
   /**
    * 会话档位（实时读取，写法同 planMode）：有值时每个工具调用只直接放行或直接拒绝（见 {@link profileRefusal}），
    * 不受档位与 allowSession 影响；档位会话的每个工具调用只直接放行或直接拒绝，没有例外。
-   * 读取失败按 restricted 处理（fail-closed）
+   * 读取失败按 restricted 处理（fail-closed）。
+   * 例外是 `group`：先跑 {@link groupRefusal}（命中就拒，不问人，不受档位与「危险操作需要确认」影响），
+   * 放行后照常走计划模式、保护底线与审批档位
    */
   profile?: () => SessionProfile | undefined;
+  /** group 档位的执行兜底参数；档位是 group 却没给时一律拒绝（fail-closed） */
+  group?: GroupGuard;
   /** 会话工作目录：档位会话的路径都必须在它的真实路径之内；也用来解析只读根判定里的相对路径 */
   cwd?: string;
   /**
@@ -172,7 +177,16 @@ export function createApprovalGate(options: ApprovalGateOptions): ApprovalGate {
       if (refused) return { block: true, reason: refused };
     }
     const profile = profileOf();
-    if (profile) {
+    if (profile === 'group') {
+      const guard = options.group;
+      const reason = guard
+        ? await groupRefusal(guard, options.cwd, call.toolName, call.input, kind).catch(
+            (error: unknown) =>
+              `group session: the call could not be checked (${errorMessage(error)}), so it was refused`
+          )
+        : 'group session: the safety guard is not configured, so the call was refused';
+      if (reason !== undefined) return { block: true, reason };
+    } else if (profile) {
       const reason = await profileRefusal(
         profile,
         options.cwd,

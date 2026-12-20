@@ -20,6 +20,7 @@ import type { ApprovalGateRequest, ApprovalRequestFn } from '../approval/gate';
 import type { ApprovalDecision } from '../approval/policy';
 import { type FynvraSessionEvent, subscribeNormalized } from '../events/normalize';
 import { ORCHESTRATION_TOOL_METHODS, type OrchestrationHost, type WorkerHost } from '../host';
+import { GROUP_SAFETY_PROMPT } from '../prompts/groupSafetyPrompt';
 import {
   DIRECT_PLAN_MODE_PROMPT,
   IN_PLACE_ORCHESTRATOR_PROMPT,
@@ -1109,6 +1110,99 @@ describe('createRoleSession profiles', () => {
   });
 });
 
+describe('createRoleSession group profile', () => {
+  const configHost = { configure: async () => ({ ok: true as const }) };
+  const memory = {
+    host: { search: vi.fn(), write: vi.fn(), feedback: vi.fn() },
+    index: 'MEMORY_INDEX_MARKER',
+    write: true,
+  } as unknown as NonNullable<CreateRoleSessionOptions['memory']>;
+
+  it('照常加载角色的 MCP、插件与指令文件，去掉 fynvra_config 与项目记忆，安全提示词接在角色段之后', async () => {
+    const pluginFile = path.join(tmp, 'group-plugin.mjs');
+    await writeFile(
+      pluginFile,
+      `export default function (pi) {
+  pi.registerTool({
+    name: 'group_plugin_tool',
+    label: 'Group plugin tool',
+    description: 'test',
+    parameters: { type: 'object', properties: {} },
+    async execute() { return { content: [{ type: 'text', text: 'ok' }], details: {} }; },
+  });
+}
+`
+    );
+    const { session, warnings } = await open({
+      role: role({ tools: 'all', approvalMode: 'full', systemPrompt: 'ROLE PROMPT MARKER' }),
+      profile: 'group',
+      profileLanguage: 'English',
+      configHost,
+      memory,
+      resourcePaths: {
+        skills: [],
+        mcpServers: [{ name: 'docs', command: 'fynvra-missing-mcp-server', enabled: false }],
+        extensions: [pluginFile],
+        instructionFile: { name: 'AGENTS.md', content: 'USER INSTRUCTIONS MARKER' },
+      },
+    });
+    expect(warnings.join('\n')).not.toContain('group-plugin');
+    const tools = session.getActiveToolNames();
+    expect(tools).toContain('group_plugin_tool');
+    expect(tools).not.toContain('fynvra_config');
+    expect(tools.some((name) => name.startsWith('project_memory_'))).toBe(false);
+    expect(session.extensionRunner.getCommand('mcp')).toBeDefined();
+    let prompt = '';
+    faux.setResponses([
+      (context: TranscriptContext) => {
+        prompt = systemText(context);
+        return fauxAssistantMessage('ok');
+      },
+    ]);
+    await session.prompt('hi');
+    expect(prompt).toContain('USER INSTRUCTIONS MARKER');
+    expect(prompt.indexOf(GROUP_SAFETY_PROMPT.trim())).toBeGreaterThan(
+      prompt.indexOf('ROLE PROMPT MARKER')
+    );
+    expect(prompt).not.toContain('MEMORY_INDEX_MARKER');
+    expect(prompt).not.toContain('# Output language');
+  });
+
+  it('full 档且不确认危险操作时仍拒绝工作区外写入与破坏性命令，不问人；工作区内写入照常', async () => {
+    const request = vi.fn<ApprovalRequestFn>(async () => 'allow');
+    const outside = path.join(tmp, 'group-outside.txt');
+    await mkdir(path.join(workdir, 'src'), { recursive: true });
+    await writeFile(path.join(workdir, 'src', 'keep.txt'), 'keep');
+    const { session } = await open({
+      role: role({ tools: 'all', approvalMode: 'full' }),
+      profile: 'group',
+      groupSensitivePaths: [agentDir],
+      approval: { request, confirmProtected: () => false },
+    });
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(fauxToolCall('write', { path: outside, content: 'x' }, { id: 'c0' }), {
+          stopReason: 'toolUse',
+        }),
+      () =>
+        fauxAssistantMessage(fauxToolCall('bash', { command: 'rm -rf src' }, { id: 'c1' }), {
+          stopReason: 'toolUse',
+        }),
+      () =>
+        fauxAssistantMessage(
+          fauxToolCall('write', { path: 'src/group-ok.ts', content: 'ok' }, { id: 'c2' }),
+          { stopReason: 'toolUse' }
+        ),
+      () => fauxAssistantMessage('done'),
+    ]);
+    await session.prompt('Do it.');
+    expect(existsSync(outside)).toBe(false);
+    expect(existsSync(path.join(workdir, 'src', 'keep.txt'))).toBe(true);
+    expect(await readFile(path.join(workdir, 'src', 'group-ok.ts'), 'utf8')).toBe('ok');
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
 describe('createRoleSession profile language', () => {
   async function promptOf(options: Partial<CreateRoleSessionOptions> & { role: Role }) {
     const { session } = await open(options);
@@ -1225,6 +1319,120 @@ describe('createRoleSession profile search results', () => {
     expect(ls).toContain('src/');
     expect(grep).not.toContain('hunter2');
     expect(ls).not.toContain('.env');
+  });
+});
+
+describe('createRoleSession group reads and search results', () => {
+  /** 依次调用工具，返回每次的工具结果文字 */
+  async function runTools(
+    options: Partial<CreateRoleSessionOptions> & { role: Role },
+    calls: { name: string; args: ToolCall['arguments'] }[]
+  ): Promise<string[]> {
+    const { session } = await open(options);
+    const contexts: TranscriptContext[] = [];
+    faux.setResponses([
+      ...calls.map((call, index) => (context: TranscriptContext) => {
+        contexts.push(context);
+        return fauxAssistantMessage(fauxToolCall(call.name, call.args, { id: `group-${index}` }), {
+          stopReason: 'toolUse',
+        });
+      }),
+      (context: TranscriptContext) => {
+        contexts.push(context);
+        return fauxAssistantMessage('done');
+      },
+    ]);
+    await session.prompt('Search.');
+    return contexts.slice(1).map((context) => {
+      const result = context.messages.filter((message) => message.role === 'toolResult').at(-1);
+      if (result?.role !== 'toolResult') throw new Error('no tool result in the context');
+      return result.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    });
+  }
+
+  const groupRole = () => role({ tools: 'readonly', approvalMode: 'full' });
+
+  it('技能目录与本会话附件目录在敏感根（userData）之下也能读，敏感根里的其他文件不能读', async () => {
+    const userData = path.join(tmp, 'group-userdata-reads');
+    const skillDir = path.join(userData, 'role-skills', 'notes');
+    const attachmentsDir = path.join(userData, 'session-attachments', 's1');
+    await mkdir(skillDir, { recursive: true });
+    await mkdir(attachmentsDir, { recursive: true });
+    await writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: notes\ndescription: Test skill.\n---\nSKILL-BODY-MARKER\n'
+    );
+    await writeFile(path.join(attachmentsDir, 'doc.txt'), 'ATTACHMENT-MARKER\n');
+    await writeFile(path.join(userData, 'settings.json'), '{"SETTINGS-MARKER":1}\n');
+    const [skill, attachment, settings] = await runTools(
+      {
+        role: groupRole(),
+        profile: 'group',
+        groupSensitivePaths: [userData],
+        resourcePaths: { skills: [skillDir], mcpServers: [] },
+        readonlyRoots: [attachmentsDir],
+      },
+      [
+        { name: 'read', args: { path: path.join(skillDir, 'SKILL.md') } },
+        { name: 'read', args: { path: path.join(attachmentsDir, 'doc.txt') } },
+        { name: 'read', args: { path: path.join(userData, 'settings.json') } },
+      ]
+    );
+    expect(skill).toContain('SKILL-BODY-MARKER');
+    expect(attachment).toContain('ATTACHMENT-MARKER');
+    expect(settings).toContain('group session');
+    expect(settings).not.toContain('SETTINGS-MARKER');
+  });
+
+  it('用 group 自己的敏感判定：grep / ls 结果里隐藏家目录凭据目录（.aws）与 .env', async () => {
+    await mkdir(path.join(workdir, '.aws'), { recursive: true });
+    await writeFile(path.join(workdir, '.aws', 'credentials'), 'GROUPHIDE key=LEAK-AWS\n');
+    await writeFile(path.join(workdir, '.env'), 'GROUPHIDE PASSWORD=LEAK-ENV\n');
+    await mkdir(path.join(workdir, 'src'), { recursive: true });
+    await writeFile(path.join(workdir, 'src', 'group-visible.ts'), '// GROUPHIDE visible\n');
+    try {
+      const [grep, ls] = await runTools(
+        { role: groupRole(), profile: 'group', groupSensitivePaths: [agentDir] },
+        [
+          { name: 'grep', args: { pattern: 'GROUPHIDE' } },
+          { name: 'ls', args: {} },
+        ]
+      );
+      expect(grep).toContain('src/group-visible.ts');
+      expect(grep).not.toContain('LEAK');
+      expect(ls).toContain('src/');
+      expect(ls).not.toContain('.aws');
+      expect(ls).not.toContain('.env');
+    } finally {
+      await rm(path.join(workdir, '.aws'), { recursive: true, force: true });
+      await rm(path.join(workdir, '.env'), { force: true });
+      await rm(path.join(workdir, 'src', 'group-visible.ts'), { force: true });
+    }
+  });
+
+  it('grep / find 搜工作区外的上级目录时，结果里也不能出现敏感根（userData / agentDir）里的文件', async () => {
+    const userData = path.join(tmp, 'group-userdata');
+    const secretDir = path.join(userData, 'agent');
+    const publicDir = path.join(tmp, 'group-public');
+    await mkdir(secretDir, { recursive: true });
+    await mkdir(publicDir, { recursive: true });
+    await writeFile(path.join(secretDir, 'auth.json'), '{"apiKey":"GROUPLEAK-sk-secret"}\n');
+    await writeFile(path.join(publicDir, 'notes.json'), '{"note":"GROUPLEAK-public"}\n');
+    const [grep, find] = await runTools(
+      { role: groupRole(), profile: 'group', groupSensitivePaths: [userData, secretDir] },
+      [
+        { name: 'grep', args: { pattern: 'GROUPLEAK', path: tmp } },
+        { name: 'find', args: { pattern: '*.json', path: tmp } },
+      ]
+    );
+    // 拒绝整次搜索、或照常搜到工作区外的普通文件都可以（后者顺带排除工具不可用导致的假通过）
+    expect
+      .soft(grep.includes('group session') || grep.includes('group-public/notes.json'))
+      .toBe(true);
+    expect.soft(grep).not.toContain('sk-secret');
+    expect.soft(grep).not.toContain('auth.json');
+    // find 依赖 fd（缺时 pi 现下载）；只断言不出现敏感根里的文件，工具不可用时不误报
+    expect.soft(find).not.toContain('group-userdata/agent/auth.json');
   });
 });
 

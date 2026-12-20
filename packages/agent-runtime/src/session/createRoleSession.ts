@@ -33,12 +33,14 @@ import {
   thinkingLevelName,
 } from '@fynvra/core';
 import { type ApprovalPolicyHooks, createApprovalGate } from '../approval/gate';
+import { isGroupSensitivePath } from '../approval/groupPolicy';
 import { filterSensitiveResults } from '../approval/profilePolicy';
 import { type ExecFn, nodeExec } from '../exec';
 import type { BrowserHost, ConfigHost, MemoryHost, OrchestrationHost, WorkerHost } from '../host';
 import { appendSystemPromptExtension, beforeRunExtension } from '../pi/extensions';
 import { bindSessionExtensions, emitSessionShutdown } from '../pi/lifecycle';
 import { createRoleMcpExtensions, type McpServerConfig } from '../pi/mcp';
+import { GROUP_SAFETY_PROMPT } from '../prompts/groupSafetyPrompt';
 import { memoryPrompt } from '../prompts/memoryPrompt';
 import {
   buildRolePromptAppend,
@@ -189,9 +191,13 @@ export interface CreateRoleSessionOptions {
   approval?: ApprovalPolicyHooks;
   /**
    * 会话档位（§5、§7.14）：两档都不加载 MCP、插件、skills 与指令文件，不注册 fynvra_config，审批门按档位直接放行或拒绝。
-   * triage 只有 read / grep / find / ls 与 triage_report（需要 `triageHost`），系统提示词固定为 TRIAGE_PROMPT
+   * triage 只有 read / grep / find / ls 与 triage_report（需要 `triageHost`），系统提示词固定为 TRIAGE_PROMPT。
+   * `group`（小助理群会话及其 worker）不同：照常加载角色的 MCP、插件、skills 与指令文件，只去掉 fynvra_config、
+   * 项目记忆与内置浏览器，在角色段之后追加 GROUP_SAFETY_PROMPT，审批门先跑执行兜底再按审批档位处理
    */
   profile?: SessionProfile;
+  /** group 档位禁止读写的绝对路径（Main 算好：userData、agentDir、家目录下的凭据）；其他档位忽略 */
+  groupSensitivePaths?: readonly string[];
   /** 档位会话的输出语言名（如 `Simplified Chinese`，来自界面语言）；只对带 profile 的会话生效 */
   profileLanguage?: string;
   /** triage_report 背后的宿主；只有 triage 档位用 */
@@ -240,16 +246,21 @@ export interface RoleSession {
  */
 export async function createRoleSession(input: CreateRoleSessionOptions): Promise<RoleSession> {
   // 档位会话不带用户的个人配置：即使宿主传了也在这里丢掉
-  const options: CreateRoleSessionOptions = input.profile
-    ? {
-        ...input,
-        resourcePaths: { skills: [], mcpServers: [] },
-        configHost: null,
-        memory: null,
-        browserHost: null,
-      }
-    : input;
+  // group 保留角色资源，只去掉配置、记忆（可能带私人对话）与浏览器
+  const options: CreateRoleSessionOptions =
+    input.profile === 'group'
+      ? { ...input, configHost: null, memory: null, browserHost: null }
+      : input.profile
+        ? {
+            ...input,
+            resourcePaths: { skills: [], mcpServers: [] },
+            configHost: null,
+            memory: null,
+            browserHost: null,
+          }
+        : input;
   const { role, cwd, agentDir } = options;
+  const group = options.profile === 'group';
   const triage = options.profile === 'triage';
   const workerToolset =
     options.workerHost && !triage
@@ -280,7 +291,8 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
         options.profile === 'restricted'
           ? selected.customTools.filter((tool) => !RESTRICTED_EXCLUDED_TOOLS.has(tool.name))
           : selected.customTools,
-        noTools !== undefined
+        noTools !== undefined,
+        group ? isGroupSensitivePath : undefined
       )
     : selected.customTools;
 
@@ -300,7 +312,8 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
   const promptAppend = [
     roleAppend,
     options.profile === 'restricted' && orchestrator ? RESTRICTED_COORDINATOR_PROMPT : '',
-    options.profile && options.profileLanguage
+    group ? GROUP_SAFETY_PROMPT : '',
+    options.profile && !group && options.profileLanguage
       ? profileLanguagePrompt(options.profileLanguage)
       : '',
   ]
@@ -316,6 +329,14 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
     ...(options.profile ? { profile: () => options.profile } : {}),
     ...(options.profile || options.readonlyRoots?.length ? { cwd } : {}),
     ...(options.readonlyRoots?.length ? { readonlyRoots: options.readonlyRoots } : {}),
+    ...(group
+      ? {
+          group: {
+            sensitivePaths: options.groupSensitivePaths ?? [],
+            readableRoots: [...options.resourcePaths.skills, ...(options.readonlyRoots ?? [])],
+          },
+        }
+      : {}),
   });
   const extensionFactories: InlineExtension[] = [
     // 第一个注册：拦截在其他扩展的 tool_call 处理之前
@@ -536,7 +557,8 @@ function selectTools(
 function withSensitiveFilter(
   cwd: string,
   tools: ToolDefinition[],
-  builtinDisabled: boolean
+  builtinDisabled: boolean,
+  sensitive?: (path: string) => boolean
 ): ToolDefinition[] {
   const present = new Set(tools.map((tool) => tool.name));
   const overrides = builtinDisabled
@@ -549,7 +571,7 @@ function withSensitiveFilter(
       ? {
           ...tool,
           execute: async (...args: Parameters<ToolDefinition['execute']>) =>
-            filterSensitiveResults(tool.name, await tool.execute(...args)),
+            filterSensitiveResults(tool.name, await tool.execute(...args), sensitive),
         }
       : tool
   );

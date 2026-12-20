@@ -163,12 +163,15 @@ describe('parseAgentCommand', () => {
     }
   });
   it('accepts only the known session profiles', () => {
-    for (const profile of ['triage', 'restricted']) {
+    for (const profile of ['triage', 'restricted', 'group']) {
       expect(parseAgentCommand(withSpec({ profile }))).toEqual(withSpec({ profile }));
     }
     for (const invalid of ['admin', '', null, true]) {
       expect(parseAgentCommand(withSpec({ profile: invalid }))).toBeNull();
     }
+    const guarded = withSpec({ profile: 'group', groupSensitivePaths: ['/data/fynvra'] });
+    expect(parseAgentCommand(guarded)).toEqual(guarded);
+    expect(parseAgentCommand(withSpec({ profile: 'group', groupSensitivePaths: [1] }))).toBeNull();
   });
   it('accepts an optional compaction threshold within range', () => {
     for (const tokens of [64_000, 200_000, 2_000_000]) {
