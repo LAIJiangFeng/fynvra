@@ -5,12 +5,14 @@ import { type ChangeEvent, useRef, useState } from 'react';
 import { roleDescription } from '@/components/chat/roles';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
 import { useRolesStore } from '@/stores/roles';
 import { EmptyState, InlineMessage } from './common';
 import { RoleEditor } from './RoleEditor';
+import { RoleMarketTab } from './RoleMarket';
 import { copyRole, newRole, parseRoleImport } from './roleTransfer';
 
 type Status = { tone: 'error' | 'success'; text: string };
@@ -26,6 +28,7 @@ export function RolesSettings() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
+  const [tab, setTab] = useState<'roles' | 'market'>('roles');
   const fileInput = useRef<HTMLInputElement>(null);
   const drafts = useRef(0);
   const confirming = useRef(false);
@@ -121,109 +124,134 @@ export function RolesSettings() {
   }
 
   return (
-    <div className="grid gap-6 md:grid-cols-[14rem_minmax(0,1fr)]">
-      <aside className="grid content-start gap-3">
-        <div className="flex gap-2">
-          <Button size="sm" className="flex-1" onClick={() => openDraft(newRole(takenIds))}>
-            <Plus />
-            {t('settings.roles.new')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="flex-1"
-            onClick={() => fileInput.current?.click()}
-          >
-            <FileUp />
-            {t('settings.roles.import')}
-          </Button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            aria-hidden="true"
-            tabIndex={-1}
-            onChange={(event) => void importFile(event)}
-          />
-        </div>
-        <ul className="grid gap-0.5">
-          {target?.kind === 'draft' && (
-            <li>
-              <RoleListItem
-                title={target.role.name || t('settings.roles.newRole')}
-                subtitle={t('settings.roles.unsaved')}
-                active
+    <Tabs
+      value={tab}
+      onValueChange={(value) => {
+        if (value === 'roles' || value === 'market') setTab(value);
+      }}
+      className="gap-6"
+    >
+      <TabsList>
+        <TabsTrigger value="roles" className="px-3">
+          {t('settings.roles.tabs.roles')}
+        </TabsTrigger>
+        <TabsTrigger value="market" className="px-3">
+          {t('settings.roles.tabs.market')}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="market">
+        <RoleMarketTab />
+      </TabsContent>
+      {/* 切到市场时保留编辑中的草稿 */}
+      <TabsContent value="roles" keepMounted>
+        <div className="grid gap-6 md:grid-cols-[14rem_minmax(0,1fr)]">
+          <aside className="grid content-start gap-3">
+            <div className="flex gap-2">
+              <Button size="sm" className="flex-1" onClick={() => openDraft(newRole(takenIds))}>
+                <Plus />
+                {t('settings.roles.new')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1"
+                onClick={() => fileInput.current?.click()}
+              >
+                <FileUp />
+                {t('settings.roles.import')}
+              </Button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+                onChange={(event) => void importFile(event)}
               />
-            </li>
-          )}
-          {roles.map((role) => (
-            <li key={role.id}>
-              <RoleListItem
-                title={role.name}
-                subtitle={role.id}
-                builtin={role.builtin}
-                active={target?.kind === 'existing' && target.id === role.id}
-                onSelect={() => void go({ kind: 'existing', id: role.id })}
-              />
-            </li>
-          ))}
-        </ul>
-        {error && <InlineMessage tone="error">{error}</InlineMessage>}
-      </aside>
+            </div>
+            <ul className="grid gap-0.5">
+              {target?.kind === 'draft' && (
+                <li>
+                  <RoleListItem
+                    title={target.role.name || t('settings.roles.newRole')}
+                    subtitle={t('settings.roles.unsaved')}
+                    active
+                  />
+                </li>
+              )}
+              {roles.map((role) => (
+                <li key={role.id}>
+                  <RoleListItem
+                    title={role.name}
+                    subtitle={role.id}
+                    builtin={role.builtin}
+                    active={target?.kind === 'existing' && target.id === role.id}
+                    onSelect={() => void go({ kind: 'existing', id: role.id })}
+                  />
+                </li>
+              ))}
+            </ul>
+            {error && <InlineMessage tone="error">{error}</InlineMessage>}
+          </aside>
 
-      <div className="min-w-0">
-        {status && (
-          <InlineMessage tone={status.tone} className="mb-4 break-all">
-            {status.text}
-          </InlineMessage>
-        )}
-        {target?.kind === 'draft' && (
-          <RoleEditor
-            key={`draft-${target.key}`}
-            initial={target.role}
-            isNew
-            takenIds={takenIds}
-            onDirtyChange={setDirty}
-            onSaved={(role) => {
-              setDirty(false);
-              setStatus({ tone: 'success', text: t('settings.roles.savedTo', { id: role.id }) });
-              setEditing({ kind: 'existing', id: role.id });
-            }}
-            onCopy={openDraft}
-            onRemoved={() => setEditing(null)}
-          />
-        )}
-        {selectedRole && (
-          <RoleEditor
-            key={`role-${selectedRole.id}-${JSON.stringify(selectedRole)}`}
-            initial={selectedRole}
-            isNew={false}
-            takenIds={takenIds}
-            onDirtyChange={setDirty}
-            onSaved={() => {
-              setDirty(false);
-              setStatus({
-                tone: 'success',
-                text: t('settings.roles.savedTo', { id: selectedRole.id }),
-              });
-            }}
-            // 副本带上界面上看到的描述（内置角色的描述按界面语言）
-            onCopy={(role) =>
-              openDraft(copyRole({ ...role, description: roleDescription(role, t) }, takenIds))
-            }
-            onRemoved={() => {
-              setDirty(false);
-              setStatus({
-                tone: 'success',
-                text: t('settings.roles.removed', { name: selectedRole.name }),
-              });
-              setEditing(null);
-            }}
-          />
-        )}
-      </div>
-    </div>
+          <div className="min-w-0">
+            {status && (
+              <InlineMessage tone={status.tone} className="mb-4 break-all">
+                {status.text}
+              </InlineMessage>
+            )}
+            {target?.kind === 'draft' && (
+              <RoleEditor
+                key={`draft-${target.key}`}
+                initial={target.role}
+                isNew
+                takenIds={takenIds}
+                onDirtyChange={setDirty}
+                onSaved={(role) => {
+                  setDirty(false);
+                  setStatus({
+                    tone: 'success',
+                    text: t('settings.roles.savedTo', { id: role.id }),
+                  });
+                  setEditing({ kind: 'existing', id: role.id });
+                }}
+                onCopy={openDraft}
+                onRemoved={() => setEditing(null)}
+              />
+            )}
+            {selectedRole && (
+              <RoleEditor
+                key={`role-${selectedRole.id}-${JSON.stringify(selectedRole)}`}
+                initial={selectedRole}
+                isNew={false}
+                takenIds={takenIds}
+                onDirtyChange={setDirty}
+                onSaved={() => {
+                  setDirty(false);
+                  setStatus({
+                    tone: 'success',
+                    text: t('settings.roles.savedTo', { id: selectedRole.id }),
+                  });
+                }}
+                // 副本带上界面上看到的描述（内置角色的描述按界面语言）
+                onCopy={(role) =>
+                  openDraft(copyRole({ ...role, description: roleDescription(role, t) }, takenIds))
+                }
+                onRemoved={() => {
+                  setDirty(false);
+                  setStatus({
+                    tone: 'success',
+                    text: t('settings.roles.removed', { name: selectedRole.name }),
+                  });
+                  setEditing(null);
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }
 

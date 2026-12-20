@@ -48,6 +48,14 @@ describe('roleTransfer', () => {
     expect(JSON.parse(json)).toEqual(tester);
   });
 
+  it('导出和复制都去掉 market，其余字段原样保留', () => {
+    const installed: Role = { ...tester, market: { id: 'tester-3f9a1c', version: '1.0.0' } };
+    expect(JSON.parse(roleToJson(installed))).toEqual(tester);
+    const copy = copyRole(installed, ['tester']);
+    expect(copy).not.toHaveProperty('market');
+    expect(copy).toMatchObject({ id: 'tester-copy', systemPrompt: '只写测试', tools: 'all' });
+  });
+
   it('parseRoleImport：接受单个角色或数组，id 冲突时改名并计数', () => {
     const single = parseRoleImport(roleToJson(tester), builtinIds);
     expect(single).toEqual({ ok: true, roles: [tester], renamed: 0 });
