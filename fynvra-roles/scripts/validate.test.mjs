@@ -687,6 +687,20 @@ test('重名口径不误伤不同的名字（é / e、σ / s、ö / o）', (t) =
   assert.deepEqual(loadRoles(root).errors, []);
 });
 
+test('role.skills 的重名检查不误伤不同的名字（é / e、σ / s、ö / o）', () => {
+  // 这些名字本身会因为不是合法的技能目录名而报错，这里只看有没有被当成重名
+  for (const pair of [
+    ['\u00e9', 'e'],
+    ['σ', 's'],
+    ['\u00f6', 'o'],
+  ]) {
+    const errs = errorsFor((_, x) => {
+      x.skills = ['demo', ...pair];
+    });
+    assert.ok(!errs.some((e) => /只差大小写/.test(e)), `${pair.join(' / ')}：\n${errs.join('\n')}`);
+  }
+});
+
 test('技能目录名不合法时带上具体原因', () => {
   rejects((_, x) => {
     x.skills = ['demo', 'con'];
