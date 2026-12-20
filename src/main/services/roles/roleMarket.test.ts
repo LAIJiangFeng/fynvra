@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsonFileRoleStore } from '@fynvra/core';
 import type { ModelProvider } from '@shared/types/llm';
-import type { PluginEntry } from '@shared/types/plugins';
+import { type PluginEntry, parseRemotePluginSource } from '@shared/types/plugins';
 import type { RoleInstallStep } from '@shared/types/roleMarket';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { configureMainLocale } from '../../i18n';
 import { createMcpRegistry, type McpRegistry } from '../mcp/mcpRegistry';
 import type { MarketHttpGet } from '../plugins/marketHttp';
 import { MarketHttpError } from '../plugins/marketHttp';
@@ -258,9 +259,23 @@ describe('remoteSource', () => {
       'https://git.example.com/x/y.git@release/1.0',
     ],
     ['git:https://git.example.com/x/y.git#', 'https://git.example.com/x/y.git'],
+    ['git:https://git.example.com/x/y.git', 'https://git.example.com/x/y.git'],
     ['npm:pi-foo@1.2.3', 'npm:pi-foo@1.2.3'],
   ])('%s → %s', (source, expected) => {
     expect(remoteSource(source)).toBe(expected);
+  });
+
+  it('改写后的来源能过现有添加流程的校验，登记下来的来源就是复用比对用的串', () => {
+    for (const source of [
+      'git:https://github.com/x/y.git',
+      'git:https://github.com/x/y.git#v1',
+      'git:https://git.example.com/x/y.git',
+      'git:https://git.example.com/x/y.git#release/1.0',
+    ]) {
+      const remote = remoteSource(source);
+      // installPlugin 按 parseRemotePluginSource 的结果登记 source
+      expect(parseRemotePluginSource(remote)).toEqual({ source: remote, kind: 'git' });
+    }
   });
 });
 
@@ -619,6 +634,30 @@ describe('安装', () => {
     expect(packageCalls()).toBe(2);
   });
 
+  it('安装成功后也释放暂存包：再次 prepare 会重新下载', async () => {
+    const market = await ready();
+    const packageCalls = () => http.mock.calls.filter(([url]) => url.endsWith('.zip')).length;
+    expect((await market.prepare(target)).ok).toBe(true);
+    expect((await install(market)).ok).toBe(true);
+    // 安装复用了 prepare 的暂存包
+    expect(packageCalls()).toBe(1);
+    expect((await market.prepare(target)).ok).toBe(true);
+    expect(packageCalls()).toBe(2);
+  });
+
+  it('再次 prepare 换包时先释放上一个：新包校验失败也不再留着旧包', async () => {
+    publish([{ version: '1.1.0', sha256: 'b'.repeat(64) }, { version: '1.0.0' }]);
+    const market = create();
+    await market.refresh();
+    const calls = (version: string) =>
+      http.mock.calls.filter(([url]) => url.endsWith(`/${version}.zip`)).length;
+    expect((await market.prepare(target)).ok).toBe(true);
+    expect(await market.prepare({ marketId: ID, version: '1.1.0' })).toMatchObject({ ok: false });
+    expect((await install(market)).ok).toBe(true);
+    // 1.0.0 的暂存包在换包时已释放，安装时重新下载
+    expect(calls('1.0.0')).toBe(2);
+  });
+
   it('新建 stdio MCP 时写入使用者填的 env 值，只写声明过的键', async () => {
     const withEnv = manifest('1.0.0', (m) => {
       const servers = (m.role as { mcpServers: Array<Record<string, unknown>> }).mcpServers;
@@ -672,6 +711,46 @@ describe('安装', () => {
       'https://git.example.com/a/pi-bar.git@v1.2',
     ]);
     expect(result.ok && result.role.pluginIds).toContain('mine-baz');
+  });
+
+  it('git #ref 改写后装上的插件，更新时按改写后的来源复用：托管、非托管主机与不带 ref', async () => {
+    const withRef = (m: Record<string, unknown>) => {
+      (m.role as Record<string, unknown>).plugins = [
+        { source: 'git:https://git.example.com/a/pi-bar.git#v1.2' },
+        { source: 'git:https://github.com/example/pi-baz.git#main' },
+        { source: 'git:https://git.example.com/a/pi-qux.git' },
+      ];
+    };
+    const zipOf = (version: string) => roleZip(version, {}, manifest(version, withRef));
+    publish([{ version: '1.0.0', zip: zipOf('1.0.0') }]);
+    const market = create();
+    await market.refresh();
+    const first = await install(market);
+    if (!first.ok) throw new Error(first.error);
+    expect(installRemote.mock.calls.map(([source]) => source)).toEqual([
+      'https://git.example.com/a/pi-bar.git@v1.2',
+      'https://github.com/example/pi-baz.git@main',
+      'https://git.example.com/a/pi-qux.git',
+    ]);
+
+    publish(
+      [
+        { version: '1.1.0', zip: zipOf('1.1.0') },
+        { version: '1.0.0', zip: zipOf('1.0.0') },
+      ],
+      { sequence: 2 }
+    );
+    await market.refresh({ force: true });
+    const prepared = await market.prepare({ marketId: ID, version: '1.1.0' });
+    // 预览的复用标记与安装用同一套比对
+    expect(prepared.ok && prepared.preview.plugins.map((item) => item.reuse)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    const updated = await install(market, { version: '1.1.0' });
+    expect(installRemote).toHaveBeenCalledTimes(3);
+    expect(updated.ok && updated.role.pluginIds).toEqual(first.role.pluginIds);
   });
 
   it('更新会覆盖本机改动（审批档位、名称），保留本机 id', async () => {
@@ -752,6 +831,78 @@ describe('安装', () => {
     expect(result).toMatchObject({ ok: false, step });
     expect(await roles.get('fullstack')).toBeUndefined();
     expect(onChanged).not.toHaveBeenCalledWith('roles');
+  });
+
+  it.each<[string, Uint8Array, string]>([
+    [
+      'role.json 违反规则',
+      roleZip(
+        '1.0.0',
+        {},
+        manifest('1.0.0', (m) => ((m.role as Record<string, unknown>).tools = 'root'))
+      ),
+      'role.tools',
+    ],
+    ['包结构不合规', roleZip('1.0.0', { 'run.sh': 'x' }), 'run.sh'],
+    [
+      'name 全是空白',
+      roleZip(
+        '1.0.0',
+        {},
+        manifest('1.0.0', (m) => (m.name = ' \t '))
+      ),
+      'name: must not be blank',
+    ],
+    [
+      'author 全是空白',
+      roleZip(
+        '1.0.0',
+        {},
+        manifest('1.0.0', (m) => (m.author = '   '))
+      ),
+      'author: must not be blank',
+    ],
+  ])(
+    '包不合规（%s）：prepare 就拒绝，只给翻译好的通用提示，原因只进日志',
+    async (_label, zip, reason) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        publish([{ version: '1.0.0', zip }]);
+        const market = create();
+        await market.refresh();
+        expect(await market.prepare(target)).toEqual({ ok: false, error: '角色包不符合规范' });
+        expect(await install(market)).toEqual({
+          ok: false,
+          step: 'verify',
+          error: '角色包不符合规范',
+        });
+        expect(warn.mock.calls.flat().join(' ')).toContain(reason);
+      } finally {
+        warn.mockRestore();
+      }
+      // 什么都没装
+      expect(await skills.list()).toEqual([]);
+      expect(await mcp.list()).toEqual([]);
+      expect(installRemote).not.toHaveBeenCalled();
+      expect(await roles.get('fullstack')).toBeUndefined();
+    }
+  );
+
+  it('英文界面下包不合规给英文的通用提示，不带逐条原因', async () => {
+    configureMainLocale({ language: () => 'en', systemLanguages: () => [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      publish([{ version: '1.0.0', zip: roleZip('1.0.0', { 'run.sh': 'x' }) }]);
+      const market = create();
+      await market.refresh();
+      expect(await market.prepare(target)).toEqual({
+        ok: false,
+        error: 'The role package does not follow the contract',
+      });
+    } finally {
+      warn.mockRestore();
+      configureMainLocale(null);
+    }
   });
 
   it('技能写盘失败时停在 skills 步骤', async () => {
