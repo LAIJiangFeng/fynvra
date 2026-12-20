@@ -147,6 +147,8 @@ test('PR 把别人的角色挪成自己的新角色（git 识别为改名）时�
   writeJson(join(roleDir, 'role.json'), victim);
   const git = initRepo(root);
   if (!git) return t.skip('没有可用的 git');
+  // 仓库级打开改名和复制检测：不依赖本机全局配置（全局关掉改名时用例会失去意义），也覆盖 diff.renames=copies
+  git('config', 'diff.renames', 'copies');
   // 整个目录挪到新 id，只改 id 和 author：git diff 默认把它识别成改名，旧路径不出现在 --name-only 里
   const id = 'mine-def456';
   renameSync(roleDir, join(root, 'roles', id));
