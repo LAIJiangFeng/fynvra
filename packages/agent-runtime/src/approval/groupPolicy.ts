@@ -218,7 +218,8 @@ function withFragments(step: ShellStep): ShellStep[] {
 
 /**
  * 花括号里的片段以 `/` / `\` 开头或含 `..` 路径段（`}` 之后的后缀要求 `..` 紧跟分隔符）：真实展开是「前缀＋片段」，逐片段单独解析会算错去处，直接拒绝。
- * shortcut: 没做完整的花括号展开，`src/{a,b}/../x` 这类合法写法也会被拦；误拦多了再做真实展开
+ * shortcut: 没做完整的花括号展开：`src/{a,b}/../x` 会被误拦，`{a..z}` 序列不展开，
+ * `{x,.}./file` 这类片段与前后缀拼出 `..` 的写法拦不住；误拦或绕过多了再做真实展开
  */
 function escapingBraces(step: ShellStep): boolean {
   const word = step.kind === 'write' || step.kind === 'cd' ? step.target : step.word;

@@ -1755,6 +1755,8 @@ describe('approval gate: group profile（第 10 轮：去掉说明 / 模式例�
       'sls -LiteralPath certs/server.key .',
       // 花括号片段里完整的 .. 路径段仍越出前缀
       'cat src/{x,../../userData/settings.json}',
+      'cat {a,/../../userData/settings.json}',
+      'rm {../outside/notes.txt,x}',
     ]);
     expect(await notRefusedAcrossDrives(check, calls)).toEqual([]);
   });
