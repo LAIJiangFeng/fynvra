@@ -35,7 +35,6 @@ import type { PullRequestGateDeps } from './pullRequest';
 import {
   currentBranch,
   type PanelReviewDiff,
-  publicBaseRef,
   readDispatchOutput,
   reviewDispatchPanelDiff,
 } from './queries';
@@ -81,8 +80,6 @@ export interface OrchestrationServiceOptions {
   now?: () => number;
   /** open_pull_request 的推送闸门数据（见 `pullRequest.ts`）；缺省时该工具拒绝 */
   pullRequestGate?: PullRequestGateDeps;
-  /** 主 agent 会话是否受限（受限的从公开基线 origin/<默认分支> 切出、推送闸门查保护路径）；缺省都不受限 */
-  isRestrictedCoordinator?: (coordinatorSessionId: string) => boolean;
   /** 重新检测本工作区的 vcs 并返回检测后的值；工作区已不存在时返回 undefined。缺省不重新检测 */
   refreshVcs?: () => Promise<Workspace['vcs'] | undefined>;
 }
@@ -436,38 +433,28 @@ export function createOrchestrationService(
     if (cached !== undefined) return cached;
     const lookup = (async (): HostLookup => {
       await ready;
-      const restricted = options.isRestrictedCoordinator?.(coordinatorSessionId) ?? false;
-      let branch: string | undefined;
       let hostWorkspace = workspace;
-      if (restricted) {
-        // 受限协调者只从公开基线切出：本地分支上可能有用户没推送的私有提交，不能带进公开 PR；拿不到基线就拒绝
-        const base = await publicBaseRef(options.exec, workspace);
-        if (!base.ok) return base;
-        branch = base.ref;
-      } else {
-        // 普通目录可能是某个仓库的子目录，git 读得到外层仓库的分支，所以按 vcs 判断而不是看 git 读不读得到
-        branch =
-          workspace.vcs === 'none' ? '' : await currentBranch(options.exec, workspace.repoPath);
-        // 读不到分支（detached HEAD、git 读不了或没装、.git 失效）时派发不能卡住：降成原地派发
-        if (branch === undefined) {
-          // .git 被删或只剩空壳（没有 HEAD）时才重新检测并记为 none；其余情况不改 vcs 记录
-          // 刷新失败（如写 settings 的 I/O 错误）只记日志：lookup 不能 reject，否则失败会被缓存
-          if (workspace.vcs === 'git' && !(await hasGitHead(workspace.repoPath))) {
-            await options.refreshVcs?.().catch((error: unknown) => {
-              log(`refresh vcs of ${workspace.repoPath} failed: ${errorMessage(error)}`);
-            });
-          }
-          log(`no branch readable in ${workspace.repoPath}; dispatching in place`);
-          // shortcut: 降级只作用于这个 Host 且随 Host 缓存，服务与工作流引擎仍按 git 隔离，期间工作流任务直接拒绝；需要时再让引擎跟随新 vcs
-          hostWorkspace = { ...workspace, vcs: 'none' };
-          branch = '';
+      // 普通目录可能是某个仓库的子目录，git 读得到外层仓库的分支，所以按 vcs 判断而不是看 git 读不读得到
+      let branch =
+        workspace.vcs === 'none' ? '' : await currentBranch(options.exec, workspace.repoPath);
+      // 读不到分支（detached HEAD、git 读不了或没装、.git 失效）时派发不能卡住：降成原地派发
+      if (branch === undefined) {
+        // .git 被删或只剩空壳（没有 HEAD）时才重新检测并记为 none；其余情况不改 vcs 记录
+        // 刷新失败（如写 settings 的 I/O 错误）只记日志：lookup 不能 reject，否则失败会被缓存
+        if (workspace.vcs === 'git' && !(await hasGitHead(workspace.repoPath))) {
+          await options.refreshVcs?.().catch((error: unknown) => {
+            log(`refresh vcs of ${workspace.repoPath} failed: ${errorMessage(error)}`);
+          });
         }
+        log(`no branch readable in ${workspace.repoPath}; dispatching in place`);
+        // shortcut: 降级只作用于这个 Host 且随 Host 缓存，服务与工作流引擎仍按 git 隔离，期间工作流任务直接拒绝；需要时再让引擎跟随新 vcs
+        hostWorkspace = { ...workspace, vcs: 'none' };
+        branch = '';
       }
       const host = createOrchestrationHost({
         workspace: hostWorkspace,
         coordinatorSessionId,
         coordinatorBranch: branch,
-        restricted,
         ...(hostWorkspace !== workspace ? { workflowsUnavailable: true } : {}),
         log,
         store,

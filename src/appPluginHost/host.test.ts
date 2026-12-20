@@ -127,14 +127,14 @@ describe('插件宿主', () => {
     let off: (() => void) | undefined;
     const { sent, deliver } = boot({
       activate: (api: FynvraPluginApi) => {
-        off = api.on('channel.session', handler);
+        off = api.on('bots.reply', handler);
       },
     });
     await vi.waitFor(() => expect(sent).toContainEqual({ type: 'activated' }));
-    deliver({ type: 'evt', event: 'channel.session', payload: { id: 1 } });
+    deliver({ type: 'evt', event: 'bots.reply', payload: { id: 1 } });
     expect(handler).toHaveBeenCalledWith({ id: 1 });
     off?.();
-    deliver({ type: 'evt', event: 'channel.session', payload: { id: 2 } });
+    deliver({ type: 'evt', event: 'bots.reply', payload: { id: 2 } });
     expect(handler).toHaveBeenCalledTimes(1);
   });
 

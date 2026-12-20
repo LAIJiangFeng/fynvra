@@ -355,6 +355,7 @@ export const en: MessagesShape<typeof zhCN> = {
   },
   chat: {
     message: 'Message',
+    legacyProfileReadOnly: 'Old triage / duty sessions are retired and read-only',
     placeholder: 'Message',
     placeholderOrchestrator:
       "Tell me what you need and I'll split it into tasks for workers, e.g. add search to the sidebar. Type @ to choose which role does it, / to run a workflow; you can also paste or drop images and files",
@@ -1912,7 +1913,6 @@ export const en: MessagesShape<typeof zhCN> = {
           'model-keys': 'Use your model services and keys',
           notifications: 'Show desktop notifications',
           workspaces: 'Read the workspace list',
-          channel: 'Create restricted triage / on-duty sessions and reply to external messages',
           ui: 'Settings page',
           bot: 'Pass chat messages to the assistant and send its replies',
         },

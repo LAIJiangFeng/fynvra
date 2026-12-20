@@ -29,13 +29,7 @@ import { installSessionWatchdog } from './services/agentHost/watchdog';
 import { setBotService } from './services/bots/instance';
 import { createBotService } from './services/bots/service';
 import { createBotStore } from './services/bots/store';
-import { createCleanCheckout } from './services/channels/cleanCheckout';
-import { createChannelHost } from './services/channels/host';
-import { setChannelHost } from './services/channels/instance';
 import { collectLocalInfo } from './services/channels/localInfo';
-import { createChannelStore } from './services/channels/store';
-import { savedCommandEnvironment } from './services/commandNetwork';
-import { setPullRequestBodyExtension } from './services/orchestration/pullRequest';
 import {
   createWorktreesRootResolver,
   fallbackWorktreesRoot,
@@ -188,7 +182,7 @@ if (!app.requestSingleInstanceLock()) {
       // worker 会话由 agent host 启动，编排 / worker 工具经注册表找到 Host；
       // 启动或恢复任何会话之前先加载全部工作区的编排快照
       await connectOrchestration(agentHost, getOrchestrationRegistry());
-      // 档位会话的 cwd 校验、编排建 worktree 与渠道干净检出用同一套根目录规则
+      // Bot 的本机信息过滤与编排建 worktree 用同一套根目录规则
       const listWorkspaces = () => {
         const workspaces = getWorkspaceService();
         return workspaces.list().flatMap((item) => workspaces.get(item.id) ?? []);
@@ -198,39 +192,14 @@ if (!app.requestSingleInstanceLock()) {
         configured: () => getSettingsFile().read().preferences.worktreesRoot,
         repoPaths: () => listWorkspaces().map((workspace) => workspace.repoPath),
       });
-      agentHost.setWorktreesRootLookup(worktreesRoot);
       // 主 agent 派发后不阻塞等待：worker 汇报到达且主 agent 空闲时自动唤醒它
       installCoordinatorWake({ agentHost, registry: getOrchestrationRegistry() });
-      // 渠道插件用的核心能力
-      const snapshot = async (workspaceId: string) =>
-        getOrchestrationRegistry().serviceFor(workspaceId)?.snapshot();
-      const cleanCheckout = createCleanCheckout({
-        worktreesRoot,
-        commandEnv: savedCommandEnvironment,
-      });
       const localInfo = () =>
         collectLocalInfo({
           userDataPath: app.getPath('userData'),
           workspaces: listWorkspaces(),
           worktreesRoot,
         });
-      // 渠道宿主：Fynvra 插件经 channel API 用这些能力，只能碰自己拥有的会话 / 工作区 / 任务
-      const channelHost = createChannelHost({
-        store: createChannelStore({
-          filePath: join(app.getPath('userData'), 'fynvra-plugin-sessions.json'),
-        }),
-        agentHost,
-        attachments: getSessionAttachments(),
-        workspaces: getWorkspaceService(),
-        snapshot,
-        cleanCheckout,
-        knownSecrets: collectAppSecrets,
-        localInfo,
-        call: (pluginId, name, args) => getAppPluginRuntime().call(pluginId, name, args),
-        emit: (pluginId, event, payload) => getAppPluginRuntime().emit(pluginId, event, payload),
-      });
-      setChannelHost(channelHost);
-      setPullRequestBodyExtension('channel', (taskId) => channelHost.pullRequestNote(taskId));
       // Bot：自建 Bot 的桌面会话，以及连接器插件交来的群消息（只由内置小助理处理）
       const botService = createBotService({
         store: createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') }),
@@ -259,10 +228,6 @@ if (!app.requestSingleInstanceLock()) {
           (await getRoleStore().get(session.roleId))?.tools === 'orchestrator',
       });
       await systemProxyReady;
-      // 会话启动前读入归属，triage_report 的路由从一开始就准
-      await channelHost
-        .start()
-        .catch((error: unknown) => console.error('[fynvra] 渠道宿主启动失败', error));
       await botService
         .load()
         .catch((error: unknown) => console.error('[fynvra] Bot 数据读取失败', error));

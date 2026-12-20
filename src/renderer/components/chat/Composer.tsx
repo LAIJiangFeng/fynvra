@@ -3,6 +3,7 @@ import {
   type ChatImage,
   type ChatImageMimeType,
   isChatImageMimeType,
+  isLegacySessionProfile,
   MAX_CHAT_FILE_BYTES,
   MAX_CHAT_FILES,
   MAX_CHAT_IMAGE_BYTES,
@@ -794,8 +795,16 @@ export function Composer({ sessionId }: { sessionId: string }) {
 
   const hasQueue = queue.length > 0;
 
-  if (groupReadOnly) {
-    return <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={() => void abort()} />;
+  if (groupReadOnly || isLegacySessionProfile(profile)) {
+    return (
+      <GroupReadOnlyComposer
+        busy={busy}
+        stopping={stopping}
+        onStop={() => void abort()}
+        // 旧的分诊 / 值班会话已停用：只能查看（Main 也会拒绝发送）
+        message={groupReadOnly ? undefined : t('chat.legacyProfileReadOnly')}
+      />
+    );
   }
 
   return (

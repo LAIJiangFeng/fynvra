@@ -2,117 +2,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  checkRestrictedCommand,
-  isProtectedPath,
-  isSensitivePath,
-  normalizeRepoPath,
-  type SessionProfile,
-} from '@fynvra/core';
-import { asRecord } from '../tools/args';
-import { CONFIG_TOOL_NAME } from '../tools/configTool';
-import { type ApprovalKind, commandOf, fileTargetsOf } from './policy';
+import { isSensitivePath, normalizeRepoPath } from '@fynvra/core';
 
-/** 读类工具：目标在 `path` 参数里，grep / find / ls 不带时就是 cwd */
-const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
-const COMMAND_TOOLS = new Set(['bash', 'powershell']);
-/** 命令工具可能带的工作目录参数：给了就必须在 cwd 之内 */
-const COMMAND_DIR_KEYS = [
-  'cwd',
-  'workdir',
-  'working_directory',
-  'workingDirectory',
-  'directory',
-  'dir',
-];
+// 档位会话（group）共用的路径判定：路径须在 cwd 之内、只读根判定、搜索结果去掉敏感文件
 // pi 会把这些空白规整成普通空格（`.env\u00a0` 在 Windows 上就是 .env），直接拒绝
 const UNICODE_SPACES = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
-
-/**
- * triage / restricted 会话的工具调用判定（§5 会话档位）：与审批档位无关，只直接放行或拒绝、不问人。
- * 放行返回 undefined，拒绝返回给模型看的英文原因（写明原因与替代做法）。永不抛异常。
- */
-export async function profileRefusal(
-  profile: SessionProfile,
-  cwd: string | undefined,
-  toolName: string,
-  input: unknown,
-  kind: ApprovalKind | null,
-  readonlyRoots: readonly string[] = []
-): Promise<string | undefined> {
-  const label = `${profile} session`;
-  if (kind === 'network' || kind === 'mcp' || kind === 'plugin') {
-    return `${label}: ${toolName} is not allowed (no network, MCP or plugin tools); work only with the files in the working directory`;
-  }
-  if (toolName === CONFIG_TOOL_NAME) return `${label}: Fynvra configuration is not available`;
-  if (COMMAND_TOOLS.has(toolName) || toolName === 'run_checks') {
-    const command = commandOf(input);
-    if (command === undefined) return `${label}: the command is missing`;
-    for (const key of COMMAND_DIR_KEYS) {
-      const dir = asRecord(input)[key];
-      if (dir === undefined) continue;
-      if (typeof dir !== 'string' || cwd === undefined) {
-        return `${label}: the ${key} argument must be a path inside the working directory`;
-      }
-      const refusal = await pathRefusal(label, cwd, dir, false);
-      if (refusal) return refusal;
-    }
-    const checked = checkRestrictedCommand(command, {
-      mode: toolName === 'run_checks' ? 'checks' : 'worker',
-    });
-    if (!checked.ok) return `${label}: ${checked.reason}`;
-    // checks 模式里单独的 `pnpm test` 只给 restricted 协调者；其他档位再过一遍 worker 白名单（不含 pnpm test）
-    if (toolName === 'run_checks' && profile !== 'restricted') {
-      const strict = checkRestrictedCommand(command, { mode: 'worker' });
-      if (!strict.ok) return `${label}: ${strict.reason}`;
-    }
-    return undefined;
-  }
-  if (kind === 'command') return `${label}: ${toolName} is not allowed`;
-  const write = kind === 'file-write' || kind === 'file-edit';
-  if (!write && !READ_TOOLS.has(toolName)) return undefined;
-  const raw = asRecord(input).path;
-  const targets = write
-    ? fileTargetsOf(toolName, input)
-    : typeof raw === 'string' && raw !== ''
-      ? [raw]
-      : [];
-  if (write && targets.length === 0) {
-    return `${label}: the target file of ${toolName} could not be determined; name one file inside the working directory`;
-  }
-  if (cwd === undefined) return `${label}: the working directory is unknown`;
-  for (const target of targets) {
-    // 只读根（聊天附件副本）里的路径只许读；写照旧按 cwd 之外拒绝
-    if (!write && (await insideReadonlyRoot(readonlyRoots, cwd, target, false))) continue;
-    const refusal = await pathRefusal(label, cwd, target, write);
-    if (refusal) return refusal;
-  }
-  return undefined;
-}
-
-/** 一个路径参数的判定（读或写）；放行返回 undefined */
-async function pathRefusal(
-  label: string,
-  cwd: string,
-  target: string,
-  write: boolean
-): Promise<string | undefined> {
-  const confined = await confinedPath(cwd, target);
-  if (confined === 'outside') {
-    return `${label}: path outside the working directory is not allowed (${target}); use paths inside the working directory only`;
-  }
-  if (confined === 'malformed') {
-    return `${label}: path "${target}" is not allowed (alternate data streams, trailing dots or spaces, wildcards, ~ or @ prefixes); use a plain relative path inside the working directory`;
-  }
-  const paths = [confined.requested, confined.real];
-  if (paths.some(isSensitivePath)) {
-    return `${label}: ${target} is a sensitive file (keys, credentials or local config) and cannot be read or written; leave it alone`;
-  }
-  if (write && paths.some(isProtectedPath)) {
-    return `${label}: ${target} is protected (CI, package manifests, lock files, dependencies, scripts or tool config) and cannot be changed; stop and report that a maintainer has to change it`;
-  }
-  return undefined;
-}
 
 export type ConfinedPath = { requested: string; real: string } | 'outside' | 'malformed';
 

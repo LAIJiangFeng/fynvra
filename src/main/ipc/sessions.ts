@@ -40,7 +40,6 @@ import { writeMagicContextConfig } from '../services/agentHost/magicContextHost'
 import { createRoleResourceResolver } from '../services/agentHost/roleResources';
 import { createShellPathResolver } from '../services/agentHost/shell';
 import { getAgyService } from '../services/agyProbe';
-import { channelReportHost } from '../services/channels/instance';
 import { savedNetworkProxy } from '../services/commandNetwork';
 import { createConfigHost } from '../services/configHost/configHost';
 import { getPiUltraService } from '../services/piUltraProbe';
@@ -233,8 +232,6 @@ function createAppAgentHost(): AgentHostService {
       broadcast: (channel) => sendToAllWindows(channel),
       skillsDir: join(userData, 'skills'),
     }),
-    // triage_report：会话归属渠道插件时交给该插件的 channel.report，无归属时返回错误（kind 名沿用 telegram）
-    telegram: channelReportHost,
     removeWorktree: async (session, force) => {
       // 工作区已移除：没有编排状态可对照，只删记录（同以前）
       const service = getOrchestrationRegistry().serviceFor(session.workspaceId);

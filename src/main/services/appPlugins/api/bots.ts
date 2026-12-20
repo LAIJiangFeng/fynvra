@@ -38,7 +38,7 @@ function service(ctx: ApiContext): BotService {
   return bots;
 }
 
-/** 附件规则同 channel.prompt：最多 20 个，file 是 attachments/ 下的纯文件名，name 去掉路径与控制字符 */
+/** 附件规则：最多 20 个，file 是 attachments/ 下的纯文件名，name 去掉路径与控制字符 */
 function parseAttachments(raw: unknown): ChannelAttachment[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS) return null;
   const items: ChannelAttachment[] = [];

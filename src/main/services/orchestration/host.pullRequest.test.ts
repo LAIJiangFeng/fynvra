@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
 import type { DispatchTaskOutput, OrchestrationHost } from '@fynvra/agent-runtime';
 import { GitWorktreeManager, Inbox, InMemoryOrchestrationStore } from '@fynvra/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOrchestrationHost, type OrchestrationHostDeps } from './host';
-import { PR_BODY_CI_NOTE, setPullRequestBodyExtension } from './pullRequest';
 import { createFakeExec, createFakeLauncher, createFakeRoles, type FakeExec } from './testing';
 import { createWorkerHost } from './workerHost';
 
@@ -36,7 +35,6 @@ function makeHost(overrides: Partial<OrchestrationHostDeps> = {}): Orchestration
     workspace: WORKSPACE,
     coordinatorSessionId: 'session_coord',
     coordinatorBranch: 'main',
-    restricted: false,
     store,
     git: new GitWorktreeManager({ exec: fake.exec }),
     inbox,
@@ -87,11 +85,6 @@ beforeEach(() => {
   bodies = [];
   host = makeHost();
 });
-afterEach(() => {
-  setPullRequestBodyExtension('channel', undefined);
-  setPullRequestBodyExtension('plugin:a', undefined);
-  setPullRequestBodyExtension('plugin:b', undefined);
-});
 
 type Dispatched = DispatchTaskOutput & { dispatch: NonNullable<DispatchTaskOutput['dispatch']> };
 
@@ -120,14 +113,6 @@ describe('openPullRequest', () => {
   it('成功：push 与 gh 的 argv、正文文件、任务状态与 mergedDiff / pullRequest', async () => {
     const first = await reported();
     scriptRepo();
-    // 多个来源按登记顺序拼接，空的不加
-    setPullRequestBodyExtension('channel', (taskId) =>
-      taskId === first.task.id ? '## 来源\n\n卡片 #1' : undefined
-    );
-    setPullRequestBodyExtension('plugin:a', (taskId) =>
-      taskId === first.task.id ? '## 插件\n\nnote' : undefined
-    );
-    setPullRequestBodyExtension('plugin:b', () => '  ');
     await host.runChecks({ dispatchId: first.dispatch.id, command: 'pnpm test' });
     const start = fake.calls.length;
     const result = await host.openPullRequest({ ...input(first.dispatch.id), draft: true });
@@ -157,7 +142,7 @@ describe('openPullRequest', () => {
       fake.calls.filter((call) => call.cmd === 'gh').every((call) => call.cwd === '/repo')
     ).toBe(true);
     expect(bodies).toEqual([
-      '## 改动\n\nAdds it.\n\n## 文件\n\n- `src/a.ts`\n\n## 验证\n\n- `pnpm test`\n\n## 来源\n\n卡片 #1\n\n## 插件\n\nnote\n',
+      '## 改动\n\nAdds it.\n\n## 文件\n\n- `src/a.ts`\n\n## 验证\n\n- `pnpm test`\n',
     ]);
     expect(store.tasks.get(first.task.id)).toMatchObject({
       status: 'completed',
@@ -172,15 +157,6 @@ describe('openPullRequest', () => {
     expect(await host.openPullRequest(input(first.dispatch.id))).toMatchObject({ ok: true });
     expect(bodies[0]).toContain('## 验证\n\n见 CI');
     expect(bodies[0]).not.toContain('Checks');
-  });
-
-  it('受限任务：「验证」段注明测试与构建由 PR 的 Checks 负责', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    scriptRepo();
-    await host.runChecks({ dispatchId: first.dispatch.id, command: 'pnpm lint' });
-    expect(await host.openPullRequest(input(first.dispatch.id))).toMatchObject({ ok: true });
-    expect(bodies[0]).toContain(`## 验证\n\n- \`pnpm lint\`\n${PR_BODY_CI_NOTE}\n`);
   });
 
   it('分支已有 PR：直接返回它的链接，不再创建', async () => {
@@ -233,26 +209,6 @@ describe('openPullRequest', () => {
       args[0] === 'diff' && args[1] === '--name-only' ? { stdout } : undefined
     );
 
-  it('受限任务改了 package.json：拒绝并列出文件，不推送', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    scriptRepo();
-    changedFiles('src/a.ts\0package.json\0');
-    const result = await host.openPullRequest(input(first.dispatch.id));
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('package.json') });
-    expect(pushedOrGh(0)).toEqual([]);
-  });
-
-  it('受限协调者不能合并：提示改用 open_pull_request', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    expect(await host.mergeWorktree({ dispatchId: first.dispatch.id })).toEqual({
-      ok: false,
-      error: expect.stringContaining('open_pull_request'),
-    });
-    expect(store.tasks.get(first.task.id)).toMatchObject({ status: 'in-review' });
-  });
-
   it('普通任务改了 package.json 与 .github：放行，照常 push（保留用户 hooks）', async () => {
     const first = await reported();
     scriptRepo();
@@ -264,58 +220,6 @@ describe('openPullRequest', () => {
     expect(fake.commands()).toContain(
       `git diff --no-color --no-ext-diff --no-textconv --text --no-renames ${MB} ${HEAD}`
     );
-  });
-
-  it('受限任务把保护文件改名移走：不认重命名，旧名字也在列表里，拒绝', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    scriptRepo();
-    changedFiles('AGENTS.md\0docs/agents.txt\0');
-    const result = await host.openPullRequest(input(first.dispatch.id));
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('AGENTS.md') });
-    expect(fake.commands()).toContain(`git diff --name-only --no-renames -z ${MB} ${HEAD}`);
-    expect(pushedOrGh(0)).toEqual([]);
-  });
-
-  it('受限任务新增符号链接：拒绝', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    scriptRepo();
-    fake.respond(({ args }) =>
-      args[0] === 'diff' && args[1] === '--raw'
-        ? {
-            stdout: `:000000 100644 ${'0'.repeat(7)} abc1234 A\0src/a.ts\0:000000 120000 ${'0'.repeat(7)} def5678 A\0src/link\0`,
-          }
-        : undefined
-    );
-    const result = await host.openPullRequest(input(first.dispatch.id));
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('symlinks or submodules (src/link)'),
-    });
-    expect(fake.commands()).toContain(`git diff --raw --no-renames -z ${MB} ${HEAD}`);
-    expect(pushedOrGh(0)).toEqual([]);
-  });
-
-  it('受限任务：push 带空 hooks 目录与 --no-verify，扫描用的 diff 带 --text / --no-textconv', async () => {
-    const first = await reported();
-    host = makeHost({ restricted: true });
-    scriptRepo();
-    expect(await host.openPullRequest(input(first.dispatch.id))).toMatchObject({ ok: true });
-    const push = fake.calls.find((call) => call.args.includes('push'));
-    expect(push?.args).toEqual([
-      '-c',
-      expect.stringMatching(/^core\.hooksPath=.+fynvra-hooks-/),
-      'push',
-      '--no-verify',
-      '-u',
-      'origin',
-      BRANCH,
-    ]);
-    expect(fake.commands()).toContain(
-      `git diff --no-color --no-ext-diff --no-textconv --text --no-renames ${MB} ${HEAD}`
-    );
-    expect(fake.commands()).toContain(`git log --format=%an%n%ae%n%cn%n%ce%n%B ${MB}..${HEAD}`);
   });
 
   it('代码里出现与用户名相同的单词：不误报', async () => {

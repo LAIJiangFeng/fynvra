@@ -1,6 +1,5 @@
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import {
-  checkRestrictedCommand,
   type Dispatch,
   type Message,
   normalizeThinkingLevel,
@@ -99,12 +98,7 @@ export interface OrchestrationToolsOptions {
    * 不调用 Host，直接返回错误。其他编排工具不受影响，已经在跑的 worker 照常处理。缺省视为关闭。
    */
   planMode?: () => boolean;
-  /** restricted 协调者（§7.14）：merge_worktree 直接拒绝，run_checks 只放行白名单命令（Main 侧再查一次） */
-  restricted?: boolean;
 }
-
-const RESTRICTED_MERGE_REFUSAL =
-  'restricted session: merge_worktree is not allowed; deliver the work with open_pull_request instead';
 
 /** 计划模式下 dispatch_task 的拒绝文本 */
 const PLAN_MODE_DISPATCH_REFUSAL =
@@ -311,12 +305,7 @@ export function createOrchestrationTools(
       run: async (params, signal) => {
         const input = parseTextArgs(params, 'command');
         if (!input.ok) return errorResult('run_checks', input.error);
-        if (options.restricted) {
-          // 放行 pnpm typecheck / pnpm lint 和单独、不带参数的 pnpm test，不问人；环境变量由 Main 去掉密钥
-          const checked = checkRestrictedCommand(input.value.text, { mode: 'checks' });
-          if (!checked.ok)
-            return errorResult('run_checks', `restricted session: ${checked.reason}`);
-        }
+
         const payload: RunChecksInput = {
           dispatchId: input.value.dispatchId,
           command: input.value.text,
@@ -342,7 +331,6 @@ export function createOrchestrationTools(
       executionMode: 'sequential',
       normalize: normalizeRefArgs,
       run: async (params, signal) => {
-        if (options.restricted) return errorResult('merge_worktree', RESTRICTED_MERGE_REFUSAL);
         const input = parseRefArgs(params);
         if (!input.ok) return errorResult('merge_worktree', input.error);
         const result = await host.mergeWorktree(input.value, signal);
@@ -355,12 +343,12 @@ export function createOrchestrationTools(
       label: 'Open pull request',
       description:
         "Push a worker's branch to origin and open a GitHub pull request for it (instead of merge_worktree). " +
-        'Use it only after review_diff and run_checks pass. Fynvra checks the diff for protected paths, secrets ' +
+        'Use it only after review_diff and run_checks pass. Fynvra checks the diff for secrets ' +
         'and local machine info before pushing and refuses on any hit. It never merges the PR; if the branch already ' +
         'has an open PR its URL is returned. Requires a git workspace and the GitHub CLI (gh).',
       promptSnippet: "Push an accepted worker's branch and open a GitHub PR (never merges)",
       promptGuidelines: [
-        'Open a PR only when the user asked for one or merge_worktree is refused, after you reviewed the diff and the checks passed in this conversation.',
+        'Open a PR only when the user asked for one, after you reviewed the diff and the checks passed in this conversation.',
       ],
       parameters: Type.Object(
         {

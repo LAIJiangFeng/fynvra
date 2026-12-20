@@ -222,7 +222,7 @@ const replyText = (t: Setup, index: number) =>
 describe('小助理与插件', () => {
   it('带 bot 权限的插件启动时创建小助理（只一个）；不带的不创建', async () => {
     const t = setup();
-    await t.service.pluginStarted(PLUGIN, ['channel']);
+    await t.service.pluginStarted(PLUGIN, ['ui']);
     expect((await t.service.view()).bots).toEqual([]);
     await t.service.pluginStarted(PLUGIN, ['bot']);
     await t.service.pluginStarted(OTHER_PLUGIN, ['bot', 'ui']);
