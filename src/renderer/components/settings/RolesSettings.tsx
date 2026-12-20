@@ -2,6 +2,7 @@ import type { Role } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { FileUp, Plus, UserCog } from 'lucide-react';
 import { type ChangeEvent, useRef, useState } from 'react';
+import { UseForBotMenu } from '@/components/bots/UseForBotMenu';
 import { roleDescription } from '@/components/chat/roles';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -201,6 +202,7 @@ export function RolesSettings() {
                 {status.text}
               </InlineMessage>
             )}
+            {selectedRole && <UseForBotMenu roleId={selectedRole.id} className="mb-4" />}
             {target?.kind === 'draft' && (
               <RoleEditor
                 key={`draft-${target.key}`}

@@ -2,6 +2,8 @@ import type { SessionSummary } from '@shared/types/chat';
 import { Archive, ArchiveRestore, ChevronRight, ListChecks, Trash2 } from 'lucide-react';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
+import { workspaceSessions } from '@/components/bots/botView';
+import { useBotIds } from '@/components/bots/useBotIds';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -40,7 +42,10 @@ type Row = { kind: 'session'; session: SessionSummary } | { kind: 'archived'; co
  * 渲染为 `<li>`，挂在工作区条目之后；行用虚拟列表，滚动容器借用侧栏的 ScrollArea。
  */
 export function SessionList({ workspaceId }: { workspaceId: string }) {
-  const all = useSessionsStore(selectSessionsOf(workspaceId));
+  // 仍存在的 Bot 的会话只在「Bot」分区显示；Bot 已删的回到这里
+  const botIds = useBotIds();
+  const workspaceAll = useSessionsStore(selectSessionsOf(workspaceId));
+  const all = useMemo(() => workspaceSessions(workspaceAll, botIds), [workspaceAll, botIds]);
   const sessions = useFilteredSessions(workspaceId, all);
   const loadSessions = useSessionsStore((state) => state.loadSessions);
   // 展开其他工作区只加载列表，不切换正在查看的会话
@@ -48,7 +53,11 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
     void loadSessions(workspaceId);
   }, [workspaceId, loadSessions]);
   const error = useSessionsStore(selectListErrorOf(workspaceId));
-  const archived = useSessionsStore(selectArchivedSessionsOf(workspaceId));
+  const workspaceArchived = useSessionsStore(selectArchivedSessionsOf(workspaceId));
+  const archived = useMemo(
+    () => workspaceSessions(workspaceArchived, botIds),
+    [workspaceArchived, botIds]
+  );
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
   const [selecting, setSelecting] = useState(false);
