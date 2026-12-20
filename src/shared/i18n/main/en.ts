@@ -521,6 +521,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     groupSessionReadOnly:
       "This is the assistant's group chat session; it only takes chat messages and can't be sent to from the desktop",
     saveFailed: 'Failed to save Bot data: {error}',
+    invalidAvatar: 'Invalid avatar image or image dimensions exceed the limit',
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',
     replyBlocked: 'The reply may contain a secret and was blocked.',
     replyNoContent: 'Sorry, this message has no readable content.',

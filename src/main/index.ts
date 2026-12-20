@@ -4,7 +4,7 @@ import { ORCHESTRATOR_ROLE_ID } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { watchdogPreferencesOf } from '@shared/types/settings';
-import { app, BrowserWindow, dialog, session } from 'electron';
+import { app, BrowserWindow, dialog, nativeImage, session } from 'electron';
 import appIcon from '../../resources/icon.png?asset';
 import { configureMainLocale, translate } from './i18n';
 import { registerIpcHandlers } from './ipc';
@@ -52,6 +52,34 @@ import { createQuitGuard } from './windows/quitGuard';
 const AGENT_SHUTDOWN_TIMEOUT_MS = 5_000;
 /** 渠道会话附件副本的定期清理间隔 */
 const CHANNEL_COPY_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** Bot 上传头像的最大源宽高（像素）与存储边长 */
+const MAX_BOT_AVATAR_SOURCE_PX = 512;
+const BOT_AVATAR_OUTPUT_PX = 256;
+
+/** 用 Electron nativeImage 重新解码并缩放到 256×256 PNG，失败或超限返回 null */
+function normalizeBotAvatarImage(dataUrl: string): string | null {
+  try {
+    const image = nativeImage.createFromDataURL(dataUrl);
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize();
+    if (
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_BOT_AVATAR_SOURCE_PX ||
+      height > MAX_BOT_AVATAR_SOURCE_PX
+    ) {
+      return null;
+    }
+    const resized =
+      width === BOT_AVATAR_OUTPUT_PX && height === BOT_AVATAR_OUTPUT_PX
+        ? image
+        : image.resize({ width: BOT_AVATAR_OUTPUT_PX, height: BOT_AVATAR_OUTPUT_PX });
+    return resized.toDataURL();
+  } catch {
+    return null;
+  }
+}
 
 /** 启动记忆维护；失败时不挡应用启动。 */
 function startProjectMemory(): void {
@@ -222,6 +250,7 @@ if (!app.requestSingleInstanceLock()) {
         onChanged: () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED),
         attachments: getSessionAttachments(),
         unarchive: (id) => getSessionArchive().unarchive(id),
+        normalizeAvatarImage: normalizeBotAvatarImage,
       });
       setBotService(botService);
 

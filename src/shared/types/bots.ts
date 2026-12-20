@@ -1,12 +1,14 @@
 // Bot 的 IPC 视图类型与入参收窄（领域 bots，ARCHITECTURE §7.17）。本文件不得 import Node / Electron。
 import {
   type Bot,
+  type BotAvatar,
   type BotCandidate,
   type BotChat,
   isBotRef,
   isValidBotId,
   isValidRoleId,
   normalizeBotName,
+  parseBotAvatar,
 } from '@fynvra/core';
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
@@ -34,14 +36,16 @@ export interface BotCreateInput {
   name: string;
   roleId: string;
   workspaceId?: string;
+  avatar?: BotAvatar;
 }
 
-/** workspaceId 为 null 时清除工作区；不带的字段不改 */
+/** workspaceId 为 null 时清除工作区；avatar 为 null 时恢复默认头像；不带的字段不改 */
 export interface BotUpdateInput {
   id: string;
   name?: string;
   roleId?: string;
   workspaceId?: string | null;
+  avatar?: BotAvatar | null;
 }
 
 export interface BotChatRefInput {
@@ -60,19 +64,42 @@ export function isEmptyBotsArgs(raw: unknown): boolean {
   return raw === undefined || strict(raw, []) !== null;
 }
 
-/** `{ name, roleId, workspaceId? }` */
-export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
-  const record = strict(raw, ['name', 'roleId', 'workspaceId']);
-  const name = normalizeBotName(record?.name);
-  if (!record || !name || !isValidRoleId(record.roleId)) return null;
-  if (record.workspaceId === undefined) return { name, roleId: record.roleId };
-  const workspaceId = parseWorkspaceId(record.workspaceId);
-  return workspaceId ? { name, roleId: record.roleId, workspaceId } : null;
+/** 收窄头像入参并拒绝多余键 */
+function parseStrictBotAvatar(raw: unknown): BotAvatar | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const keys =
+    record.kind === 'preset'
+      ? ['kind', 'id', 'color']
+      : record.kind === 'image'
+        ? ['kind', 'dataUrl', 'color']
+        : null;
+  if (!keys || !strict(record, keys)) return null;
+  return parseBotAvatar(record);
 }
 
-/** `{ id, name?, roleId?, workspaceId?: string | null }`，至少改一项 */
+/** `{ name, roleId, workspaceId?, avatar? }` */
+export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
+  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar']);
+  const name = normalizeBotName(record?.name);
+  if (!record || !name || !isValidRoleId(record.roleId)) return null;
+  const input: BotCreateInput = { name, roleId: record.roleId };
+  if (record.workspaceId !== undefined) {
+    const workspaceId = parseWorkspaceId(record.workspaceId);
+    if (!workspaceId) return null;
+    input.workspaceId = workspaceId;
+  }
+  if (record.avatar !== undefined) {
+    const avatar = parseStrictBotAvatar(record.avatar);
+    if (!avatar) return null;
+    input.avatar = avatar;
+  }
+  return input;
+}
+
+/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少改一项 */
 export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
-  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId']);
+  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar']);
   if (!record || !isValidBotId(record.id)) return null;
   const input: BotUpdateInput = { id: record.id };
   if (record.name !== undefined) {
@@ -90,6 +117,14 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
       const workspaceId = parseWorkspaceId(record.workspaceId);
       if (!workspaceId) return null;
       input.workspaceId = workspaceId;
+    }
+  }
+  if (record.avatar !== undefined) {
+    if (record.avatar === null) input.avatar = null;
+    else {
+      const avatar = parseStrictBotAvatar(record.avatar);
+      if (!avatar) return null;
+      input.avatar = avatar;
     }
   }
   return Object.keys(input).length > 1 ? input : null;

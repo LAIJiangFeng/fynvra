@@ -11,7 +11,7 @@ export interface BotsApi {
   /** Bot（小助理在前）、小助理的群与候选、各连接器的连接状态 */
   list(): Promise<BotsListResult>;
   create(input: BotCreateInput): Promise<BotResult>;
-  /** workspaceId 为 null 时清除工作区；内置小助理也可改名称、角色、工作区 */
+  /** workspaceId 为 null 时清除工作区，avatar 为 null 时恢复默认；内置小助理也可改 */
   update(input: BotUpdateInput): Promise<BotResult>;
   /** 删自建 Bot（会话保留）；内置小助理拒绝 */
   remove(id: string): Promise<IpcResult>;

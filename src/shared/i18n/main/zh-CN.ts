@@ -489,6 +489,7 @@ export const mainZhCN = {
     chatNotFound: '群不存在',
     groupSessionReadOnly: '这是小助理的群会话，只接收群消息，不能在桌面端发送',
     saveFailed: '保存 Bot 数据失败：{error}',
+    invalidAvatar: '头像图片无效或尺寸超过限制',
     replyFailed: '抱歉，这条消息处理失败了，请稍后再试。',
     replyBlocked: '回复里可能包含密钥，已拦截。',
     replyNoContent: '抱歉，这条消息没有可读的内容。',

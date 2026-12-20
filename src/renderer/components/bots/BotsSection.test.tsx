@@ -133,6 +133,16 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
   it('小助理选了工作区后不再提示', () => {
     expect(render([{ ...assistant, workspaceId: 'ws' }, custom])).not.toContain(HINT);
   });
+
+  it('左栏 Bot 条目显示圆角头像与对应背景色', () => {
+    const html = render([
+      assistant,
+      { ...custom, avatar: { kind: 'preset', id: 'guardian', color: '#26262E' } },
+    ]);
+    expect(html).toContain('size-8');
+    expect(html).toContain('background-color:#26262E');
+    expect(html).toContain('<img');
+  });
 });
 
 describe('Bot 分区：展开后的会话', () => {

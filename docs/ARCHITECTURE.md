@@ -97,7 +97,11 @@ export type SessionProfile = 'triage' | 'restricted' | 'group'; // group：小�
 export interface SessionBotRef { id: string; chat?: { pluginId: string; chatId: string } }
 
 // Bot（§7.17）：名称 + 角色 + 工作区，能力全部来自角色；builtin 只有内置小助理（id 固定 'assistant'）
-export interface Bot { id: string; name: string; roleId: string; workspaceId?: string; builtin?: true } // name 1–40
+export type BotAvatarPresetId = 'assistant' | 'conductor' | 'builder' | 'reviewer' | 'tester' | 'guardian';
+export type BotAvatar =
+  | { kind: 'preset'; id: BotAvatarPresetId; color: string }
+  | { kind: 'image'; dataUrl: string; color: string };
+export interface Bot { id: string; name: string; roleId: string; workspaceId?: string; avatar?: BotAvatar; builtin?: true } // name 1–40
 export type BotChatType = 'group' | 'p2p';
 export interface BotChat { pluginId: string; chatId: string; type: BotChatType; title: string; active: boolean }
 export interface BotCandidate { pluginId: string; chatId: string; type: BotChatType; title: string; lastSeenAt: number }
@@ -852,7 +856,7 @@ interface MemoryHost {
   - 自建 Bot：只有名称、角色、工作区，只在桌面对话，永远收不到群消息。
   - 内置小助理（id `assistant`，全局一个）：带 `bot` 权限的插件进程启动时自动创建（名称「小助理」、角色 `assistant`、不设工作区）；名称、角色、工作区可改，不能删除。只有它处理连接器交来的群 / 私聊消息。
   - 内置角色 `assistant`（「小助理」，工具 `all`、审批 `full`）：规则同 orchestrator / worker（可覆盖、可恢复默认、不可删除）；本机已有 `roles/assistant.json` 时按覆盖配置读出，文件与内容不动。
-- **存储**：`userData/bots.json` = `{ version: 1, bots: Bot[], chats: BotChat[], candidates: BotCandidate[] }`（chats / candidates 只属于小助理）。原子写、串行；顶层形状不对或 JSON 损坏时改名 `bots.json.corrupt-<时间戳>` 留底、按空数据继续；坏的单条丢弃（`parseBotsData`：id `[A-Za-z0-9_-]{1,64}`、名称去首尾空白 1–40、合法角色 id；插件 id / 群 id 1–200、群名 ≤ 200；`builtin` 按 id 判定；重复只留第一条；已允许的群不留在候选里；候选最多 200 条，超出丢最久的）。启动时在插件启动之前读入。
+- **存储**：`userData/bots.json` = `{ version: 1, bots: Bot[], chats: BotChat[], candidates: BotCandidate[] }`（chats / candidates 只属于小助理）。原子写、串行；顶层形状不对或 JSON 损坏时改名 `bots.json.corrupt-<时间戳>` 留底、按空数据继续；坏的单条丢弃（`parseBotsData`：id `[A-Za-z0-9_-]{1,64}`、名称去首尾空白 1–40、合法角色 id；`avatar` 可选，预设 id 在 `BOT_AVATAR_PRESETS`、颜色 `#RRGGBB`、`dataUrl` 以 `data:image/png;base64,` 开头且 ≤ 400 000 字符，不合法时只丢弃 `avatar` 字段而保留 Bot，缺省由 `defaultBotAvatar(bot)` 推导；插件 id / 群 id 1–200、群名 ≤ 200；`builtin` 按 id 判定；重复只留第一条；已允许的群不留在候选里；候选最多 200 条，超出丢最久的）。启动时在插件启动之前读入。
 - **会话**（Main `services/bots/service.ts`，经 `agentHost.create` 的 Main 内部字段 `bot` / `title` 创建；`sessions:create` 不接受这两个键）：
   - 桌面会话：普通角色会话，`roleId` 为 Bot 的角色、cwd 为工作区主检出目录（不建 worktree，工作区不必是 git），带 `bot: { id }`。
   - 群会话：同上，带 `bot: { id, chat: { pluginId, chatId } }`，标题固定为群名；每个群 / 私聊一个会话。桌面端 `sessions:prompt` / `sessions:steer` 对群会话由 Main 拒绝。
@@ -935,7 +939,7 @@ interface MemoryHost {
   - `bots.status({ connected: boolean; error?: string })` → `null`：error ≤ 500 字符，脱敏后（见「群会话护栏」）按插件记在内存里给界面显示，插件进程退出时清除。
   - 事件 `bots.reply { chatId, replyToMessageId?, text }`：只推给该群所属的插件，文字已经过出站过滤。
   - 生命周期：进程启动后（`runtime` 的 `onLaunched`）带 `bot` 权限且还没有小助理就创建它；进程退出（`onExited`）清掉连接状态；插件被删除（`appplugins:remove` 的 `onRemoved`）时删掉它的 chats、candidates、连接状态与排队中的消息，小助理保留。
-- **IPC**（领域 `bots`，入参 `unknown` 收窄、拒绝多余键，Renderer 只传 id 与简单字段；没有任何通道能写会话的 `bot`）：`bots:list`（无参 / `{}` → `{ view: { bots, chats, candidates, connectors: [{ pluginId, name, connected, error? }] } }`，小助理在前；connectors 为已安装且带 `bot` 权限的插件）、`bots:create`（`{ name, roleId, workspaceId? }`）、`bots:update`（`{ id, name?, roleId?, workspaceId?: string | null }`，至少一项；小助理也可改）、`bots:remove`（`{ id }`，小助理拒绝）、`bots:allow-candidate` / `bots:ignore-candidate` / `bots:remove-chat`（`{ pluginId, chatId }`）、`bots:set-chat-active`（`{ pluginId, chatId, active }`）、`bots:open-session` / `bots:new-session`（`{ id }` → `{ session }`）；角色与工作区在创建 / 修改时须存在。数据或连接状态变化时推 `bots:changed`。会话视图 `SessionSummary.bot` 只读。
+- **IPC**（领域 `bots`，入参 `unknown` 收窄、拒绝多余键，Renderer 只传 id 与简单字段；没有任何通道能写会话的 `bot`）：`bots:list`（无参 / `{}` → `{ view: { bots, chats, candidates, connectors: [{ pluginId, name, connected, error? }] } }`，小助理在前；connectors 为已安装且带 `bot` 权限的插件）、`bots:create`（`{ name, roleId, workspaceId?, avatar? }`）、`bots:update`（`{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少一项；`avatar: null` 恢复默认；小助理也可改；`kind: 'image'` 由 Main 用 `nativeImage` 重解码校验 ≤ 512px 并缩放到 256×256 PNG 重编码后再落盘）、`bots:remove`（`{ id }`，小助理拒绝）、`bots:allow-candidate` / `bots:ignore-candidate` / `bots:remove-chat`（`{ pluginId, chatId }`）、`bots:set-chat-active`（`{ pluginId, chatId, active }`）、`bots:open-session` / `bots:new-session`（`{ id }` → `{ session }`）；角色与工作区在创建 / 修改时须存在。数据或连接状态变化时推 `bots:changed`。会话视图 `SessionSummary.bot` 只读。
 - **所属层与必改文件**：core `types.ts`、`bots/bots.ts`、`roles/builtin.ts`；shared `types/bots.ts`、`types/appPluginApi.ts`、`types/chat.ts`、`types/ipc.ts`、`types/pluginMarket.ts`、`i18n/main/*`；Main `services/bots/{store,service,prompt,instance}.ts`、`services/appPlugins/api/{bots,index}.ts`、`services/appPlugins/runtime.ts`、`services/agentHost/agentHost.ts`、`services/sessions/sessionStore.ts`、`ipc/{bots,sessions,appPlugins,index}.ts`、`index.ts`；preload `domains/bots.ts`、`index.ts`、`types.ts`；插件宿主 `appPluginHost/host.ts`。
 - **明确不做（本阶段）**：群会话护栏（违规预检、固定安全提示词、执行兜底、群档位）、左侧栏 Bot 分区等界面（删除 triage / restricted 与 `channel.*` 见 §7.14）。队列不落盘，单轮没有超时（会话停在待审批时队列会等待）。
 

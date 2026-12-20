@@ -4,10 +4,13 @@ import { randomUUID } from 'node:crypto';
 import {
   ASSISTANT_ROLE_ID,
   type Bot,
+  type BotAvatar,
   type BotChat,
   type BotsData,
   defaultAssistantBot,
+  isBotAvatarDataUrl,
   MAX_BOT_CANDIDATES,
+  parseBotAvatar,
   type Role,
   type SessionBotRef,
 } from '@fynvra/core';
@@ -74,6 +77,8 @@ export interface BotServiceDeps {
   attachmentExtractors?: ChatFileExtractors;
   /** 取消会话归档（群消息投递进已归档会话前调用） */
   unarchive?: (sessionId: string) => Promise<unknown>;
+  /** 重新解码并缩放上传的头像 PNG data URL（生产用 Electron nativeImage；失败返回 null） */
+  normalizeAvatarImage?: (dataUrl: string) => string | null;
   log?(message: string): void;
   newId?(): string;
   now?(): number;
@@ -169,6 +174,22 @@ export function createBotService(deps: BotServiceDeps): BotService {
       return translate('common.workspaceNotFound');
     }
     return null;
+  }
+
+  /** 收窄并重编码头像：预设直接保留，上传图必须经注入的图像处理函数重编码 */
+  function resolveAvatarInput(raw: BotAvatar): BotAvatar | null {
+    const parsed = parseBotAvatar(raw);
+    if (!parsed) return null;
+    if (parsed.kind === 'preset') return parsed;
+    if (!deps.normalizeAvatarImage) return null;
+    let reencoded: string | null = null;
+    try {
+      reencoded = deps.normalizeAvatarImage(parsed.dataUrl);
+    } catch {
+      return null;
+    }
+    if (!isBotAvatarDataUrl(reencoded)) return null;
+    return { kind: 'image', dataUrl: reencoded, color: parsed.color };
   }
 
   /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant；自建 Bot 报错 */
@@ -522,11 +543,18 @@ export function createBotService(deps: BotServiceDeps): BotService {
     async create(input) {
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
+      let avatar: BotAvatar | undefined;
+      if (input.avatar !== undefined) {
+        const resolved = resolveAvatarInput(input.avatar);
+        if (!resolved) return fail(translate('bots.invalidAvatar'));
+        avatar = resolved;
+      }
       const bot: Bot = {
         id: newId(),
         name: input.name,
         roleId: input.roleId,
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(avatar ? { avatar } : {}),
       };
       const saved = await save((data) => ({ ...data, bots: [...data.bots, bot] }));
       return saved.ok ? { ok: true, bot } : saved;
@@ -537,14 +565,23 @@ export function createBotService(deps: BotServiceDeps): BotService {
       if (!current) return fail(translate('bots.notFound'));
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
-      const { workspaceId: _old, ...rest } = current;
+      const { workspaceId: _oldWorkspaceId, avatar: _oldAvatar, ...rest } = current;
       const workspaceId =
         input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
+      let avatar = current.avatar;
+      if (input.avatar === null) {
+        avatar = undefined;
+      } else if (input.avatar !== undefined) {
+        const resolved = resolveAvatarInput(input.avatar);
+        if (!resolved) return fail(translate('bots.invalidAvatar'));
+        avatar = resolved;
+      }
       const bot: Bot = {
         ...rest,
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
+        ...(avatar ? { avatar } : {}),
       };
       const saved = await save((data) => ({
         ...data,
