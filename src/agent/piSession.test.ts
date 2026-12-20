@@ -660,7 +660,7 @@ describe('createPiSessionFactory 项目记忆', () => {
     await open({ identity: { sessionId: 'm1', generation: 1 }, spec, ...base });
     await open({
       identity: { sessionId: 'm2', generation: 1 },
-      spec: { ...spec, profile: 'triage' },
+      spec: { ...spec, profile: 'group' },
       ...base,
     });
     const { memory: _memory, ...noMemory } = spec;

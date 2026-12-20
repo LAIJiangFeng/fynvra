@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +30,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createModelRegistry, createWorkerModelRuntime } from '../../../agent/models';
-import { configureMainLocale } from '../../i18n';
+import { translate } from '../../i18n';
 import { createBotService } from '../bots/service';
 import { createBotStore } from '../bots/store';
 import { createOrchestrationRegistry } from '../orchestration/registry';
@@ -38,6 +38,7 @@ import { createFakeExec, createFakeRoles } from '../orchestration/testing';
 import { type StoredProvider, toProviderView } from '../providers/providerStore';
 import { listRemoteModels } from '../providers/remoteModels/listRemoteModels';
 import { createModelResolver, runtimeProviderId } from '../providers/resolveModel';
+import { createSessionArchive } from '../sessions/archive';
 import { BRANCH_REFRESH_THROTTLE_MS, createBranchTracker } from '../sessions/branches';
 import * as historyProjection from '../sessions/history';
 import { sessionFilePath } from '../sessions/history';
@@ -1505,9 +1506,11 @@ describe('createAgentHost sessions', () => {
     // 主 agent 切成 supervised 后再派：新 worker 跟随新档位
     await env.host.setApprovalMode({ sessionId: coordinator.id, mode: 'supervised' });
     expect(await dispatch()).toMatchObject({ approvalMode: 'supervised' });
-    // 没有主 agent（未接线）：按受限处理（fail-closed），档位固定兜底的 supervised
+    // 没有主 agent（未接线）：用角色自己的档位
     env.host.setCoordinatorLookup(() => undefined);
-    expect(await dispatch()).toMatchObject({ profile: 'restricted', approvalMode: 'supervised' });
+    const orphan = await dispatch();
+    expect(orphan).toMatchObject({ approvalMode: 'auto-edits' });
+    expect(orphan).not.toHaveProperty('profile');
     // 落盘的也是它们
     expect(env.store.flush()).toBe(true);
     const file = JSON.parse(readFileSync(join(env.dir, 'sessions.json'), 'utf8'));
@@ -1521,7 +1524,7 @@ describe('createAgentHost sessions', () => {
       ['careful', 'supervised'],
       ['tester', 'full'],
       ['tester', 'supervised'],
-      ['tester', 'supervised'],
+      ['tester', 'auto-edits'],
     ]);
   });
 
@@ -3150,86 +3153,29 @@ describe('createAgentHost model choice', () => {
     expect(env.remembered).toHaveLength(remembered);
   });
 
-  it('档位会话：指定模型生效、不可用时报错；默认模型同不指定时', async () => {
+  it('checkThinking 只放行模型支持的档位', async () => {
     const env = modelEnv();
-    mkdirSync(env.workspace.repoPath, { recursive: true });
-    const create = (model?: SessionModelRef) =>
-      env.host.createProfileSession({
-        workspaceId: 'ws-1',
-        profile: 'triage',
-        cwd: env.workspace.repoPath,
-        ...(model ? { model } : {}),
-      });
-    expect(await create({ providerId: 'openai', modelId: 'gpt-5.5' })).toMatchObject({
-      ok: true,
-      session: { model: { providerId: 'openai', modelId: 'gpt-5.5' } },
-    });
-    for (const model of [
-      { providerId: 'old-openai', modelId: 'gpt-5.5' },
-      { providerId: 'keyless', modelId: 'gpt-5.5' },
-      { providerId: 'openai', modelId: 'nope' },
-    ]) {
-      expect((await create(model)).ok).toBe(false);
-    }
-    const plain = await create();
-    if (!plain.ok) throw new Error(plain.error);
-    for (const profile of ['triage', 'restricted'] as const) {
-      expect(await env.host.profileDefaultModel(profile)).toEqual({
-        ok: true,
-        model: plain.session.model,
-      });
-    }
-  });
-
-  it('档位会话：带思考档位时记录里有它；checkThinking 只放行模型支持的档位', async () => {
-    const env = modelEnv();
-    mkdirSync(env.workspace.repoPath, { recursive: true });
     const ref = { providerId: 'openai', modelId: 'gpt-5.5' };
     const check = (thinking: ThinkingLevel) => env.host.checkThinking(ref, thinking);
     expect(await check('high')).toEqual({ ok: true });
     expect((await check('max')).ok).toBe(false);
-    const created = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'triage',
-      cwd: env.workspace.repoPath,
-      model: { ...ref, thinking: 'high' },
-    });
-    if (!created.ok) throw new Error(created.error);
-    expect(env.store.get(created.session.id)?.model).toMatchObject({ ...ref, thinking: 'high' });
-    await env.host.setModel({ sessionId: created.session.id, model: { ...ref, thinking: 'low' } });
-    expect(env.store.get(created.session.id)?.model).toMatchObject({ ...ref, thinking: 'low' });
   });
 
-  it('restricted 协调者派出的 worker 跟主会话模型，普通协调者仍优先角色模型', async () => {
+  it('普通协调者派出的 worker 优先角色模型', async () => {
     const env = modelEnv();
-    mkdirSync(env.workspace.repoPath, { recursive: true });
-    const duty = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'restricted',
-      cwd: env.workspace.repoPath,
-      model: { providerId: 'openai', modelId: 'gpt-5.5' },
-    });
-    if (!duty.ok) throw new Error(duty.error);
     const plain = await env.host.create({ workspaceId: 'ws-1', roleId: 'orchestrator' });
     if (!plain.ok) throw new Error(plain.error);
-    let parent = duty.session.id;
-    env.host.setCoordinatorLookup(() => parent);
-    const launcher = env.host.implementsLauncher();
-    const dispatch = async (dispatchId: string) => {
-      const created = await launcher.createWorkerSession({
-        workspaceId: 'ws-1',
-        runId: 'run_1',
-        dispatchId,
-        roleId: 'architect',
-        cwd: '/worktrees/ws-1/a',
-        brief: '# A',
-      });
-      if (!created.ok) throw new Error(created.error);
-      return env.store.get(created.sessionId)?.model;
-    };
-    expect(await dispatch('dsp_1')).toEqual({ providerId: 'openai', modelId: 'gpt-5.5' });
-    parent = plain.session.id;
-    expect(await dispatch('dsp_2')).toEqual(architect.model);
+    env.host.setCoordinatorLookup(() => plain.session.id);
+    const created = await env.host.implementsLauncher().createWorkerSession({
+      workspaceId: 'ws-1',
+      runId: 'run_1',
+      dispatchId: 'dsp_2',
+      roleId: 'architect',
+      cwd: '/worktrees/ws-1/a',
+      brief: '# A',
+    });
+    if (!created.ok) throw new Error(created.error);
+    expect(env.store.get(created.sessionId)?.model).toEqual(architect.model);
   });
 
   it('lets dispatch_task pick the model and thinking level over the role and the coordinator', async () => {
@@ -3799,27 +3745,25 @@ describe('createAgentHost profile sessions', () => {
     });
     mkdirSync(env.workspace.repoPath, { recursive: true });
     const worktrees = join(env.dir, 'worktrees');
-    const clean = join(worktrees, 'ws-1', 'clean');
-    mkdirSync(clean, { recursive: true });
-    env.host.setWorktreesRootLookup(async () => worktrees);
-    return { ...env, worktrees, clean };
+    return { ...env, worktrees };
   }
 
-  async function profileSession(
+  /** sessions.json 里留下的旧档位记录（triage / restricted 已停用） */
+  async function legacySession(
     env: ReturnType<typeof profileEnv>,
-    profile: 'triage' | 'restricted',
-    cwd = env.clean
+    profile: 'triage' | 'restricted'
   ) {
-    const created = await env.host.createProfileSession({ workspaceId: 'ws-1', profile, cwd });
-    if (!created.ok) throw new Error(created.error);
-    await env.host.prompt(created.session.id, 'go');
-    return created.session;
+    const created = await createSession(env, profile === 'triage' ? 'worker' : 'orchestrator');
+    const stored = env.store.get(created.id);
+    if (!stored) throw new Error('session not stored');
+    env.store.put({ ...stored, profile, approvalMode: 'supervised' });
+    return created;
   }
 
   function invoke(
     env: ReturnType<typeof setup>,
     sessionId: string,
-    kind: 'orchestration' | 'telegram' | 'config',
+    kind: 'orchestration' | 'config',
     method: string,
     input: unknown,
     callId = '1'
@@ -3848,179 +3792,122 @@ describe('createAgentHost profile sessions', () => {
     return spawn?.type === 'spawn-session' ? spawn.spec : undefined;
   }
 
-  it('accepts only the repository root or a path under the workspace worktrees root', async () => {
-    const env = profileEnv();
-    const outside = join(env.dir, 'elsewhere');
-    const otherWorkspace = join(env.worktrees, 'ws-2', 'x');
-    mkdirSync(outside);
-    mkdirSync(otherWorkspace, { recursive: true });
-    for (const cwd of [
-      outside,
-      otherWorkspace,
-      join(env.worktrees, 'ws-1'),
-      join(env.worktrees, 'ws-1', 'missing'),
-      'repo',
-      join(env.clean, '..', '..', '..', 'elsewhere'),
-    ]) {
-      const created = await env.host.createProfileSession({
-        workspaceId: 'ws-1',
-        profile: 'restricted',
-        cwd,
-      });
-      expect(created.ok, cwd).toBe(false);
-    }
-    expect(
-      (
-        await env.host.createProfileSession({
-          workspaceId: 'ws-2',
-          profile: 'triage',
-          cwd: env.clean,
-        })
-      ).ok
-    ).toBe(false);
-    expect(env.store.all()).toEqual([]);
-
-    const repo = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'triage',
-      cwd: env.workspace.repoPath,
-    });
-    expect(repo).toMatchObject({ ok: true, session: { profile: 'triage', roleId: 'worker' } });
-    const clean = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'restricted',
-      cwd: env.clean,
-      title: '渠道值班',
-    });
-    expect(clean).toMatchObject({
-      ok: true,
-      session: { profile: 'restricted', roleId: 'orchestrator', title: '渠道值班' },
-    });
-  });
-
-  it('refuses a worktree path when the worktrees root is not wired', async () => {
-    const env = setup();
-    const clean = join(env.dir, 'worktrees', 'ws-1', 'clean');
-    mkdirSync(clean, { recursive: true });
-    const created = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'triage',
-      cwd: clean,
-    });
-    expect(created.ok).toBe(false);
-  });
-
-  it('spawns profile sessions without MCP, plugins, skills or the instruction file', async () => {
-    const env = profileEnv();
-    const plain = await createSession(env);
-    await env.host.prompt(plain.id, 'hi');
-    expect(specOf(env, plain.id)).toMatchObject({
-      skills: ['/skills/a'],
-      plugins: ['/plugins/p'],
-      instructionFile: { name: 'AGENTS.md' },
-    });
-    expect(specOf(env, plain.id)?.profile).toBeUndefined();
-
-    for (const profile of ['triage', 'restricted'] as const) {
-      const session = await profileSession(env, profile);
-      const spec = specOf(env, session.id);
-      expect(spec).toMatchObject({ profile, skills: [], mcpServers: [], plugins: [] });
-      expect(spec).not.toHaveProperty('pluginRefs');
-      expect(spec).not.toHaveProperty('pluginProviders');
-      expect(spec).not.toHaveProperty('instructionFile');
-      // 档位会话记录里的审批档位固定 supervised 作兜底
-      expect(session.approvalMode).toBe('supervised');
-      expect(env.store.get(session.id)?.approvalMode).toBe('supervised');
-      expect(spec?.role.approvalMode).toBe('supervised');
-    }
-  });
-
-  it('gives profile sessions the UI language name and leaves normal sessions alone', async () => {
-    const env = profileEnv();
-    const plain = await createSession(env);
-    await env.host.prompt(plain.id, 'hi');
-    expect(specOf(env, plain.id)).not.toHaveProperty('profileLanguage');
-    for (const [language, name] of [
-      ['zh-CN', 'Simplified Chinese'],
-      ['en', 'English'],
-    ] as const) {
-      configureMainLocale({ language: () => language, systemLanguages: () => [] });
-      try {
-        for (const profile of ['triage', 'restricted'] as const) {
-          const session = await profileSession(env, profile);
-          const spec = specOf(env, session.id);
-          expect(spec?.profileLanguage).toBe(name);
-          expect(spec).not.toHaveProperty('instructionFile');
-        }
-      } finally {
-        configureMainLocale(null);
-      }
-    }
-  });
-
-  it('refuses to switch the approval mode of a profile session and keeps the record', async () => {
+  it('旧的 triage / restricted 会话：能查看，prompt / steer 被拒且不启动，审批档位不能切换', async () => {
     const env = profileEnv();
     for (const profile of ['triage', 'restricted'] as const) {
-      const session = await profileSession(env, profile);
+      const session = await legacySession(env, profile);
+      expect(env.host.get(session.id)).toMatchObject({ profile });
+      expect(env.host.list('ws-1').some((item) => item.id === session.id)).toBe(true);
+      expect(await env.host.prompt(session.id, 'go')).toMatchObject({ ok: false });
+      expect(await env.host.steer(session.id, 'go')).toMatchObject({ ok: false });
       const switched = await env.host.setApprovalMode({ sessionId: session.id, mode: 'full' });
       expect(switched.ok).toBe(false);
-      expect(env.store.get(session.id)?.approvalMode).toBe('supervised');
-      expect(env.sent('set-approval-mode')).toEqual([]);
+      expect(env.store.get(session.id)).toMatchObject({ profile, approvalMode: 'supervised' });
     }
+    expect(env.sent('spawn-session')).toEqual([]);
     const plain = await createSession(env);
     const switched = await env.host.setApprovalMode({ sessionId: plain.id, mode: 'full' });
     expect(switched).toMatchObject({ ok: true, session: { approvalMode: 'full' } });
-    expect(env.store.get(plain.id)?.approvalMode).toBe('full');
   });
 
-  it('makes every worker of a restricted coordinator restricted', async () => {
+  it('旧档位会话：各条启动路径都报「已停用只能查看」，历史照常可读；归档落盘后档位不变，删除照常', async () => {
     const env = profileEnv();
-    const coordinator = await profileSession(env, 'restricted');
-    const plain = await createSession(env, 'orchestrator');
-    let parent = coordinator.id;
-    env.host.setCoordinatorLookup(() => parent);
-    const launcher = env.host.implementsLauncher();
-    const input = {
+    const readOnly = translate('agent.legacyProfileReadOnly');
+    const archive = createSessionArchive({
+      store: env.store,
+      dispose: (id) => env.host.implementsLauncher().disposeSession(id),
+      cleanupWorktreeOnArchive: () => false,
+      cleanupWorktree: async () => ({ removed: false }),
+      changed: () => {},
+      now: () => 2_000,
+    });
+    mkdirSync(join(env.dir, 'agent', 'sessions'), { recursive: true });
+    for (const profile of ['triage', 'restricted'] as const) {
+      const session = await legacySession(env, profile);
+      // 旧会话的 pi jsonl：一问一答
+      const file = sessionFilePath(join(env.dir, 'agent'), session.id);
+      const lines = [
+        { type: 'session', version: 3, id: `pi-${profile}`, timestamp: 't', cwd: '/repo' },
+        {
+          type: 'message',
+          id: 'u1',
+          parentId: null,
+          timestamp: 't',
+          message: { role: 'user', content: [{ type: 'text', text: '旧的提问' }], timestamp: 1 },
+        },
+        {
+          type: 'message',
+          id: 'a1',
+          parentId: 'u1',
+          timestamp: 't',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '旧的回答' }],
+            stopReason: 'stop',
+            timestamp: 2,
+          },
+        },
+      ];
+      writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+      const history = await env.host.history(session.id);
+      expect(history.ok && history.messages.map(({ role, text }) => ({ role, text }))).toEqual([
+        { role: 'user', text: '旧的提问' },
+        { role: 'assistant', text: '旧的回答' },
+      ]);
+
+      // 发消息、插话、自动续跑、中断后恢复：都拒绝且报错写明原因
+      expect(await env.host.prompt(session.id, 'go')).toEqual({ ok: false, error: readOnly });
+      expect(await env.host.steer(session.id, 'go')).toEqual({ ok: false, error: readOnly });
+      expect(await env.host.promptWhenIdle(session.id, 'auto')).toEqual({
+        ok: false,
+        error: readOnly,
+      });
+      expect(
+        await env.host.resumeAfterInterruption(session.id, 'resume', { fromIdle: true })
+      ).toEqual({ ok: false, error: readOnly });
+      // 手动压缩要先加载会话：同样起不来，报同一句
+      expect(await env.host.compact(session.id)).toEqual({ ok: true });
+      await vi.waitFor(() => expect(env.host.get(session.id)?.status).toBe('error'));
+      expect(env.events(session.id).at(-1)).toMatchObject({ type: 'error', message: readOnly });
+
+      // 归档、恢复照常；落盘后重新读入，档位与审批档位原样
+      expect(await archive.archive(session.id)).toMatchObject({
+        ok: true,
+        session: { profile, archivedAt: 2_000 },
+      });
+      expect(env.store.flush()).toBe(true);
+      const reread = createSessionStore({ filePath: join(env.dir, 'sessions.json') });
+      expect(reread.get(session.id)).toMatchObject({
+        profile,
+        approvalMode: 'supervised',
+        archivedAt: 2_000,
+      });
+      expect(reread.list('ws-1').some((item) => item.id === session.id)).toBe(true);
+      expect(await archive.unarchive(session.id)).toMatchObject({ ok: true, session: { profile } });
+      expect(env.store.get(session.id)).toMatchObject({ profile });
+
+      // 删除照常：只删登记，pi jsonl 保留
+      expect(await env.host.remove(session.id)).toEqual({ ok: true });
+      expect(env.store.get(session.id)).toBeUndefined();
+      expect(existsSync(file)).toBe(true);
+    }
+    expect(env.sent('spawn-session')).toEqual([]);
+  });
+
+  it('查不到协调者时派出的是普通 worker（审批档位用角色的）', async () => {
+    const env = profileEnv();
+    env.host.setCoordinatorLookup(() => undefined);
+    const created = await env.host.implementsLauncher().createWorkerSession({
       workspaceId: 'ws-1',
       runId: 'run_1',
       dispatchId: 'dsp_1',
       roleId: 'tester',
       cwd: join(env.worktrees, 'ws-1', 'fix'),
       brief: '# Fix it',
-    };
-    const restricted = await launcher.createWorkerSession(input);
-    if (!restricted.ok) throw new Error(restricted.error);
-    expect(env.store.get(restricted.sessionId)?.profile).toBe('restricted');
-    expect(env.store.get(restricted.sessionId)?.approvalMode).toBe('supervised');
-    expect(specOf(env, restricted.sessionId)).toMatchObject({
-      profile: 'restricted',
-      worker: true,
-      skills: [],
-      mcpServers: [],
-      plugins: [],
     });
-    expect(specOf(env, restricted.sessionId)).not.toHaveProperty('instructionFile');
-    expect(specOf(env, restricted.sessionId)?.profileLanguage).toBe('Simplified Chinese');
-
-    parent = plain.id;
-    const normal = await launcher.createWorkerSession({ ...input, dispatchId: 'dsp_2' });
-    if (!normal.ok) throw new Error(normal.error);
-    expect(env.store.get(normal.sessionId)?.profile).toBeUndefined();
-    expect(env.store.get(normal.sessionId)?.approvalMode).toBe(
-      env.store.get(plain.id)?.approvalMode
-    );
-
-    // 查不到协调者的会话记录、或查不到协调者时一律受限（fail-closed）
-    parent = 'session-missing';
-    const orphan = await launcher.createWorkerSession({ ...input, dispatchId: 'dsp_3' });
-    if (!orphan.ok) throw new Error(orphan.error);
-    expect(env.store.get(orphan.sessionId)?.profile).toBe('restricted');
-    env.host.setCoordinatorLookup(() => undefined);
-    const unknown = await launcher.createWorkerSession({ ...input, dispatchId: 'dsp_4' });
-    if (!unknown.ok) throw new Error(unknown.error);
-    expect(env.store.get(unknown.sessionId)?.profile).toBe('restricted');
-    expect(env.store.get(unknown.sessionId)?.approvalMode).toBe('supervised');
-    expect(specOf(env, unknown.sessionId)).toMatchObject({ profile: 'restricted', mcpServers: [] });
+    if (!created.ok) throw new Error(created.error);
+    expect(env.store.get(created.sessionId)?.profile).toBeUndefined();
+    expect(env.store.get(created.sessionId)?.approvalMode).toBe(tester.approvalMode);
   });
 
   it('group 会话：用角色的资源与审批档位，带敏感路径；worker 继承 group；配置拒绝、合并不拦', async () => {
@@ -4070,17 +3957,6 @@ describe('createAgentHost profile sessions', () => {
     });
     expect(desktop.ok && desktop.session.profile).toBeFalsy();
 
-    // 护栏不能经渠道入口创建
-    expect(
-      (
-        await env.host.createProfileSession({
-          workspaceId: 'ws-1',
-          profile: 'group',
-          cwd: env.clean,
-        })
-      ).ok
-    ).toBe(false);
-
     env.host.setCoordinatorLookup(() => group.id);
     const worker = await env.host.implementsLauncher().createWorkerSession({
       workspaceId: 'ws-1',
@@ -4114,72 +3990,6 @@ describe('createAgentHost profile sessions', () => {
     expect(host.mergeWorktree).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses merge, non-whitelisted checks and a fourth task of a restricted coordinator', async () => {
-    const env = profileEnv();
-    const coordinator = await profileSession(env, 'restricted');
-    const host = {
-      mergeWorktree: vi.fn(async () => ({ ok: true as const, merged: true })),
-      openPullRequest: vi.fn(async () => ({ ok: true as const, url: 'https://example.com/pr/1' })),
-      runChecks: vi.fn(async () => ({ ok: true as const, exitCode: 0, output: '', durationMs: 1 })),
-      dispatchTask: vi.fn(async () => ({ ok: true as const, taskId: 't', dispatchId: 'd' })),
-    } as unknown as OrchestrationHost;
-    env.host.setOrchestrationHostFactory(() => host);
-
-    invoke(env, coordinator.id, 'orchestration', 'mergeWorktree', { dispatchId: 'd1' });
-    await flush();
-    expect(lastResult(env)).toEqual({
-      ok: false,
-      error: expect.stringContaining('open_pull_request'),
-    });
-    expect(host.mergeWorktree).not.toHaveBeenCalled();
-
-    // 受限会话唯一的交付方式照常放行
-    invoke(env, coordinator.id, 'orchestration', 'openPullRequest', {
-      dispatchId: 'd1',
-      title: 'Fix the crash',
-      summary: 'Restores the intended behavior.',
-    });
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: true, url: 'https://example.com/pr/1' });
-    expect(host.openPullRequest).toHaveBeenCalledTimes(1);
-
-    invoke(env, coordinator.id, 'orchestration', 'runChecks', {
-      dispatchId: 'd1',
-      command: 'pnpm test --run',
-    });
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: false });
-    expect(host.runChecks).not.toHaveBeenCalled();
-    invoke(env, coordinator.id, 'orchestration', 'runChecks', {
-      dispatchId: 'd1',
-      command: 'pnpm lint',
-    });
-    await flush();
-    expect(host.runChecks).toHaveBeenCalledTimes(1);
-    // 单独的 pnpm test 在 Main 直接放行，不问人
-    invoke(env, coordinator.id, 'orchestration', 'runChecks', {
-      dispatchId: 'd1',
-      command: 'pnpm test',
-    });
-    await flush();
-    expect(host.runChecks).toHaveBeenCalledTimes(2);
-
-    // 没接任务计数时不能派发（fail-closed）
-    invoke(env, coordinator.id, 'orchestration', 'dispatchTask', { title: 't' });
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: false });
-    const open = [coordinator.id, coordinator.id, 'someone-else'];
-    env.host.setOpenTaskLookup(async () => open);
-    invoke(env, coordinator.id, 'orchestration', 'dispatchTask', { title: 't' });
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: true });
-    open.push(coordinator.id);
-    invoke(env, coordinator.id, 'orchestration', 'dispatchTask', { title: 't' });
-    await flush();
-    expect(lastResult(env)).toEqual({ ok: false, error: expect.stringContaining('at most 3') });
-    expect(host.dispatchTask).toHaveBeenCalledTimes(1);
-  });
-
   it('lets a normal coordinator merge and run any checks as before', async () => {
     const env = profileEnv();
     const coordinator = await createSession(env, 'orchestrator');
@@ -4201,182 +4011,6 @@ describe('createAgentHost profile sessions', () => {
     await flush();
     expect(host.mergeWorktree).toHaveBeenCalledTimes(1);
     expect(host.runChecks).toHaveBeenCalledTimes(1);
-  });
-
-  it('gives triage no orchestration or configuration and only triage gets telegram', async () => {
-    const telegram = { invoke: vi.fn(async () => ({ ok: true as const })) };
-    const config = { invoke: vi.fn(async () => ({ ok: true as const })) };
-    const env = profileEnv({ telegram, config });
-    const factory = vi.fn(() => ({}) as OrchestrationHost);
-    env.host.setOrchestrationHostFactory(factory);
-    const triage = await profileSession(env, 'triage');
-
-    invoke(env, triage.id, 'orchestration', 'listWorkers', undefined);
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: false });
-    expect(factory).not.toHaveBeenCalled();
-    invoke(env, triage.id, 'config', 'configure', { action: 'list' });
-    await flush();
-    expect(lastResult(env)).toMatchObject({ ok: false });
-    expect(config.invoke).not.toHaveBeenCalled();
-
-    const report = { kind: 'question', title: 't', summary: 's', reply: 'r' };
-    invoke(env, triage.id, 'telegram', 'triageReport', report);
-    await flush();
-    expect(lastResult(env)).toEqual({ ok: true });
-    expect(telegram.invoke).toHaveBeenCalledWith(
-      triage.id,
-      'triageReport',
-      report,
-      expect.any(AbortSignal)
-    );
-
-    const restricted = await profileSession(env, 'restricted');
-    const plain = await createSession(env);
-    await env.host.prompt(plain.id, 'hi');
-    for (const sessionId of [restricted.id, plain.id]) {
-      invoke(env, sessionId, 'telegram', 'triageReport', report);
-      await flush();
-      expect(lastResult(env)).toEqual({
-        ok: false,
-        error: expect.stringContaining('only available in triage sessions'),
-      });
-    }
-    expect(telegram.invoke).toHaveBeenCalledTimes(1);
-  });
-
-  it('answers telegram calls with an error when no telegram host is wired', async () => {
-    const env = profileEnv();
-    const triage = await profileSession(env, 'triage');
-    invoke(env, triage.id, 'telegram', 'triageReport', {});
-    await flush();
-    expect(lastResult(env)).toEqual({ ok: false, error: 'Telegram is not available' });
-  });
-});
-describe('restricted dispatch limit through registry wiring', () => {
-  it('counts unfinished tasks of the restricted coordinator from the orchestration snapshot', async () => {
-    const env = setup();
-    mkdirSync(env.workspace.repoPath, { recursive: true });
-    const registry = createOrchestrationRegistry({
-      userDataPath: env.dir,
-      listWorkspaces: () => [env.workspace],
-      roles: createFakeRoles(),
-      notifyChanged: vi.fn(),
-      exec: createFakeExec().exec,
-      runChecks: async () => ({ exitCode: 0, output: '', durationMs: 0 }),
-    });
-    await connectOrchestration(env.host, registry);
-    const created = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'restricted',
-      cwd: env.workspace.repoPath,
-    });
-    if (!created.ok) throw new Error(created.error);
-    const coordinator = created.session.id;
-    await env.host.prompt(coordinator, 'fix the reported bugs');
-    const dispatch = async (callId: string) => {
-      env.worker().emit({
-        type: 'host-invoke',
-        identity: { sessionId: coordinator, generation: 1 },
-        callId,
-        kind: 'orchestration',
-        method: 'dispatchTask',
-        input: { title: `Task ${callId}`, spec: 'Do it', roleId: 'worker', dependsOn: [] },
-      });
-      await vi.waitFor(() =>
-        expect(
-          env
-            .sent('host-result')
-            .some((sent) => sent.type === 'host-result' && sent.callId === callId)
-        ).toBe(true)
-      );
-      const sent = env
-        .sent('host-result')
-        .find((command) => command.type === 'host-result' && command.callId === callId);
-      return sent?.type === 'host-result' ? sent.result : undefined;
-    };
-    for (const callId of ['1', '2', '3']) {
-      expect(await dispatch(callId)).toMatchObject({ ok: true });
-    }
-    expect(await dispatch('4')).toEqual({
-      ok: false,
-      error: expect.stringContaining('at most 3'),
-    });
-    const workers = env.store.all().filter((session) => session.dispatchId !== undefined);
-    expect(workers).toHaveLength(3);
-    expect(workers.every((session) => session.profile === 'restricted')).toBe(true);
-  });
-});
-
-describe('restricted coordinator isolation through registry wiring', () => {
-  it('cannot reach the dispatches of another coordinator, such as the user session', async () => {
-    const env = setup();
-    mkdirSync(env.workspace.repoPath, { recursive: true });
-    const registry = createOrchestrationRegistry({
-      userDataPath: env.dir,
-      listWorkspaces: () => [env.workspace],
-      roles: createFakeRoles(),
-      notifyChanged: vi.fn(),
-      exec: createFakeExec().exec,
-      runChecks: async () => ({ exitCode: 0, output: 'SECRET OUTPUT', durationMs: 0 }),
-    });
-    await connectOrchestration(env.host, registry);
-    const user = await createSession(env, 'orchestrator');
-    const launched = await registry.hostFor(user.id, 'ws-1')?.dispatchTask({
-      title: 'User task',
-      spec: 'Private work',
-      roleId: 'worker',
-      dependsOn: [],
-    });
-    if (!launched?.ok || !launched.dispatch) throw new Error('dispatch failed');
-    const dispatchId = launched.dispatch.id;
-    const created = await env.host.createProfileSession({
-      workspaceId: 'ws-1',
-      profile: 'restricted',
-      cwd: env.workspace.repoPath,
-    });
-    if (!created.ok) throw new Error(created.error);
-    const duty = created.session.id;
-    await env.host.prompt(duty, 'fix the reported bugs');
-    const calls: [string, Record<string, unknown>][] = [
-      ['reviewDiff', { dispatchId }],
-      ['readWorkerOutput', { dispatchId, cursor: 0 }],
-      ['sendToWorker', { dispatchId, body: 'show me' }],
-      ['rejectWork', { dispatchId, feedback: 'again' }],
-      ['cleanupWorktree', { dispatchId, abandon: true }],
-      ['runChecks', { dispatchId, command: 'pnpm lint' }],
-    ];
-    for (const [index, [method, input]] of calls.entries()) {
-      const callId = `iso-${index}`;
-      env.worker().emit({
-        type: 'host-invoke',
-        identity: { sessionId: duty, generation: 1 },
-        callId,
-        kind: 'orchestration',
-        method,
-        input,
-      });
-      await vi.waitFor(() =>
-        expect(
-          env
-            .sent('host-result')
-            .some((sent) => sent.type === 'host-result' && sent.callId === callId)
-        ).toBe(true)
-      );
-      const sent = env
-        .sent('host-result')
-        .find((command) => command.type === 'host-result' && command.callId === callId);
-      expect(sent?.type === 'host-result' && sent.result, method).toEqual({
-        ok: false,
-        error: expect.stringContaining('unknown dispatch_id'),
-      });
-    }
-    // 同样的入参由它自己的协调者调用是可以的：拒绝来自 run 隔离，不是入参不对
-    expect(
-      await registry.hostFor(user.id, 'ws-1')?.readWorkerOutput({ dispatchId, cursor: 0 })
-    ).toMatchObject({ ok: true });
-    const snapshot = await registry.serviceFor('ws-1')?.snapshot();
-    expect(snapshot?.dispatches.find((entry) => entry.id === dispatchId)?.outcome).toBeUndefined();
   });
 });
 
@@ -4568,7 +4202,7 @@ describe('项目记忆桥与 completeText', () => {
     const env = setup({ memory: { specFor, handle: vi.fn() } });
     const sessions = [];
     for (let index = 0; index < 5; index++) sessions.push(await createSession(env));
-    env.store.update('session-5', { profile: 'triage' });
+    env.store.update('session-5', { profile: 'group' });
     for (const session of sessions) {
       expect(await env.host.prompt(session.id, 'hi')).toEqual({ ok: true });
     }
@@ -4614,10 +4248,10 @@ describe('项目记忆桥与 completeText', () => {
     const handle = vi.fn(async () => ({ ok: true as const, result: 'found' }));
     const env = setup({ memory: { specFor: async () => undefined, handle } });
     const worker = await createSession(env);
-    const triage = await createSession(env);
+    const grouped = await createSession(env);
     env.store.update(worker.id, { dispatchId: 'dsp_1' });
-    env.store.update(triage.id, { profile: 'triage' });
-    for (const session of [worker, triage]) {
+    env.store.update(grouped.id, { profile: 'group' });
+    for (const session of [worker, grouped]) {
       await env.host.prompt(session.id, 'hi');
       env.worker().emit({
         type: 'host-invoke',
@@ -4638,9 +4272,9 @@ describe('项目记忆桥与 completeText', () => {
     });
     expect(callers[0]).not.toHaveProperty('profile');
     expect(callers[1]).toMatchObject({
-      sessionId: triage.id,
+      sessionId: grouped.id,
       workspaceId: 'ws-1',
-      profile: 'triage',
+      profile: 'group',
     });
     expect(callers[1]).not.toHaveProperty('dispatchId');
     expect(handle.mock.calls[0]).toEqual([
@@ -4661,11 +4295,11 @@ describe('项目记忆桥与 completeText', () => {
     }));
     const env = setup({ browser: { invoke } });
     const normal = await createSession(env);
-    const triage = await createSession(env);
-    env.store.update(triage.id, { profile: 'triage' });
+    const grouped = await createSession(env);
+    env.store.update(grouped.id, { profile: 'group' });
 
     await env.host.prompt(normal.id, 'check');
-    await env.host.prompt(triage.id, 'check');
+    await env.host.prompt(grouped.id, 'check');
     env.worker().emit({
       type: 'host-invoke',
       identity: { sessionId: normal.id, generation: 1 },
@@ -4676,7 +4310,7 @@ describe('项目记忆桥与 completeText', () => {
     });
     env.worker().emit({
       type: 'host-invoke',
-      identity: { sessionId: triage.id, generation: 1 },
+      identity: { sessionId: grouped.id, generation: 1 },
       callId: 'b2',
       kind: 'browser',
       method: 'inspect',
@@ -4696,7 +4330,7 @@ describe('项目记忆桥与 completeText', () => {
         expect.objectContaining({ callId: 'b1', result: expect.objectContaining({ ok: true }) }),
         expect.objectContaining({
           callId: 'b2',
-          result: { ok: false, error: 'triage session: built-in browser is not available' },
+          result: { ok: false, error: 'group session: built-in browser is not available' },
         }),
       ])
     );

@@ -51,6 +51,7 @@ async function setup(
     permissions?: AppPluginPermission[];
     onLaunched?: (record: AppPluginRecord) => void;
     onExited?: (id: string) => void;
+    readMain?: () => Promise<string | { error: string } | null>;
   } = {}
 ) {
   const registry = createAppPluginRegistry({ filePath: join(dir, 'fynvra-plugins.json') });
@@ -92,7 +93,7 @@ async function setup(
       await mkdir(path, { recursive: true });
     },
     entryPathOf: (record, main) => join(record.path, main),
-    readMain: async () => 'dist/host.js',
+    readMain: options.readMain ?? (async () => 'dist/host.js'),
     onChanged,
     onLaunched: options.onLaunched,
     onExited: options.onExited,
@@ -139,6 +140,16 @@ describe('生命周期', () => {
     expect(t.log).toHaveBeenCalledWith(ID, 'error', expect.stringContaining('boom'));
     await t.runtime.stop(ID);
     expect(onExited).toHaveBeenCalledWith(ID);
+  });
+
+  it('旧版渠道插件（readMain 带 error）：不启动进程，停用并记下原因', async () => {
+    const t = await setup({ readMain: async () => ({ error: 'channel permission removed' }) });
+    await t.runtime.startAll();
+    expect(t.processes).toHaveLength(0);
+    expect(await t.registry.get(ID)).toMatchObject({
+      enabled: false,
+      lastError: 'channel permission removed',
+    });
   });
 
   it('启动：只给白名单环境变量，cwd 为私有数据目录，收到 activated 后为 running', async () => {

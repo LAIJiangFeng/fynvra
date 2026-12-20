@@ -7,7 +7,9 @@ import {
   type AppPluginManifest,
   type AppPluginPermission,
   type AppPluginView,
+  CHANNEL_PERMISSION_RETIRED_CODE,
   parseAppPluginManifest,
+  requestsRetiredChannelPermission,
 } from '@shared/types/appPlugins';
 import type { MarketTier } from '@shared/types/pluginMarket';
 import { translate } from '../../i18n';
@@ -41,6 +43,8 @@ export async function readAppPluginManifest(dir: string): Promise<ManifestCheck>
   } catch {
     return { ok: false, code: 'manifest-missing' };
   }
+  if (requestsRetiredChannelPermission(raw))
+    return { ok: false, code: CHANNEL_PERMISSION_RETIRED_CODE };
   const manifest = parseAppPluginManifest(raw);
   if (!manifest) return { ok: false, code: 'manifest-invalid' };
   const main = join(dir, ...manifest.host.main.split('/'));

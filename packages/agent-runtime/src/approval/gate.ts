@@ -17,7 +17,7 @@ import {
   fileTargetsOf,
   modeRequiresApproval,
 } from './policy';
-import { insideReadonlyRoot, profileRefusal } from './profilePolicy';
+import { insideReadonlyRoot } from './profilePolicy';
 import { protectedAction } from './protectedCommand';
 import { isReadOnlyCommand } from './readonlyCommand';
 
@@ -85,11 +85,9 @@ export interface ApprovalGateOptions extends ApprovalPolicyHooks {
    */
   pluginTools?: () => ReadonlySet<string>;
   /**
-   * 会话档位（实时读取，写法同 planMode）：有值时每个工具调用只直接放行或直接拒绝（见 {@link profileRefusal}），
-   * 不受档位与 allowSession 影响；档位会话的每个工具调用只直接放行或直接拒绝，没有例外。
-   * 读取失败按 restricted 处理（fail-closed）。
-   * 例外是 `group`：先跑 {@link groupRefusal}（命中就拒，不问人，不受档位与「危险操作需要确认」影响），
-   * 放行后照常走计划模式、保护底线与审批档位
+   * 会话档位（实时读取，写法同 planMode）：`group` 先跑 {@link groupRefusal}（命中就拒，不问人，
+   * 不受档位与「危险操作需要确认」影响），放行后照常走计划模式、保护底线与审批档位。
+   * 已停用的旧档位（triage / restricted）与读取失败一律拒绝（fail-closed）
    */
   profile?: () => SessionProfile | undefined;
   /** group 档位的执行兜底参数；档位是 group 却没给时一律拒绝（fail-closed） */
@@ -186,19 +184,11 @@ export function createApprovalGate(options: ApprovalGateOptions): ApprovalGate {
           )
         : 'group session: the safety guard is not configured, so the call was refused';
       if (reason !== undefined) return { block: true, reason };
-    } else if (profile) {
-      const reason = await profileRefusal(
-        profile,
-        options.cwd,
-        call.toolName,
-        call.input,
-        kind,
-        readonlyRoots
-      ).catch(
-        (error: unknown) =>
-          `${profile} session: the call could not be checked (${errorMessage(error)}), so it was refused`
-      );
-      return reason === undefined ? undefined : { block: true, reason };
+    } else if (profile !== undefined) {
+      return {
+        block: true,
+        reason: `this session profile (${profile ?? 'unreadable'}) is retired; the call was refused`,
+      };
     }
     if (!kind) return undefined;
     const planning = planModeOn();
@@ -261,12 +251,13 @@ export function createApprovalGate(options: ApprovalGateOptions): ApprovalGate {
     }
   }
 
-  function profileOf(): SessionProfile | undefined {
+  /** 读取失败为 null（按拒绝处理） */
+  function profileOf(): SessionProfile | undefined | null {
     if (!options.profile) return undefined;
     try {
       return options.profile();
     } catch {
-      return 'restricted';
+      return null;
     }
   }
 

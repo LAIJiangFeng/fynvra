@@ -36,7 +36,7 @@ export interface MemoryCaller {
   workspaceId: string;
   /** 派发的 worker（含工作流节点）有 */
   dispatchId?: string;
-  /** 档位会话（triage / restricted） */
+  /** 档位会话（group，或已停用的旧 triage / restricted） */
   profile?: SessionProfile;
   /** 会话或任务标题快照，作出处 */
   title?: string;

@@ -16,7 +16,7 @@ export const MAX_ATTACHMENT_NAME_CHARS = 255;
 const MAX_STEM_CHARS = 80;
 /** 这些格式存的是抽出的纯文本：副本再加 `.txt`，免得读文件工具按原格式处理 */
 const EXTRACTED_EXTS = new Set(['pdf', 'docx', 'xlsx']);
-/** 渠道会话（triage / restricted）的副本：修改时间超过 7 天就删 */
+/** 档位会话（group 及旧的 triage / restricted）的副本：修改时间超过 7 天就删 */
 export const CHANNEL_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** 渠道会话的副本总大小上限：超出时从最旧的删起 */
 export const CHANNEL_COPY_MAX_BYTES = 512 * 1024 * 1024;

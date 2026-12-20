@@ -1,4 +1,4 @@
-// 渠道插件附件（ARCHITECTURE §7.12「渠道 API」channel.prompt）：从插件私有数据目录的 attachments/ 读文件，
+// 连接器插件附件（ARCHITECTURE §7.12 bots.inbound）：从插件私有数据目录的 attachments/ 读文件，
 // 按聊天输入框同一套规则分成图片与文档（文档抽出纯文本），超限或不支持的记为 rejected。
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -25,7 +25,7 @@ import {
 } from '@shared/types/chat';
 import { type ExtractChatFile, isolatedExtractor } from './docIsolation';
 
-/** 一次 channel.prompt 处理附件的总预算：须明显短于插件 RPC 的 30 秒超时，免得插件误判失败重试造成重复投递 */
+/** 一次 bots.inbound 处理附件的总预算：须明显短于插件 RPC 的 30 秒超时，免得插件误判失败重试造成重复投递 */
 export const ATTACHMENTS_BUDGET_MS = 20_000;
 
 /** 把文档文字（UTF-8 字节）存成会话的只读副本（生产为 SessionAttachments.save） */

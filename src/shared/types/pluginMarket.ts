@@ -19,7 +19,6 @@ export const APP_PLUGIN_PERMISSIONS = [
   'notifications',
   'network',
   'workspaces',
-  'channel',
   'ui',
   'bot',
 ] as const;

@@ -28,6 +28,11 @@ export interface SessionModelRef {
   thinking?: ThinkingLevel;
   fastMode?: boolean;
 }
+/** 已停用的旧档位（triage 分诊 / restricted 值班）：记录保留、可查看，Main 拒绝继续对话 */
+export function isLegacySessionProfile(profile: SessionProfile | undefined): boolean {
+  return profile === 'triage' || profile === 'restricted';
+}
+
 export interface SessionSummary {
   id: string;
   workspaceId: string;

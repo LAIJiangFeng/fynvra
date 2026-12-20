@@ -47,7 +47,6 @@ function makeHost(overrides: Partial<OrchestrationHostDeps> = {}): Orchestration
     workspace: WORKSPACE,
     coordinatorSessionId: COORDINATOR,
     coordinatorBranch: 'main',
-    restricted: false,
     store,
     git: new GitWorktreeManager({ exec: fake.exec }),
     inbox,
@@ -231,24 +230,6 @@ describe('dispatchTask', () => {
       expect(store.worktrees.list()).toEqual([]);
     }
   );
-
-  it('受限 Host 建 worktree 失败：不起会话，返回 git 的错误', async () => {
-    fake.respond(({ args }) =>
-      args[0] === 'worktree' && args[1] === 'add'
-        ? { code: 128, stderr: 'fatal: disk full' }
-        : undefined
-    );
-    host = makeHost({ restricted: true });
-    const result = await host.dispatchTask({
-      title: 'Add toggle',
-      spec: 'S',
-      roleId: 'worker',
-      dependsOn: [],
-    });
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('fatal: disk full') });
-    expect(launcher.createWorkerSession).not.toHaveBeenCalled();
-    expect(store.tasks.list()).toEqual([]);
-  });
 
   it('依赖异常（如角色仓库抛错）也返回错误结果而不是抛出', async () => {
     const roles = createFakeRoles();
@@ -607,15 +588,6 @@ describe('reviewDiff 与 runChecks', () => {
       'pnpm typecheck && pnpm test',
       controller.signal
     );
-  });
-
-  it('runChecks：受限协调者把 restricted 传给执行器，普通协调者不传', async () => {
-    host = makeHost({ restricted: true });
-    const first = await dispatch();
-    await host.runChecks({ dispatchId: first.dispatch.id, command: 'pnpm lint' });
-    expect(runChecks).toHaveBeenLastCalledWith(WORKTREE_PATH, 'pnpm lint', undefined, {
-      restricted: true,
-    });
   });
 
   it('runChecks 抛异常时返回错误结果', async () => {
@@ -1398,20 +1370,6 @@ describe('dispatchTask：git 工作区用不了 worktree', () => {
     expect(launcher.created()[0]).not.toHaveProperty('worktreeId');
   });
 
-  it('受限 Host 建 worktree 失败：仍然失败，不起会话', async () => {
-    noCommit();
-    host = makeHost({ restricted: true });
-    expect(
-      await host.dispatchTask({
-        title: 'Add toggle',
-        spec: 'Do it.',
-        roleId: 'worker',
-        dependsOn: [],
-      })
-    ).toMatchObject({ ok: false, error: expect.stringContaining('could not create a worktree') });
-    expect(launcher.created()).toEqual([]);
-  });
-
   it('降级的原地 Host 上派工作流任务：直接报错，不建 Task', async () => {
     host = makeHost({
       workspace: { ...WORKSPACE, vcs: 'none' },
@@ -1545,15 +1503,6 @@ describe('autoCommit 工作区：派发和合并前自动提交主检出目录',
     expect(commands.indexOf('git merge --no-ff --no-edit fynvra/add-toggle')).toBeGreaterThan(
       commit
     );
-  });
-
-  it('受限 Host：不自动提交', async () => {
-    dirtyRepo();
-    host = makeHost({ workspace: AUTO, restricted: true });
-    await host.dispatchTask({ title: 'Add toggle', spec: 'S', roleId: 'worker', dependsOn: [] });
-    expect(
-      repoCommands().some((c) => c.startsWith('git status') || c.startsWith('git commit'))
-    ).toBe(false);
   });
 
   it('原地 Host（vcs: none）：不自动提交', async () => {

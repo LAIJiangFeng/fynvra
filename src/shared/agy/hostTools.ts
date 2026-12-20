@@ -50,8 +50,6 @@ const CORE_TOOL_PRIORITY: readonly string[] = [
   'project_memory_history',
   'fynvra_config',
   'browser_inspect',
-  // Triage (never enabled for agy in production, listed defensively)
-  'triage_report',
 ];
 
 export const FYNVRA_TOOL_SEARCH = 'fynvra_tool_search';

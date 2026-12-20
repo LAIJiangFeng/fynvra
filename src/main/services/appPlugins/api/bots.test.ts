@@ -48,8 +48,8 @@ function connect(permissions: AppPluginPermission[], service = fakeService()) {
 }
 
 describe('bots API', () => {
-  it('需要 bot 权限；channel 权限不够', async () => {
-    const { request, service } = connect(['channel']);
+  it('需要 bot 权限；其他权限不够', async () => {
+    const { request, service } = connect(['ui']);
     expect(await request('bots.inbound', MESSAGE)).toMatchObject({ ok: false });
     expect(await request('bots.status', { connected: true })).toMatchObject({ ok: false });
     expect(service.inbound).not.toHaveBeenCalled();

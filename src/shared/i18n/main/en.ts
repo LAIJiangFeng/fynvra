@@ -120,7 +120,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     invalidModel: 'Invalid model arguments',
     invalidApprovalMode: 'Invalid approval mode',
     profileApprovalLocked:
-      'Approval for channel sessions is set by profile rules and cannot be changed',
+      'Approval for profile sessions (group chats) is fixed and cannot be changed',
     invalidPlanMode: 'Invalid plan mode arguments',
     archiveBusy: 'Session is running; archive it after it finishes',
     removeBusy: 'The session is running; delete it after it finishes',
@@ -143,6 +143,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     switchWhileRunning: 'Session is running; switch models after this turn',
     planModeWorkerSession: "Dispatched worker sessions can't turn on plan mode",
     roleNotFound: 'Role not found: {id}',
+    legacyProfileReadOnly: 'Old triage / duty sessions are retired and read-only',
     startFailed: "Couldn't start the session: {error}",
     describeMismatch: 'Agent worker returned a different number of models than asked',
     describeTimeout:
@@ -476,7 +477,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     modelsEmpty: 'No agy models detected yet; run Detect in Settings → Providers',
     modelMissing: 'agy does not provide model {model}',
     profileForbidden:
-      'Restricted channel sessions (triage / duty) cannot use local agy CLI; select an API provider instead',
+      'Group chat sessions cannot use local agy CLI; select an API provider instead',
     pickBinary: 'Choose agy executable',
     executableFilter: 'Executable',
     invalidBinary: 'The selected file is not a valid regular executable file',
@@ -498,7 +499,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
       'Google AI Ultra (Pi CLI) is not signed in yet; check status in Settings → Providers',
     modelMissing: 'Google AI Ultra (Pi CLI) does not provide model {model}',
     profileForbidden:
-      'Restricted channel sessions (triage / duty) cannot use local Google AI Ultra (Pi CLI); select an API provider instead',
+      'Group chat sessions cannot use local Google AI Ultra (Pi CLI); select an API provider instead',
     pickBinary: 'Choose pi executable',
     executableFilter: 'Executable',
     invalidBinary: 'The selected file is not a valid regular executable file',

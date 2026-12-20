@@ -46,7 +46,8 @@ export interface AppPluginRuntimeDeps {
   /** 宿主入口里插件模块的绝对路径 */
   entryPathOf: (record: AppPluginRecord, main: string) => string;
   /** 读包里清单的 host.main；读不到返回 null */
-  readMain: (record: AppPluginRecord) => Promise<string | null>;
+  /** 清单里的 host.main；读不到为 null，带 error 时按该原因停用（如旧版渠道插件） */
+  readMain: (record: AppPluginRecord) => Promise<string | { error: string } | null>;
   onChanged: () => void;
   /** 进程已启动（Bot 服务据此创建小助理）；抛错只记日志 */
   onLaunched?: (record: AppPluginRecord) => void | Promise<void>;
@@ -151,8 +152,8 @@ export function createAppPluginRuntime(deps: AppPluginRuntimeDeps): AppPluginRun
     const record = await registry.get(id);
     if (!record?.enabled) return;
     const main = await readMain(record);
-    if (!main) {
-      await failed(id, 'plugin manifest or host.main is missing');
+    if (typeof main !== 'string') {
+      await failed(id, main?.error ?? 'plugin manifest or host.main is missing');
       return;
     }
     const dataDir = dataDirOf(id);

@@ -97,7 +97,6 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     host,
     workerHost,
     configHost,
-    triageHost,
     memoryHost,
     browserHost,
     approval,
@@ -183,8 +182,6 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         ...(spec.profile
           ? {
               profile: spec.profile,
-              triageHost: triageHost ?? null,
-              ...(spec.profileLanguage ? { profileLanguage: spec.profileLanguage } : {}),
               ...(spec.groupSensitivePaths
                 ? { groupSensitivePaths: spec.groupSensitivePaths }
                 : {}),
