@@ -6,10 +6,11 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './lib/build.mjs';
+import { validateIndex } from './lib/contract.mjs';
 import { makeRegistry, ROLE_ID, tmp, validRole } from './lib/fixture.mjs';
 import { sha256 } from './lib/sign.mjs';
 import { verifyDist } from './lib/verify.mjs';
-import { readZip } from './lib/zip.mjs';
+import { createZip, readZip } from './lib/zip.mjs';
 
 const SCRIPTS = dirname(fileURLToPath(import.meta.url));
 const C1 = '1'.repeat(40);
@@ -196,4 +197,63 @@ test('没有私钥时只构建不签名', () => {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /未签名/);
   assert.throws(() => readFileSync(join(out, 'roles-index.json.sig')));
+});
+
+test('已发布版本按条目内容比较：压缩级别不同但内容相同时复用原包', () => {
+  const { root } = makeRegistry();
+  const d1 = tmp();
+  build({ root, out: d1, commit: C1 });
+
+  // 把上一版的包换成同样条目、但用另一种压缩级别打出来的字节，并同步索引
+  const idxFile = join(d1, 'roles-index.json');
+  const idx = readIndex(d1);
+  const ref = idx.roles[0].versions[0].package;
+  const pkgFile = join(d1, ref.path);
+  const entries = readZip(readFileSync(pkgFile)).map(({ path, data }) => ({ path, data }));
+  const other = createZip(entries, 1);
+  assert.notEqual(sha256(other), ref.sha256);
+  writeFileSync(pkgFile, other);
+  ref.sha256 = sha256(other);
+  ref.size = other.length;
+  writeFileSync(idxFile, JSON.stringify(idx));
+
+  const d2 = tmp();
+  const v = build({ root, out: d2, prev: d1, commit: C2 }).index.roles[0].versions[0];
+  assert.deepEqual(v, idx.roles[0].versions[0]);
+  assert.ok(readFileSync(join(d2, ref.path)).equals(other));
+});
+
+test('索引里 size 为 0 的文件不符合契约', () => {
+  const { root } = makeRegistry();
+  const out = tmp();
+  const { index } = build({ root, out, commit: C1 });
+  index.roles[0].versions[0].readme.size = 0;
+  assert.ok(validateIndex(index).some((e) => /readme\.size/.test(e)));
+});
+
+test('scan 用 JSON 展示 MCP 参数', () => {
+  const { root } = makeRegistry();
+  const env = { ...process.env };
+  delete env.GITHUB_STEP_SUMMARY;
+  const run = spawnSync(process.execPath, [join(SCRIPTS, 'scan.mjs'), '--root', root], {
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.includes('`npx` `["-y","x@1"]`'), run.stdout);
+});
+
+test('CI 与本地构建配置', () => {
+  const wf = (name) => readFileSync(join(SCRIPTS, '..', '.github', 'workflows', name), 'utf8');
+  // publish 不传 --commit，由 build 取实际检出的 HEAD
+  assert.doesNotMatch(wf('publish.yml'), /--commit/);
+  // check 在 dist 分支存在时传 --prev，且不引用 secret、权限只读
+  const check = wf('check.yml');
+  assert.match(check, /--prev/);
+  assert.match(check, /contents: read/);
+  assert.doesNotMatch(check, /secrets\./);
+  // 本地试构建不再输出到 .build
+  const pkg = JSON.parse(readFileSync(join(SCRIPTS, '..', 'package.json'), 'utf8'));
+  assert.doesNotMatch(pkg.scripts.build, /\.build/);
+  assert.doesNotMatch(readFileSync(join(SCRIPTS, '..', 'README.md'), 'utf8'), /--out \.build/);
 });

@@ -26,7 +26,15 @@ jobs:
         run: node --test "scripts/**/*.test.mjs"
 
       - name: 构建（不签名）
-        run: node scripts/build.mjs --out .build --commit "$GITHUB_SHA"
+        run: |
+          # dist 分支存在时只读地取下来作为上一版，提前发现「改了已发布版本却没升版本号」
+          args=(--out "$RUNNER_TEMP/build" --commit "$GITHUB_SHA")
+          if git ls-remote --exit-code --heads origin dist > /dev/null; then
+            git fetch --no-tags origin +refs/heads/dist:refs/remotes/origin/dist
+            git worktree add --detach "$RUNNER_TEMP/prev" origin/dist
+            args+=(--prev "$RUNNER_TEMP/prev")
+          fi
+          node scripts/build.mjs "${args[@]}"
 
       - name: 审核报告
         if: always()

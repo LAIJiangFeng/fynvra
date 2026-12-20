@@ -42,7 +42,7 @@ function renderRole(r) {
   for (const m of mcps) {
     if (m.transport === 'stdio') {
       lines.push(
-        `- ${code(m.name)}（stdio）：${code([m.command, ...(m.args ?? [])].join(' '))}，env 键名：${keys(m.envKeys)}`
+        `- ${code(m.name)}（stdio）：${code(m.command)} ${code(JSON.stringify(m.args ?? []))}，env 键名：${keys(m.envKeys)}`
       );
     } else {
       lines.push(

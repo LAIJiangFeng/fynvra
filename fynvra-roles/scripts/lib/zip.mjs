@@ -8,8 +8,8 @@ const FLAG_UTF8 = 0x0800;
 
 const byPath = (a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8'));
 
-// entries: [{ path: 'a/b.js', data: Buffer }]，只放文件，不放目录条目
-export function createZip(entries) {
+// entries: [{ path: 'a/b.js', data: Buffer }]，只放文件，不放目录条目；level 仅供测试模拟不同压缩输出
+export function createZip(entries, level = 9) {
   const sorted = [...entries].sort(byPath);
   const locals = [];
   const centrals = [];
@@ -20,7 +20,7 @@ export function createZip(entries) {
     prev = e.path;
     const name = Buffer.from(e.path, 'utf8');
     const crc = zlib.crc32(e.data) >>> 0;
-    const comp = zlib.deflateRawSync(e.data, { level: 9 });
+    const comp = zlib.deflateRawSync(e.data, { level });
 
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0);

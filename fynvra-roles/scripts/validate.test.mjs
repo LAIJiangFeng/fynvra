@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { isValidPath, isVersion } from './lib/contract.mjs';
 import { makeRegistry, validRole } from './lib/fixture.mjs';
 import { loadRevoked, loadRoles } from './lib/roles.mjs';
 
@@ -302,4 +303,57 @@ test('revoked.json 校验', () => {
     JSON.stringify([{ id: 'test-role-abc123', versions: 'all', reason: '有问题' }])
   );
   assert.deepEqual(loadRevoked(root).errors, []);
+});
+
+test('README.md 不能是空文件（客户端会丢弃 readme.size 为 0 的版本）', () => {
+  const { root, roleDir } = makeRegistry();
+  writeFileSync(join(roleDir, 'README.md'), '');
+  assert.ok(loadRoles(root).errors.some((e) => /README\.md: 不能是空文件/.test(e)));
+});
+
+test('版本号不能含 ..，长度不超过 64', () => {
+  rejects((r) => {
+    r.version = '1.0.0-rc..1';
+  }, /version/);
+  rejects((r) => {
+    r.version = `1.0.0-${'a'.repeat(59)}`; // 65 个字符
+  }, /version/);
+  assert.deepEqual(
+    errorsFor((r) => {
+      r.version = `1.0.0-${'a'.repeat(58)}`; // 恰好 64 个字符
+    }),
+    []
+  );
+  assert.equal(isVersion('1.0.0-rc..1'), false);
+});
+
+test('文件路径含 .. 子串即拒绝（与客户端 isSafeMarketPath 一致）', () => {
+  assert.equal(isValidPath('packages/a/1.0.0.zip'), true);
+  for (const p of ['packages/a/1.0.0-rc..1.zip', 'a/../b', 'a..b/c', '/a', 'a//b', 'a/./b']) {
+    assert.equal(isValidPath(p), false, p);
+  }
+});
+
+test('https 地址必须字面以 https:// 开头', () => {
+  for (const url of [' https://x.example.com', 'HTTPS://x.example.com', 'https:x.example.com']) {
+    rejects((_, x) => {
+      x.mcpServers[1].url = url;
+    }, /https/);
+    rejects((_, x) => {
+      x.plugins = [{ source: `git:${url}` }];
+    }, /source/);
+  }
+});
+
+test('长度按 UTF-16 .length 计数', () => {
+  // 每个 emoji 占 2 个 UTF-16 码元：30 个是 60（通过），31 个是 62（超过 60）
+  assert.deepEqual(
+    errorsFor((r) => {
+      r.name = '😀'.repeat(30);
+    }),
+    []
+  );
+  rejects((r) => {
+    r.name = '😀'.repeat(31);
+  }, /name/);
 });

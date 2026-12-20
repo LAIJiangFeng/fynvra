@@ -112,9 +112,10 @@ export function loadRoles(root = REGISTRY_ROOT) {
     const files = loadSkills(abs, label, skills, errs);
     const readmeFile = join(abs, 'README.md');
     const readme = existsSync(readmeFile) ? readmeFile : null;
-    if (readme && lstatSync(readme).size > MAX_README_SIZE) {
-      errs.push(`${label}/README.md: 超过 256 KB`);
-    }
+    const readmeSize = readme ? lstatSync(readme).size : 0;
+    if (readme && readmeSize > MAX_README_SIZE) errs.push(`${label}/README.md: 超过 256 KB`);
+    // 客户端会丢弃 readme.size 为 0 的版本，空 README 直接拒绝
+    if (readme && readmeSize === 0) errs.push(`${label}/README.md: 不能是空文件，不需要说明请删掉`);
     if (errs.length) errors.push(...errs);
     else roles.push({ dir, abs, role, files, readme });
   }

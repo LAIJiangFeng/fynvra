@@ -47,7 +47,8 @@ jobs:
             echo "::error::缺少 secret FYNVRA_ROLE_INDEX_SIGNING_KEY，拒绝发布未签名的索引"
             exit 1
           fi
-          node scripts/build.mjs --out .build --prev dist --commit "$GITHUB_SHA"
+          # 不指定 commit 参数：build 用 git rev-parse HEAD，即实际检出的 main 提交
+          node scripts/build.mjs --out .build --prev dist
 
       - name: 验证构建结果
         run: |

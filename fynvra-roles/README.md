@@ -136,7 +136,7 @@ Fynvra 发布前会先检查一遍，PR 检查时再按同样的规则查一遍�
 | `node scripts/scan.mjs [--root <dir>] [市场 id ...]` | 生成审核报告（名称、版本、工具策略、审批档位、提示词长度、技能大小、MCP 命令 / 地址与键名、插件来源），写入 `$GITHUB_STEP_SUMMARY`，没有该变量时打印出来 |
 | `node --test "scripts/**/*.test.mjs"` | 脚本自测 |
 
-本地试构建：`node scripts/build.mjs --out .build`（`.build/` 已被 `.gitignore` 忽略）。
+本地试构建：`node scripts/build.mjs --out dist`（`dist/` 已被 `.gitignore` 和 Biome 忽略），或输出到系统临时目录。
 
 ## 发布流程
 

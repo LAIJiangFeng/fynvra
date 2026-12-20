@@ -46,7 +46,8 @@ function checkKeys(errs, where, obj, allowed) {
 
 function checkStr(errs, where, v, min, max, re) {
   if (typeof v !== 'string') return errs.push(`${where}: 必须是字符串`);
-  const n = [...v].length;
+  // 按 UTF-16 码元计数，与客户端的 .length 一致
+  const n = v.length;
   if (n < min || n > max) return errs.push(`${where}: 长度须在 ${min}–${max} 之间（当前 ${n}）`);
   if (re && !re.test(v)) errs.push(`${where}: 格式不合法 ${JSON.stringify(v)}`);
 }
@@ -55,6 +56,10 @@ function checkHttps(errs, where, v) {
   const before = errs.length;
   checkStr(errs, where, v, 1, 500);
   if (errs.length > before) return;
+  // 字面上必须以 https:// 开头：URL 解析会容忍前导空格、大写协议和 https:x.com 这类写法
+  if (!v.startsWith('https://')) {
+    return errs.push(`${where}: 必须以 https:// 开头 ${JSON.stringify(v)}`);
+  }
   let u;
   try {
     u = new URL(v);
@@ -87,13 +92,17 @@ function checkList(errs, where, v, max, check, unique = true) {
 }
 
 export const isRoleId = (v) => typeof v === 'string' && v.length <= 64 && ROLE_ID_RE.test(v);
-export const isVersion = (v) => typeof v === 'string' && VERSION_RE.test(v);
+// 版本号会拼进包路径，含 .. 的直接拒绝；长度上限与客户端一致
+export const isVersion = (v) =>
+  typeof v === 'string' && v.length <= 64 && !v.includes('..') && VERSION_RE.test(v);
 export const isSkillDir = (v) =>
   typeof v === 'string' && SKILL_DIR_RE.test(v) && v !== '.' && v !== '..';
 
-// 相对 POSIX 路径：只含安全字符，不以 / 开头，不含 ..、. 或空段
+// 相对 POSIX 路径：只含安全字符，不以 / 开头，不含 .. 子串（与客户端 isSafeMarketPath 一致）、. 或空段
 export function isValidPath(p) {
-  if (typeof p !== 'string' || !PATH_RE.test(p) || p.startsWith('/')) return false;
+  if (typeof p !== 'string' || !PATH_RE.test(p) || p.startsWith('/') || p.includes('..')) {
+    return false;
+  }
   return p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
 }
 
@@ -301,8 +310,9 @@ function checkFileRef(errs, where, ref, max) {
   if (typeof ref.sha256 !== 'string' || !SHA256_RE.test(ref.sha256)) {
     errs.push(`${where}.sha256: 必须是 64 位小写 hex`);
   }
-  if (!Number.isSafeInteger(ref.size) || ref.size < 0 || ref.size > max) {
-    errs.push(`${where}.size: 必须是 0–${max} 的整数`);
+  // 客户端会丢弃 size <= 0 的版本，这里同样要求至少 1 字节
+  if (!Number.isSafeInteger(ref.size) || ref.size < 1 || ref.size > max) {
+    errs.push(`${where}.size: 必须是 1–${max} 的整数`);
   }
 }
 

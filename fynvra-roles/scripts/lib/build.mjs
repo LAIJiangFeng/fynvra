@@ -6,15 +6,22 @@ import { COMMIT_RE, MAX_PACKAGE_SIZE, validateIndex } from './contract.mjs';
 import { loadRevoked, loadRoles, REGISTRY_ROOT } from './roles.mjs';
 import { compareVersions } from './semver.mjs';
 import { sha256, signBytes } from './sign.mjs';
-import { createZip } from './zip.mjs';
+import { createZip, readZip } from './zip.mjs';
 
 // role.json 统一重新序列化，保证与换行风格等无关、同样内容得到同样字节
-export function packRole(r) {
-  const entries = [
+function roleEntries(r) {
+  return [
     { path: 'role.json', data: Buffer.from(`${JSON.stringify(r.role, null, 2)}\n`, 'utf8') },
     ...r.files.map((f) => ({ path: f.path, data: readFileSync(f.abs) })),
   ];
-  return createZip(entries);
+}
+
+// 按条目（路径 + 字节）比较旧包和当前内容，不依赖 deflate 输出是否稳定
+function sameEntries(zipBuf, entries) {
+  const old = readZip(zipBuf).filter((e) => !e.isDir);
+  if (old.length !== entries.length) return false;
+  const map = new Map(old.map((e) => [e.path, e.data]));
+  return entries.every((e) => map.get(e.path)?.equals(e.data));
 }
 
 function writeFile(out, rel, buf) {
@@ -74,7 +81,8 @@ export function build({ root = REGISTRY_ROOT, out, prev, commit, keyPem, now = n
   for (const r of roles) {
     const { id, version } = r.role;
     const where = `${id}@${version}`;
-    const zip = packRole(r);
+    const entries = roleEntries(r);
+    const zip = createZip(entries);
     if (zip.length > MAX_PACKAGE_SIZE) {
       problems.push(`${where}: 角色包超过 50 MB`);
       continue;
@@ -82,7 +90,9 @@ export function build({ root = REGISTRY_ROOT, out, prev, commit, keyPem, now = n
     const entry = byId.get(id) ?? { id, versions: [] };
     const old = entry.versions.find((v) => v.version === version);
     if (old) {
-      if (old.package.sha256 !== sha256(zip)) {
+      // 旧包已由 carry 核对哈希并拷到 out；缺失时 carry 已记录问题
+      const oldFile = join(out, old.package.path);
+      if (existsSync(oldFile) && !sameEntries(readFileSync(oldFile), entries)) {
         problems.push(`${where}: 版本号已发布但内容不同，请提升版本号`);
       }
     } else {
