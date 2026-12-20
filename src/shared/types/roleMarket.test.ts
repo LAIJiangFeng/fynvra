@@ -177,6 +177,33 @@ describe('validateRoleManifest', () => {
     });
   });
 
+  it('mcpServers、plugins、skills 都缺省时通过，按空数组处理', () => {
+    const result = validateRoleManifest({
+      ...validManifest(),
+      role: { tools: 'orchestrator', approvalMode: 'full' },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      manifest: {
+        role: {
+          tools: 'orchestrator',
+          approvalMode: 'full',
+          skills: [],
+          mcpServers: [],
+          plugins: [],
+        },
+      },
+    });
+  });
+
+  it('model 只写 modelId 时通过，不带 thinking', () => {
+    const result = validateRoleManifest({
+      ...validManifest(),
+      role: { ...validManifest().role, model: { modelId: 'claude-opus-5-5' } },
+    });
+    expect(result.ok && result.manifest.role.model).toEqual({ modelId: 'claude-opus-5-5' });
+  });
+
   it('MCP 的 args 允许重复', () => {
     const issues = issuesOf((m) => (server(m, 0).args = ['-y', '-p', 'a', '-p', 'b', 'cmd']));
     expect(issues).toEqual([]);
@@ -212,6 +239,11 @@ describe('validateRoleManifest', () => {
       'role.instructionFileId',
     ],
     [
+      'role.providerId 不允许',
+      (m) => ((m.role as Record<string, unknown>).providerId = 'anthropic'),
+      'role.providerId',
+    ],
+    [
       'systemPrompt 超过 64 KB（按 UTF-8）',
       (m) => (m.role.systemPrompt = '中'.repeat(22 * 1024)),
       'role.systemPrompt',
@@ -244,6 +276,7 @@ describe('validateRoleManifest', () => {
     ['skills 非数组', (m) => ((m.role as Record<string, unknown>).skills = 'x'), 'role.skills'],
     ['skills 目录名非法', (m) => (m.role.skills = ['a/b']), 'role.skills[0]'],
     ['skills 目录名为 ..', (m) => (m.role.skills = ['..']), 'role.skills[0]'],
+    ['skills 目录名为 .', (m) => (m.role.skills = ['.']), 'role.skills[0]'],
     ['skills 目录名超过 64', (m) => (m.role.skills = ['x'.repeat(65)]), 'role.skills[0]'],
     ['skills 重复', (m) => (m.role.skills = ['a', 'a']), 'role.skills[1]'],
     [
@@ -263,6 +296,12 @@ describe('validateRoleManifest', () => {
         }))),
       'role.mcpServers',
     ],
+    [
+      'mcpServers 非数组',
+      (m) => ((m.role as Record<string, unknown>).mcpServers = {}),
+      'role.mcpServers',
+    ],
+    ['mcp 项不是对象', (m) => ((m.role.mcpServers as unknown[])[0] = 'x'), 'role.mcpServers[0]'],
     ['mcp name 为空', (m) => (server(m, 0).name = ''), 'role.mcpServers[0].name'],
     ['mcp name 超过 64', (m) => (server(m, 0).name = 'x'.repeat(65)), 'role.mcpServers[0].name'],
     ['mcp name 含控制字符', (m) => (server(m, 0).name = 'a\nb'), 'role.mcpServers[0].name'],
@@ -309,6 +348,7 @@ describe('validateRoleManifest', () => {
       (m) => (server(m, 0).envKeys = ['1KEY']),
       'role.mcpServers[0].envKeys[0]',
     ],
+    ['stdio envKeys 非数组', (m) => (server(m, 0).envKeys = 'K'), 'role.mcpServers[0].envKeys'],
     [
       'stdio envKeys 重复',
       (m) => (server(m, 0).envKeys = ['K', 'K']),
@@ -317,6 +357,11 @@ describe('validateRoleManifest', () => {
     ['不能写 env 值', (m) => (server(m, 0).env = { K: 'v' }), 'role.mcpServers[0].env'],
     ['不能写 header 值', (m) => (server(m, 1).headers = { K: 'v' }), 'role.mcpServers[1].headers'],
     ['http url 不是 https', (m) => (server(m, 1).url = 'http://x.test'), 'role.mcpServers[1].url'],
+    [
+      'http url 不是合法 URL',
+      (m) => (server(m, 1).url = 'https://exa mple'),
+      'role.mcpServers[1].url',
+    ],
     [
       'http url 超过 500',
       (m) => (server(m, 1).url = `https://x.test/${'a'.repeat(500)}`),
@@ -329,6 +374,16 @@ describe('validateRoleManifest', () => {
       'headerKeys 超过 128 字符',
       (m) => (server(m, 1).headerKeys = [`K${'a'.repeat(128)}`]),
       'role.mcpServers[1].headerKeys[0]',
+    ],
+    [
+      'headerKeys 重复',
+      (m) => (server(m, 1).headerKeys = ['K', 'K']),
+      'role.mcpServers[1].headerKeys[1]',
+    ],
+    [
+      'plugins 非数组',
+      (m) => ((m.role as Record<string, unknown>).plugins = 'npm:a'),
+      'role.plugins',
     ],
     [
       'plugins 超过 50 个',
@@ -351,6 +406,11 @@ describe('validateRoleManifest', () => {
       'role.plugins[0].source',
     ],
     [
+      'plugin npm 包名超过 214',
+      (m) => (m.role.plugins = [{ source: `npm:${'a'.repeat(215)}` }]),
+      'role.plugins[0].source',
+    ],
+    [
       'plugin npm 版本非法',
       (m) => (m.role.plugins = [{ source: 'npm:x@a b' }]),
       'role.plugins[0].source',
@@ -358,6 +418,11 @@ describe('validateRoleManifest', () => {
     [
       'plugin git 不是 https',
       (m) => (m.role.plugins = [{ source: 'git:http://x.test/a' }]),
+      'role.plugins[0].source',
+    ],
+    [
+      'plugin git 地址超过 500',
+      (m) => (m.role.plugins = [{ source: `git:https://x.test/${'a'.repeat(490)}` }]),
       'role.plugins[0].source',
     ],
   ])('拒绝：%s', (_label, mutate, field) => {
@@ -472,6 +537,7 @@ describe('IPC 入参', () => {
       secrets: { s: { KEY: 'v' } },
     });
     expect(parseRoleMarketInstallInput(base)).toBeNull();
+    expect(parseRoleMarketInstallInput({ ...base, secrets: {}, url: 'https://x' })).toBeNull();
     expect(parseRoleMarketInstallInput({ ...base, secrets: { s: { 'bad key': 'v' } } })).toBeNull();
     expect(
       parseRoleMarketInstallInput({ ...base, secrets: { s: { K: 'x'.repeat(8193) } } })
