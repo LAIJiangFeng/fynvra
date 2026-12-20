@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -218,9 +218,23 @@ test('已发布版本按条目内容比较：压缩级别不同但内容相同�
   writeFileSync(idxFile, JSON.stringify(idx));
 
   const d2 = tmp();
-  const v = build({ root, out: d2, prev: d1, commit: C2 }).index.roles[0].versions[0];
+  // 换一个构建时间，确保 publishedAt 不变是因为复用了旧条目，而不是两次构建恰好在同一毫秒
+  const now = new Date(Date.now() + 60_000);
+  const v = build({ root, out: d2, prev: d1, commit: C2, now }).index.roles[0].versions[0];
   assert.deepEqual(v, idx.roles[0].versions[0]);
   assert.ok(readFileSync(join(d2, ref.path)).equals(other));
+});
+
+test('同一版本号删掉技能文件（条目变少）时构建失败', () => {
+  const { root, roleDir } = makeRegistry();
+  const extra = join(roleDir, 'skills', 'demo', 'extra.md');
+  writeFileSync(extra, '# 附加说明\n');
+  const d1 = tmp();
+  build({ root, out: d1, commit: C1 });
+
+  // 剩下的条目和旧包里的完全相同，只是少了一个文件，也算内容不同
+  rmSync(extra);
+  assert.throws(() => build({ root, out: tmp(), prev: d1, commit: C2 }), /内容不同/);
 });
 
 test('索引里 size 为 0 的文件不符合契约', () => {
