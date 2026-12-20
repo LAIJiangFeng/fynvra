@@ -53,27 +53,27 @@ export function Sidebar() {
 
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
-      <div className="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
-        <span className="font-medium text-muted-foreground text-xs">{t('workspaces.title')}</span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('workspaces.add')}
-                disabled={adding}
-              />
-            }
-            onClick={() => void add()}
-          >
-            <Plus />
-          </TooltipTrigger>
-          <TooltipContent>{t('workspaces.add')}</TooltipContent>
-        </Tooltip>
-      </div>
-
       <ScrollArea className="flex-1">
+        <BotsSection />
+        <div className="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
+          <span className="font-medium text-muted-foreground text-xs">{t('workspaces.title')}</span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('workspaces.add')}
+                  disabled={adding}
+                />
+              }
+              onClick={() => void add()}
+            >
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent>{t('workspaces.add')}</TooltipContent>
+          </Tooltip>
+        </div>
         {workspaces.length === 0 ? (
           <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
             <p className="text-muted-foreground text-sm">{t('workspaces.empty')}</p>
@@ -107,7 +107,6 @@ export function Sidebar() {
             })}
           </ul>
         )}
-        <BotsSection />
       </ScrollArea>
     </aside>
   );

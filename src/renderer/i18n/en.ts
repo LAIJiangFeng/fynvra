@@ -2149,6 +2149,8 @@ export const en: MessagesShape<typeof zhCN> = {
     loadFailed: 'Failed to load bots: {error}',
     builtin: 'Built-in',
     defaultName: 'Assistant',
+    expandSection: 'Expand bots section',
+    collapseSection: 'Collapse bots section',
     expandSessions: 'Expand sessions of {name}',
     collapseSessions: 'Collapse sessions of {name}',
     moreActions: 'More actions for {name}',
