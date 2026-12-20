@@ -1,4 +1,5 @@
 import type { Bot } from '@fynvra/core';
+import { parseBotUpdateInput } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import {
@@ -84,6 +85,24 @@ describe('会话按 Bot 分组与过滤', () => {
     expect(groupChatTitle(group, [])).toBeUndefined();
     expect(groupChatTitle(mine, [chat])).toBeUndefined();
   });
+
+  it('不同 Bot 的会话分开收集，互不混入', () => {
+    const lists = { ws: [plain, mine, orphan, group] };
+    expect(sessionsOfBot(lists, 'b1').map((s) => s.id)).toEqual(['mine']);
+    expect(sessionsOfBot(lists, 'assistant').map((s) => s.id)).toEqual(['group']);
+  });
+
+  it('只读只认 bot.chat：普通会话和自建 Bot 的会话照常输入；Bot 已删的群会话回到工作区列表后仍只读', () => {
+    const orphanGroup = session('orphanGroup', {
+      bot: { id: 'gone', chat: { pluginId: 'p', chatId: 'c2' } },
+    });
+    expect(isGroupSession(plain)).toBe(false);
+    expect(isGroupSession(mine)).toBe(false);
+    expect(
+      workspaceSessions([plain, orphanGroup], knownBotIds([assistant])).map((s) => s.id)
+    ).toEqual(['plain', 'orphanGroup']);
+    expect(isGroupSession(orphanGroup)).toBe(true);
+  });
 });
 
 describe('按钮与表单', () => {
@@ -107,6 +126,15 @@ describe('按钮与表单', () => {
     expect(botFormValid({ ...form, roleId: '' }, false)).toBe(false);
   });
 
+  it('名称按去掉首尾空白后的长度算：1 和 40 个字符可以，0 和 41 个不行', () => {
+    const form = { name: '', roleId: 'general', workspaceId: 'ws' };
+    expect(botFormValid({ ...form, name: 'a' }, true)).toBe(true);
+    expect(botFormValid({ ...form, name: '名'.repeat(40) }, true)).toBe(true);
+    expect(botFormValid({ ...form, name: `  ${'x'.repeat(40)}  ` }, true)).toBe(true);
+    expect(botFormValid(form, true)).toBe(false);
+    expect(botFormValid({ ...form, name: 'x'.repeat(41) }, true)).toBe(false);
+  });
+
   it('编辑只带改了的字段，清空工作区传 null，没改时为 null', () => {
     const same = { name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws' };
     expect(botUpdateInput(custom, same)).toBeNull();
@@ -121,5 +149,19 @@ describe('按钮与表单', () => {
     expect(
       botUpdateInput(assistant, { name: '小助理', roleId: 'general', workspaceId: '' })
     ).toBeNull();
+  });
+
+  it('编辑入参原样通过 Main 的入参校验（只含 id 和改了的字段，清除工作区为 null）', () => {
+    const same = { name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws' };
+    for (const form of [
+      { ...same, name: 'New' },
+      { ...same, roleId: 'coder' },
+      { ...same, workspaceId: 'ws2' },
+      { ...same, workspaceId: '' },
+    ]) {
+      const input = botUpdateInput(custom, form);
+      expect(input).not.toBeNull();
+      expect(parseBotUpdateInput(input)).toEqual(input);
+    }
   });
 });
