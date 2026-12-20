@@ -1,0 +1,15 @@
+{
+  "name": "fynvra-roles",
+  "private": true,
+  "type": "module",
+  "description": "Fynvra 角色注册表：角色条目与校验/构建/签名脚本（无 npm 依赖）",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "validate": "node scripts/validate.mjs",
+    "build": "node scripts/build.mjs --out dist",
+    "verify": "node scripts/verify.mjs",
+    "test": "node --test \"scripts/**/*.test.mjs\""
+  }
+}

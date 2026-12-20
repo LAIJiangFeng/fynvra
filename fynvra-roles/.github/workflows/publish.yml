@@ -1,0 +1,78 @@
+# 发布：main 有新提交（或手动触发）时构建全部角色、签名索引、验证后写入 dist 分支。
+name: publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 同一时间只跑一个发布，排队执行，不取消进行中的发布
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 检出 dist 分支到 dist/
+        run: |
+          if git ls-remote --exit-code --heads origin dist > /dev/null; then
+            git fetch origin dist
+            git worktree add -B dist dist origin/dist
+          else
+            git worktree add --orphan -b dist dist
+          fi
+
+      - name: 校验角色
+        run: node scripts/validate.mjs
+
+      - name: 构建并签名
+        env:
+          FYNVRA_ROLE_INDEX_SIGNING_KEY: ${{ secrets.FYNVRA_ROLE_INDEX_SIGNING_KEY }}
+        run: |
+          if [ -z "$FYNVRA_ROLE_INDEX_SIGNING_KEY" ]; then
+            echo "::error::缺少 secret FYNVRA_ROLE_INDEX_SIGNING_KEY，拒绝发布未签名的索引"
+            exit 1
+          fi
+          # 不指定 commit 参数：build 用 git rev-parse HEAD，即实际检出的 main 提交
+          node scripts/build.mjs --out .build --prev dist
+
+      - name: 验证构建结果
+        run: |
+          if [ -f keys/role-index-public.pem ]; then
+            node scripts/verify.mjs --dist .build --public-key keys/role-index-public.pem
+          else
+            echo "::warning::仓库中还没有 keys/role-index-public.pem，跳过验签"
+          fi
+
+      - name: 用构建结果替换 dist 内容
+        run: |
+          # 构建结果已包含上一版的全部文件，整体替换即可（保留 dist 的 .git）
+          find dist -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a .build/. dist/
+
+      - name: 提交并推送 dist
+        working-directory: dist
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "dist 没有变化"
+            exit 0
+          fi
+          git commit -m "chore(dist): publish $(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          git push origin dist
