@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { JsonFileRoleStore } from '@fynvra/core';
 import type { ModelProvider } from '@shared/types/llm';
 import type { PluginEntry } from '@shared/types/plugins';
+import type { RoleInstallStep } from '@shared/types/roleMarket';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { createMcpRegistry, type McpRegistry } from '../mcp/mcpRegistry';
@@ -574,6 +575,123 @@ describe('安装', () => {
     expect(await roles.get('fullstack')).toBeUndefined();
     expect(await skills.list()).toHaveLength(1);
     expect(await mcp.list()).toHaveLength(2);
+  });
+
+  it('新建 stdio MCP 时写入使用者填的 env 值，只写声明过的键', async () => {
+    const withEnv = manifest('1.0.0', (m) => {
+      const servers = (m.role as { mcpServers: Array<Record<string, unknown>> }).mcpServers;
+      if (servers[0]) servers[0].envKeys = ['API_KEY', 'UNSET'];
+    });
+    publish([{ version: '1.0.0', zip: roleZip('1.0.0', {}, withEnv) }]);
+    const market = create();
+    await market.refresh();
+    const result = await install(market, {
+      secrets: {
+        playwright: { API_KEY: 'k-123', EXTRA: 'x' },
+        context7: { CONTEXT7_API_KEY: 'v' },
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    const created = (await mcp.list()).find((server) => server.name === 'playwright');
+    expect(created).toMatchObject({
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@playwright/mcp@latest'],
+    });
+    // 没填的 UNSET 不写，没声明的 EXTRA 也不写
+    expect(created?.env).toEqual({ API_KEY: 'k-123' });
+    expect(result.ok && result.role.mcpServerIds).toContain(created?.id);
+  });
+
+  it('npm / git 来源相同的已装插件直接复用，不再安装', async () => {
+    plugins.push(
+      plugin('mine-npm', 'npm:pi-foo@1.2.3'),
+      plugin('mine-git', 'https://github.com/example/pi-bar.git')
+    );
+    const result = await install(await ready());
+    expect(installRemote).not.toHaveBeenCalled();
+    expect(installMarket).not.toHaveBeenCalled();
+    expect(result.ok && result.role.pluginIds).toEqual(['foo', 'mine-npm', 'mine-git']);
+  });
+
+  it('更新会覆盖本机改动（审批档位、名称），保留本机 id', async () => {
+    const market = await ready();
+    const first = await install(market);
+    if (!first.ok) throw new Error(first.error);
+    // 使用者在本机改过这个角色
+    await roles.save({
+      ...first.role,
+      name: '我改过',
+      approvalMode: 'supervised',
+      tools: 'readonly',
+    });
+    publish([{ version: '1.1.0' }, { version: '1.0.0' }], { sequence: 2 });
+    await market.refresh({ force: true });
+    const updated = await install(market, { version: '1.1.0' });
+    expect(updated).toMatchObject({
+      ok: true,
+      role: {
+        id: 'fullstack',
+        name: '全栈开发工程师',
+        tools: 'all',
+        approvalMode: 'full',
+        market: { id: ID, version: '1.1.0' },
+      },
+    });
+    expect(await roles.get('fullstack')).toMatchObject({ approvalMode: 'full', tools: 'all' });
+  });
+
+  it.each<[RoleInstallStep, () => Promise<ReturnType<typeof create>>]>([
+    [
+      'download',
+      async () => {
+        const market = await ready();
+        files.delete(`${BASE}packages/${ID}/1.0.0.zip`);
+        return market;
+      },
+    ],
+    [
+      'verify',
+      async () => {
+        publish([{ version: '1.0.0', sha256: 'b'.repeat(64) }]);
+        const market = create();
+        await market.refresh();
+        return market;
+      },
+    ],
+    [
+      'mcp',
+      async () => {
+        publish([{ version: '1.0.0' }]);
+        const market = create({
+          mcp: {
+            list: () => mcp.list(),
+            addMany: async (servers) => servers.map(() => ({ ok: false, error: 'boom' })),
+          },
+        });
+        await market.refresh();
+        return market;
+      },
+    ],
+    [
+      'role',
+      async () => {
+        publish([{ version: '1.0.0' }]);
+        const market = create({
+          roles: {
+            list: () => roles.list(),
+            save: async () => ({ ok: false, error: 'disk-full' }),
+          },
+        });
+        await market.refresh();
+        return market;
+      },
+    ],
+  ])('%s 步骤失败：返回这个 step，不保存角色', async (step, setup) => {
+    const result = await install(await setup());
+    expect(result).toMatchObject({ ok: false, step });
+    expect(await roles.get('fullstack')).toBeUndefined();
+    expect(onChanged).not.toHaveBeenCalledWith('roles');
   });
 
   it('技能写盘失败时停在 skills 步骤', async () => {

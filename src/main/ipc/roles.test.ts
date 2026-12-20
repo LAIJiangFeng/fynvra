@@ -130,6 +130,22 @@ describe('roles IPC', () => {
     expect(existsSync(join(mocks.userData, 'settings.json'))).toBe(false);
   });
 
+  it('save 保留 market：编辑从市场安装的角色后再保存，market 原样留下', async () => {
+    const installed: Role = {
+      ...tester,
+      id: 'market-dev',
+      market: { id: 'dev-3f9a1c', version: '1.0.0' },
+    };
+    expect(await invoke(IPC_CHANNELS.ROLES_SAVE, installed)).toEqual({ ok: true, role: installed });
+    const edited = { ...installed, name: '改过的名字', approvalMode: 'supervised' };
+    expect(await invoke(IPC_CHANNELS.ROLES_SAVE, edited)).toEqual({ ok: true, role: edited });
+    expect(JSON.parse(readFileSync(rolePath('market-dev'), 'utf8')).market).toEqual({
+      id: 'dev-3f9a1c',
+      version: '1.0.0',
+    });
+    expect(await invoke(IPC_CHANNELS.ROLES_GET, 'market-dev')).toEqual({ ok: true, role: edited });
+  });
+
   it('角色市场未配置：显示未开放，刷新 / 准备 / 安装都不发网络请求', async () => {
     const closed = { ok: true, state: { configured: false, roles: [] } };
     expect(await invoke(IPC_CHANNELS.ROLES_MARKET_STATE)).toEqual(closed);
