@@ -173,7 +173,7 @@ export const mainZhCN = {
     marketNoReadme: '这个版本没有说明文档',
     marketDownloadFailed: '下载失败：{error}',
     marketVerifyFailed: '校验失败：{error}',
-    marketInvalidManifest: '角色包不符合规范：{error}',
+    marketInvalidManifest: '角色包不符合规范',
     marketIdTaken: '本机已有 id 为「{id}」的角色，请换一个 id',
     marketUpdateIdMismatch: '这个角色已安装为「{id}」，更新时不能改 id',
     marketNotNewer: '已安装 {version}，只能更新到更高的版本',

@@ -13,7 +13,12 @@ import { createMcpRegistry, type McpRegistry } from '../mcp/mcpRegistry';
 import type { MarketHttpGet } from '../plugins/marketHttp';
 import { MarketHttpError } from '../plugins/marketHttp';
 import { createSkillRegistry, type SkillRegistry } from '../skills/skillRegistry';
-import { createRoleMarket, type PluginInstallOutcome, type RoleMarketDeps } from './roleMarket';
+import {
+  createRoleMarket,
+  type PluginInstallOutcome,
+  type RoleMarketDeps,
+  remoteSource,
+} from './roleMarket';
 
 const BASE = 'https://example.test/dist/';
 const ID = 'fullstack-dev-3f9a1c';
@@ -244,6 +249,21 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+describe('remoteSource', () => {
+  it.each([
+    ['git:https://github.com/x/y.git', 'https://github.com/x/y.git'],
+    ['git:https://github.com/x/y.git#v1', 'https://github.com/x/y.git@v1'],
+    [
+      'git:https://git.example.com/x/y.git#release/1.0',
+      'https://git.example.com/x/y.git@release/1.0',
+    ],
+    ['git:https://git.example.com/x/y.git#', 'https://git.example.com/x/y.git'],
+    ['npm:pi-foo@1.2.3', 'npm:pi-foo@1.2.3'],
+  ])('%s → %s', (source, expected) => {
+    expect(remoteSource(source)).toBe(expected);
+  });
+});
+
 describe('未开放', () => {
   it.each([
     ['公钥为空', { publicKeys: [] }],
@@ -419,9 +439,19 @@ describe('准备安装', () => {
       'skills/ghost/SKILL.md',
     ],
   ])('拒绝：%s', async (_label, spec, code) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const result = await prepared(spec);
+    const logged = warn.mock.calls.flat().join(' ');
+    warn.mockRestore();
     expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toContain(code);
+    const error = result.ok ? '' : result.error;
+    if (logged.includes('market package invalid')) {
+      // 包不合规：界面只给通用提示，逐条原因只进日志
+      expect(error).toBe('角色包不符合规范');
+      expect(logged).toContain(code);
+    } else {
+      expect(error).toContain(code);
+    }
   });
 
   it('拒绝撤回的版本', async () => {
@@ -577,6 +607,18 @@ describe('安装', () => {
     expect(await mcp.list()).toHaveLength(2);
   });
 
+  it('prepare 的暂存包供安装复用，安装结束（含失败）后释放', async () => {
+    const market = await ready();
+    const packageCalls = () => http.mock.calls.filter(([url]) => url.endsWith('.zip')).length;
+    expect((await market.prepare(target)).ok).toBe(true);
+    installRemote.mockResolvedValueOnce({ ok: false, error: 'boom' });
+    expect((await install(market)).ok).toBe(false);
+    expect(packageCalls()).toBe(1);
+    // 失败后已释放：再装会重新下载
+    expect((await install(market)).ok).toBe(true);
+    expect(packageCalls()).toBe(2);
+  });
+
   it('新建 stdio MCP 时写入使用者填的 env 值，只写声明过的键', async () => {
     const withEnv = manifest('1.0.0', (m) => {
       const servers = (m.role as { mcpServers: Array<Record<string, unknown>> }).mcpServers;
@@ -612,6 +654,24 @@ describe('安装', () => {
     expect(installRemote).not.toHaveBeenCalled();
     expect(installMarket).not.toHaveBeenCalled();
     expect(result.ok && result.role.pluginIds).toEqual(['foo', 'mine-npm', 'mine-git']);
+  });
+
+  it('git 来源的 #ref 转成 @ref 再安装，复用也按转换后的来源比对', async () => {
+    const withRef = (m: Record<string, unknown>) => {
+      (m.role as Record<string, unknown>).plugins = [
+        { source: 'git:https://git.example.com/a/pi-bar.git#v1.2' },
+        { source: 'git:https://github.com/example/pi-baz.git#main' },
+      ];
+    };
+    publish([{ version: '1.0.0', zip: roleZip('1.0.0', {}, manifest('1.0.0', withRef)) }]);
+    plugins.push(plugin('mine-baz', 'https://github.com/example/pi-baz.git@main'));
+    const market = create();
+    await market.refresh();
+    const result = await install(market);
+    expect(installRemote.mock.calls.map(([source]) => source)).toEqual([
+      'https://git.example.com/a/pi-bar.git@v1.2',
+    ]);
+    expect(result.ok && result.role.pluginIds).toContain('mine-baz');
   });
 
   it('更新会覆盖本机改动（审批档位、名称），保留本机 id', async () => {

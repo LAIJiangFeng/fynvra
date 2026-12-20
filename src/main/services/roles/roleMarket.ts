@@ -116,9 +116,25 @@ interface Staged {
 
 type Failure = { ok: false; error: string; step?: RoleInstallStep };
 
-/** `git:https://…` 交给现有添加流程时去掉 `git:`（Fynvra 的远程来源接受 https 地址） */
-function remoteSource(source: string): string {
-  return source.startsWith('git:') ? source.slice(4) : source;
+/** 包不合规：界面只给通用提示，逐条原因（英文）只进日志 */
+function invalidPackage(issues: Parameters<typeof formatRoleManifestIssues>[0]): Failure {
+  console.warn(`[roles] market package invalid: ${formatRoleManifestIssues(issues)}`);
+  return { ok: false, step: 'verify', error: translate('roles.marketInvalidManifest') };
+}
+
+/**
+ * `git:https://…[#ref]` 交给现有添加流程：去掉 `git:`，并把 `#ref` 改成 `@ref`。
+ * pi 的 parseGitUrl 对所有主机都先按路径里的第一个 `@` 拆出 ref（托管主机再拼成 `#ref` 交给
+ * hosted-git-info）；而非托管主机只认 `@ref`，`#ref` 会被忽略、装成默认分支。
+ * shortcut: 仓库路径本身含 `@` 时 pi 会拆错 ref，如有此类仓库再在契约里禁止路径含 `@`。
+ */
+export function remoteSource(source: string): string {
+  if (!source.startsWith('git:')) return source;
+  const url = source.slice(4);
+  const hash = url.indexOf('#');
+  if (hash < 0) return url;
+  const ref = url.slice(hash + 1);
+  return ref ? `${url.slice(0, hash)}@${ref}` : url.slice(0, hash);
 }
 
 /** 本机已装的同来源插件：market 按插件市场 id，npm / git 按登记的来源 */
@@ -367,6 +383,8 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
   ): Promise<{ ok: true; staged: Staged } | Failure> {
     const key = `${role.id}@${version.version}:${version.package.sha256}`;
     if (lastStaged?.key === key) return { ok: true, staged: lastStaged };
+    // 换了别的包：先释放上一次暂存的解压数据
+    lastStaged = null;
     let bytes: Uint8Array;
     try {
       bytes = await http(`${baseUrl}${version.package.path}`, { maxBytes: version.package.size });
@@ -402,15 +420,7 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
       return verifyFailed('manifest-invalid-json');
     }
     const checked = validateRoleManifest(raw);
-    if (!checked.ok) {
-      return {
-        ok: false,
-        step: 'verify',
-        error: translate('roles.marketInvalidManifest', {
-          error: formatRoleManifestIssues(checked.issues),
-        }),
-      };
-    }
+    if (!checked.ok) return invalidPackage(checked.issues);
     const { manifest } = checked;
     if (manifest.id !== role.id || manifest.version !== version.version) {
       return verifyFailed('manifest-mismatch');
@@ -419,15 +429,7 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
       manifest.role.skills,
       entries.map((entry) => ({ segments: entry.segments, size: entry.data?.length ?? null }))
     );
-    if (issues.length > 0) {
-      return {
-        ok: false,
-        step: 'verify',
-        error: translate('roles.marketInvalidManifest', {
-          error: formatRoleManifestIssues(issues),
-        }),
-      };
-    }
+    if (issues.length > 0) return invalidPackage(issues);
     lastStaged = { key, manifest, entries };
     return { ok: true, staged: lastStaged };
   }
@@ -792,7 +794,6 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
       return roleFail(errorCode(error));
     }
     if (!saved.ok) return roleFail(saved.error);
-    lastStaged = null;
     deps.onChanged('roles');
     return { ok: true, role: saved.role };
   }
@@ -803,7 +804,12 @@ export function createRoleMarket(deps: RoleMarketDeps): RoleMarket {
     readme,
     prepare,
     install(input) {
-      const run = installTail.then(() => doInstall(input));
+      // 安装结束（成功或失败）都释放暂存的包
+      const run = installTail.then(() =>
+        doInstall(input).finally(() => {
+          lastStaged = null;
+        })
+      );
       // 前一个失败不能卡住队列
       installTail = run.catch(() => undefined);
       return run;

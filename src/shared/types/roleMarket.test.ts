@@ -226,6 +226,8 @@ describe('validateRoleManifest', () => {
     ['id 不是市场 id', (m) => (m.id = 'fullstack-dev'), 'id'],
     ['version 非法', (m) => (m.version = '1.0'), 'version'],
     ['name 为空', (m) => (m.name = ''), 'name'],
+    ['name 全是空白', (m) => (m.name = ' \t '), 'name'],
+    ['author 全是空白', (m) => (m.author = '   '), 'author'],
     ['name 超过 60', (m) => (m.name = 'x'.repeat(61)), 'name'],
     ['description 超过 1000', (m) => (m.description = 'x'.repeat(1001)), 'description'],
     ['author 为空', (m) => (m.author = ''), 'author'],

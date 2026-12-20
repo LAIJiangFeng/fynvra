@@ -400,6 +400,11 @@ export function validateRoleManifest(raw: unknown): RoleManifestResult {
   const description =
     record.description === undefined ? '' : checkText(issues, record, 'description', 0, 1000);
   const author = checkText(issues, record, 'author', 1, 100);
+  // 全是空白的 name / author 会在保存角色时被 parseRole 拒绝，提前在这里拦下
+  if (name !== '' && name.trim() === '') issues.add('name', 'must not be blank');
+  if (author !== '' && author.trim() === '') {
+    issues.add('author', 'must not be blank');
+  }
   const changelog =
     record.changelog === undefined ? '' : checkText(issues, record, 'changelog', 0, 2000);
 

@@ -193,7 +193,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     marketNoReadme: 'This version has no README',
     marketDownloadFailed: 'Download failed: {error}',
     marketVerifyFailed: 'Verification failed: {error}',
-    marketInvalidManifest: 'The role package does not follow the contract: {error}',
+    marketInvalidManifest: 'The role package does not follow the contract',
     marketIdTaken: 'A role with id "{id}" already exists. Choose another id',
     marketUpdateIdMismatch: 'This role is installed as "{id}". The id cannot change on update',
     marketNotNewer: '{version} is installed. You can only update to a newer version',
