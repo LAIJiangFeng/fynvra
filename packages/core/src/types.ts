@@ -91,6 +91,20 @@ export interface SessionBotRef {
   chat?: { pluginId: string; chatId: string };
 }
 
+/** 预设 Bot 头像 id。 */
+export type BotAvatarPresetId =
+  | 'assistant'
+  | 'conductor'
+  | 'builder'
+  | 'reviewer'
+  | 'tester'
+  | 'guardian';
+
+/** Bot 头像：Fynvra 预设小精灵，或上传后经 Main 重编码的 PNG data URL。 */
+export type BotAvatar =
+  | { kind: 'preset'; id: BotAvatarPresetId; color: string }
+  | { kind: 'image'; dataUrl: string; color: string };
+
 /** Bot：名称 + 角色 + 工作区；能力全部来自角色。`builtin` 只有内置小助理有。 */
 export interface Bot {
   id: string;
@@ -99,6 +113,8 @@ export interface Bot {
   roleId: string;
   /** 没有工作区时不能开会话（小助理不接群消息）。 */
   workspaceId?: string;
+  /** 头像；缺省时由 `defaultBotAvatar` 按 Bot 推导。 */
+  avatar?: BotAvatar;
   builtin?: true;
 }
 

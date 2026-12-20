@@ -1,3 +1,4 @@
+import { MAX_BOT_AVATAR_DATA_URL_CHARS } from '@fynvra/core';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
 import type { BotService } from '../services/bots/service';
@@ -44,14 +45,24 @@ describe('bots IPC', () => {
       name: ' Docs ',
       roleId: 'worker',
       workspaceId: 'ws-1',
+      avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
     });
     expect(service.create).toHaveBeenCalledWith({
       name: 'Docs',
       roleId: 'worker',
       workspaceId: 'ws-1',
+      avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
     });
-    await invoke(IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: null });
-    expect(service.update).toHaveBeenCalledWith({ id: 'assistant', workspaceId: null });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'assistant',
+      workspaceId: null,
+      avatar: null,
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'assistant',
+      workspaceId: null,
+      avatar: null,
+    });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
     await invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g', active: false });
@@ -75,9 +86,53 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', avatar: null }],
+      [
+        IPC_CHANNELS.BOTS_CREATE,
+        { name: 'a', roleId: 'worker', avatar: { kind: 'preset', id: 'bad', color: '#26262E' } },
+      ],
+      [
+        IPC_CHANNELS.BOTS_CREATE,
+        { name: 'a', roleId: 'worker', avatar: { kind: 'preset', id: 'assistant', color: 'red' } },
+      ],
+      [
+        IPC_CHANNELS.BOTS_CREATE,
+        {
+          name: 'a',
+          roleId: 'worker',
+          avatar: { kind: 'preset', id: 'assistant', color: '#26262E', extra: 1 },
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_CREATE,
+        {
+          name: 'a',
+          roleId: 'worker',
+          avatar: { kind: 'image', dataUrl: 'data:image/jpeg;base64,AAAA', color: '#26262E' },
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_CREATE,
+        {
+          name: 'a',
+          roleId: 'worker',
+          avatar: {
+            kind: 'image',
+            dataUrl: `data:image/png;base64,${'a'.repeat(MAX_BOT_AVATAR_DATA_URL_CHARS)}`,
+            color: '#26262E',
+          },
+        },
+      ],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        {
+          id: 'assistant',
+          avatar: { kind: 'image', dataUrl: 'data:image/png;base64,', color: '#26262E' },
+        },
+      ],
       [IPC_CHANNELS.BOTS_REMOVE, 'bot-1'],
       [IPC_CHANNELS.BOTS_REMOVE, { id: 'a/b' }],
       [IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g' }],

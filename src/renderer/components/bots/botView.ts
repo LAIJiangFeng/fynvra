@@ -1,5 +1,13 @@
 // Bot 分区的纯逻辑：会话按 Bot 分组 / 过滤、群会话判断、表单校验与按钮可用状态。不 import 组件与 window。
-import { type Bot, type BotChat, normalizeBotName } from '@fynvra/core';
+import {
+  BOT_AVATAR_PRESETS,
+  type Bot,
+  type BotAvatar,
+  type BotChat,
+  normalizeBotName,
+  resolveBotAvatar,
+  sameBotAvatar,
+} from '@fynvra/core';
 import type { BotUpdateInput } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 
@@ -74,11 +82,18 @@ export function canApplyRole(bot: Pick<Bot, 'roleId'>, roleId: string): boolean 
   return bot.roleId !== roleId;
 }
 
-/** 新建 / 编辑表单；空字符串表示没选 */
+/** 新建 / 编辑表单；workspaceId 空字符串表示没选 */
 export interface BotForm {
   name: string;
   roleId: string;
   workspaceId: string;
+  avatar?: BotAvatar | null;
+}
+
+/** 在预设头像列表中按步长循环切换下标 */
+export function stepBotAvatarPreset(index: number, delta: -1 | 1): number {
+  const count = BOT_AVATAR_PRESETS.length;
+  return (((index + delta) % count) + count) % count;
 }
 
 /** 表单能否提交：名称 1–40 字符、选了角色；新建时工作区必选 */
@@ -98,5 +113,10 @@ export function botUpdateInput(bot: Bot, form: BotForm): BotUpdateInput | null {
   if (form.roleId && form.roleId !== bot.roleId) input.roleId = form.roleId;
   if (form.workspaceId !== (bot.workspaceId ?? ''))
     input.workspaceId = form.workspaceId === '' ? null : form.workspaceId;
+  if (form.avatar === null) {
+    if (bot.avatar !== undefined) input.avatar = null;
+  } else if (form.avatar !== undefined && !sameBotAvatar(form.avatar, resolveBotAvatar(bot))) {
+    input.avatar = form.avatar;
+  }
   return Object.keys(input).length > 1 ? input : null;
 }

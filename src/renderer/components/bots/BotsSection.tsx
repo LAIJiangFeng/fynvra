@@ -1,7 +1,6 @@
 import type { Bot, BotChat } from '@fynvra/core';
 import type { SessionSummary } from '@shared/types/chat';
 import {
-  Bot as BotIcon,
   ChevronRight,
   Ellipsis,
   MessageSquarePlus,
@@ -30,6 +29,7 @@ import { callBots, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
+import { BotAvatar } from './BotAvatar';
 import { BotDialog } from './BotDialog';
 import { BotGroupsDialog } from './BotGroupsDialog';
 import {
@@ -234,7 +234,7 @@ function BotItem({
           onClick={() => void open(false)}
           className="flex w-full items-center gap-2.5 rounded-md py-1.5 pr-2 pl-6 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          <BotIcon className="size-5 shrink-0 text-muted-foreground" />
+          <BotAvatar bot={bot} className="size-8 rounded-lg" />
           <span className="min-w-0 flex-1 pr-6">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate font-medium">{bot.name}</span>

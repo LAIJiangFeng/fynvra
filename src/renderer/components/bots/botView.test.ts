@@ -1,4 +1,4 @@
-import type { Bot } from '@fynvra/core';
+import { BOT_AVATAR_COLORS, BOT_AVATAR_PRESETS, type Bot } from '@fynvra/core';
 import { parseBotUpdateInput } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   isGroupSession,
   knownBotIds,
   sessionsOfBot,
+  stepBotAvatarPreset,
   unloadedWorkspaceIds,
   workspaceSessions,
 } from './botView';
@@ -170,5 +171,28 @@ describe('按钮与表单', () => {
       expect(input).not.toBeNull();
       expect(parseBotUpdateInput(input)).toEqual(input);
     }
+  });
+
+  it('预设头像下标支持左右循环切换，编辑时头像未变不提交、变更时通过收窄', () => {
+    expect(stepBotAvatarPreset(0, -1)).toBe(BOT_AVATAR_PRESETS.length - 1);
+    expect(stepBotAvatarPreset(BOT_AVATAR_PRESETS.length - 1, 1)).toBe(0);
+
+    const same = {
+      name: '小助理',
+      roleId: 'general',
+      workspaceId: '',
+      avatar: { kind: 'preset' as const, id: 'assistant' as const, color: BOT_AVATAR_COLORS[0] },
+    };
+    expect(botUpdateInput(assistant, same)).toBeNull();
+
+    const changed = botUpdateInput(assistant, {
+      ...same,
+      avatar: { kind: 'preset', id: 'conductor', color: '#26262E' },
+    });
+    expect(changed).toEqual({
+      id: 'assistant',
+      avatar: { kind: 'preset', id: 'conductor', color: '#26262E' },
+    });
+    expect(parseBotUpdateInput(changed)).toEqual(changed);
   });
 });

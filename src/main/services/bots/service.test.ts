@@ -51,6 +51,8 @@ function setup(
     autoReply?: (text: string) => string;
     /** 进程内文档抽取器（文本附件不会调到）；缺省走生产的隔离抽取 */
     attachmentExtractors?: ChatFileExtractors;
+    /** 上传头像图片重编码处理函数 */
+    normalizeAvatarImage?: (dataUrl: string) => string | null;
   } = {}
 ) {
   const sessions: (SessionSummary & { bot?: SessionBotRef })[] = [];
@@ -185,6 +187,7 @@ function setup(
     unarchive,
     now: () => clock.now,
     ...(options.attachmentExtractors ? { attachmentExtractors: options.attachmentExtractors } : {}),
+    ...(options.normalizeAvatarImage ? { normalizeAvatarImage: options.normalizeAvatarImage } : {}),
   });
   return {
     service,
@@ -1364,5 +1367,46 @@ describe('bots.json', () => {
     ]);
     expect(view.chats).toHaveLength(1);
     expect(view.candidates).toEqual([]);
+  });
+
+  it('保存上传头像时会调用注入的重编码函数，失败则拒绝且不写盘；update 传 null 可恢复默认', async () => {
+    const rawDataUrl = 'data:image/png;base64,RAW';
+    const reencodedDataUrl = 'data:image/png;base64,REENCODED';
+    const normalizeAvatarImage = vi.fn((dataUrl: string) =>
+      dataUrl === rawDataUrl ? reencodedDataUrl : null
+    );
+    const t = setup({ normalizeAvatarImage });
+
+    const created = await t.service.create({
+      name: 'Pic',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      avatar: { kind: 'image', dataUrl: rawDataUrl, color: '#26262E' },
+    });
+    expect(normalizeAvatarImage).toHaveBeenCalledWith(rawDataUrl);
+    expect(created).toMatchObject({
+      ok: true,
+      bot: {
+        name: 'Pic',
+        avatar: { kind: 'image', dataUrl: reencodedDataUrl, color: '#26262E' },
+      },
+    });
+    const id = created.ok ? created.bot.id : '';
+
+    // 重编码失败时拒绝修改，原头像保留
+    const bad = await t.service.update({
+      id,
+      avatar: { kind: 'image', dataUrl: 'data:image/png;base64,TOO_BIG', color: '#EDE7FF' },
+    });
+    expect(bad).toMatchObject({ ok: false });
+    expect((await t.service.view()).bots[0]?.avatar).toEqual({
+      kind: 'image',
+      dataUrl: reencodedDataUrl,
+      color: '#26262E',
+    });
+
+    // update 传 null 清除 avatar（恢复默认）
+    expect(await t.service.update({ id, avatar: null })).toMatchObject({ ok: true });
+    expect((await t.service.view()).bots[0]).not.toHaveProperty('avatar');
   });
 });

@@ -2101,6 +2101,17 @@ export const zhCN = {
       create: '创建',
       save: '保存',
     },
+    avatar: {
+      label: '头像',
+      change: '换头像',
+      prev: '上一个',
+      next: '下一个',
+      color: '背景色',
+      colorOption: '背景色 {color}',
+      upload: '上传图片',
+      readFailed: '图片无法读取',
+      tooLarge: '图片不能超过 5 MB',
+    },
     groupPanel: {
       title: '小助理的群',
       connectors: '连接器',

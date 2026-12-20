@@ -2182,6 +2182,17 @@ export const en: MessagesShape<typeof zhCN> = {
       create: 'Create',
       save: 'Save',
     },
+    avatar: {
+      label: 'Avatar',
+      change: 'Change avatar',
+      prev: 'Previous',
+      next: 'Next',
+      color: 'Background color',
+      colorOption: 'Background color {color}',
+      upload: 'Upload image',
+      readFailed: 'Image could not be read',
+      tooLarge: 'Image must be 5 MB or smaller',
+    },
     groupPanel: {
       title: 'Assistant groups',
       connectors: 'Connectors',
