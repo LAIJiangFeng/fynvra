@@ -3,7 +3,8 @@ import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionsApi } from '../../lib/api/sessions';
 import { createSessionsStore, type SessionsState } from '../../stores/sessions/createSessionsStore';
-import { knownBotIds, sessionsOfBot, workspaceSessions } from './botView';
+import { findSession } from '../../stores/sessions/selectors';
+import { isGroupSession, knownBotIds, sessionsOfBot, workspaceSessions } from './botView';
 
 const WS = 'ws';
 const assistant: Bot = {
@@ -32,7 +33,7 @@ function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummar
   };
 }
 
-/** 只实现用到的 list / archive，行为同 Main：归档后带 archivedAt */
+/** 只实现用到的 list / archive / unarchive，行为同 Main：归档后带 archivedAt，恢复后去掉 */
 function setup(initial: SessionSummary[]) {
   let sessions = initial;
   const api = {
@@ -46,6 +47,13 @@ function setup(initial: SessionSummary[]) {
       const archived = { ...current, archivedAt: 50 };
       sessions = sessions.map((item) => (item.id === sessionId ? archived : item));
       return { ok: true as const, session: archived };
+    }),
+    unarchive: vi.fn(async (sessionId: string) => {
+      const current = sessions.find((item) => item.id === sessionId);
+      if (!current) return { ok: false as const, error: '会话不存在' };
+      const { archivedAt: _archivedAt, ...restored } = { ...current, updatedAt: 60 };
+      sessions = sessions.map((item) => (item.id === sessionId ? restored : item));
+      return { ok: true as const, session: restored };
     }),
   };
   const store = createSessionsStore(api as unknown as SessionsApi, {
@@ -113,5 +121,50 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
     await store.getState().loadSessions(WS);
 
     expect(findable(store.getState(), 'mine')).toBe(true);
+  });
+
+  it('「归档闲置会话」照常归档 Bot 已删除的会话：它在工作区列表里看得见', async () => {
+    const { api, store } = setup([
+      session('plain'),
+      session('orphan', { bot: { id: 'gone' } }),
+      session('mine', { bot: { id: custom.id } }),
+    ]);
+    await store.getState().loadSessions(WS);
+    const visible = workspaceSessions(store.getState().sessionsByWorkspace[WS] ?? [], botIds);
+    await store.getState().archiveIdleSessions(
+      WS,
+      visible.map((item) => item.id)
+    );
+
+    expect(api.archive.mock.calls.map(([id]) => id).sort()).toEqual(['orphan', 'plain']);
+    expect((store.getState().archivedByWorkspace[WS] ?? []).map((item) => item.id).sort()).toEqual([
+      'orphan',
+      'plain',
+    ]);
+  });
+
+  it('已归档的 Bot 会话取消归档后回到 Bot 分区，不在工作区列表里重复；群会话归档前后都只读', async () => {
+    const chat = { pluginId: 'p', chatId: 'c' };
+    const { store } = setup([
+      session('mine', { bot: { id: custom.id }, archivedAt: 30 }),
+      session('group', { bot: { id: assistant.id, chat }, archivedAt: 30 }),
+    ]);
+    await store.getState().loadSessions(WS);
+    expect(sessionsOfBot(store.getState().sessionsByWorkspace, custom.id)).toEqual([]);
+    expect(isGroupSession(findSession(store.getState(), 'group'))).toBe(true);
+
+    await store.getState().unarchiveSession('mine');
+    await store.getState().unarchiveSession('group');
+
+    const state = store.getState();
+    expect(sessionsOfBot(state.sessionsByWorkspace, custom.id).map((item) => item.id)).toEqual([
+      'mine',
+    ]);
+    expect(sessionsOfBot(state.sessionsByWorkspace, assistant.id).map((item) => item.id)).toEqual([
+      'group',
+    ]);
+    expect(workspaceSessions(state.sessionsByWorkspace[WS] ?? [], botIds)).toEqual([]);
+    expect(state.archivedByWorkspace[WS]).toEqual([]);
+    expect(isGroupSession(findSession(state, 'group'))).toBe(true);
   });
 });
