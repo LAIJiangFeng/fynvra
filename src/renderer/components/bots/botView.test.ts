@@ -4,10 +4,13 @@ import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import {
   botFormValid,
+  botIdOfSession,
   botUpdateInput,
   canApplyRole,
   canRemoveBot,
+  filterVisibleWorkspaces,
   groupChatTitle,
+  initialBotWorkspaceId,
   isGroupSession,
   knownBotIds,
   sessionsOfBot,
@@ -124,14 +127,65 @@ describe('按钮与表单', () => {
     expect(canApplyRole(custom, 'general')).toBe(true);
   });
 
-  it('新建时名称、角色、工作区都要有；编辑时工作区可空', () => {
+  it('自建 Bot 与新建默认允许不绑真实工作区；内置小助理必须选真实工作区', () => {
     const form = { name: ' 小助理 ', roleId: 'general', workspaceId: 'ws' };
-    expect(botFormValid(form, true)).toBe(true);
-    expect(botFormValid({ ...form, workspaceId: '' }, true)).toBe(false);
+    expect(botFormValid(form, false)).toBe(true);
     expect(botFormValid({ ...form, workspaceId: '' }, false)).toBe(true);
+    expect(botFormValid({ ...form, workspaceId: '' }, true)).toBe(false);
+    expect(botFormValid(form, true)).toBe(true);
     expect(botFormValid({ ...form, name: '   ' }, false)).toBe(false);
     expect(botFormValid({ ...form, name: 'x'.repeat(41) }, false)).toBe(false);
     expect(botFormValid({ ...form, roleId: '' }, false)).toBe(false);
+  });
+
+  it('过滤可见工作区：排除 hidden，支持按名称与路径不区分大小写搜索', () => {
+    const list = [
+      { id: 'ws-1', name: 'Fynvra', displayPath: '~/code/fynvra', vcs: 'git' as const },
+      {
+        id: 'ws-hidden',
+        name: 'SoloBot',
+        displayPath: '/userData/bots/b1',
+        vcs: 'none' as const,
+        hidden: true as const,
+      },
+      { id: 'ws-2', name: 'Notes', displayPath: '~/docs/notes', vcs: 'none' as const },
+    ];
+    expect(filterVisibleWorkspaces(list).map((item) => item.id)).toEqual(['ws-1', 'ws-2']);
+    expect(filterVisibleWorkspaces(list, 'fyn').map((item) => item.id)).toEqual(['ws-1']);
+    expect(filterVisibleWorkspaces(list, 'DOCS').map((item) => item.id)).toEqual(['ws-2']);
+    expect(filterVisibleWorkspaces(list, 'SoloBot')).toEqual([]);
+  });
+
+  it('独立 Bot 的编辑初始值与提交增量：hidden 工作区映射为空串，不改工作区不传 workspaceId', () => {
+    const workspaces = [{ id: 'ws-hidden', hidden: true as const }, { id: 'ws-real' }];
+    const standaloneBot: Bot = {
+      id: 'b2',
+      name: 'Solo',
+      roleId: 'worker',
+      workspaceId: 'ws-hidden',
+    };
+    expect(initialBotWorkspaceId(standaloneBot, workspaces)).toBe('');
+    expect(initialBotWorkspaceId(custom, workspaces)).toBe('ws');
+
+    const base = { name: 'Solo', roleId: 'worker', workspaceId: '' };
+    expect(botUpdateInput(standaloneBot, base, workspaces)).toBeNull();
+    expect(botUpdateInput(standaloneBot, { ...base, name: 'Solo 2' }, workspaces)).toEqual({
+      id: 'b2',
+      name: 'Solo 2',
+    });
+    expect(botUpdateInput(standaloneBot, { ...base, workspaceId: 'ws-real' }, workspaces)).toEqual({
+      id: 'b2',
+      workspaceId: 'ws-real',
+    });
+  });
+
+  it('botIdOfSession：识别仍存在的 Bot 会话（Bot 列表未加载前也先识别，已删 Bot 回退 undefined）', () => {
+    const botSession = session('s-bot', { bot: { id: 'b1' } });
+    expect(botIdOfSession(botSession, [custom])).toBe('b1');
+    expect(botIdOfSession(botSession, null)).toBe('b1');
+    expect(botIdOfSession(botSession, [assistant])).toBeUndefined();
+    expect(botIdOfSession(session('plain'), [custom])).toBeUndefined();
+    expect(botIdOfSession(undefined, [custom])).toBeUndefined();
   });
 
   it('名称按去掉首尾空白后的长度算：1 和 40 个字符可以，0 和 41 个不行', () => {

@@ -13,7 +13,7 @@ const data = vi.hoisted(() => ({
   view: null as BotsView | null,
   sectionOpen: true,
   expanded: {} as Record<string, boolean>,
-  workspaces: [] as Array<{ id: string; name: string }>,
+  workspaces: [] as Array<{ id: string; name: string; hidden?: true }>,
   lists: {} as Record<string, SessionSummary[]>,
   botIds: null as ReadonlySet<string> | null,
   loadSessions: vi.fn(async (_workspaceId: string) => {}),
@@ -44,7 +44,7 @@ vi.mock('@/stores/bots', () => {
   });
   const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
   useBotsStore.getState = state;
-  return { useBotsStore, callBots: vi.fn() };
+  return { useBotsStore, callBots: vi.fn(), startBotSession: vi.fn(async () => true) };
 });
 vi.mock('@/stores/roles', () => {
   const state = { roles: [{ id: 'general', name: '通用' }], loaded: true };
@@ -134,6 +134,17 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
     expect(render([{ ...assistant, workspaceId: 'ws' }, custom])).not.toContain(HINT);
   });
 
+  it('独立 Bot（hidden 工作区或尚无 workspaceId 的旧自建 Bot）副标题显示「独立」，不显示私有目录名', () => {
+    expect(render([custom])).toContain('通用 · 独立');
+    data.workspaces = [
+      { id: 'ws', name: 'repo' },
+      { id: 'ws-private', name: 'secret-private-dir-name', hidden: true },
+    ];
+    const html = render([{ ...custom, workspaceId: 'ws-private' }]);
+    expect(html).toContain('通用 · 独立');
+    expect(html).not.toContain('secret-private-dir-name');
+  });
+
   it('左栏 Bot 条目显示圆角头像与对应背景色', () => {
     const html = render([
       assistant,
@@ -207,11 +218,11 @@ describe('Bot 分区：展开后的会话', () => {
     render([custom], [], Fresh);
     expect(data.loadSessions).not.toHaveBeenCalled();
 
-    // 读到后补加载没加载过的；已加载过的 ws 不重拉
+    // 读到后补加载没加载过的（含 hidden 私有工作区）；已加载过的 ws 不重拉
     data.workspaces = [
       { id: 'ws', name: 'repo' },
       { id: 'old', name: 'old' },
-      { id: 'other', name: 'other' },
+      { id: 'other', name: 'other', hidden: true },
     ];
     render([custom], [], Fresh);
     expect([loads('ws'), loads('old'), loads('other')]).toEqual([0, 1, 1]);

@@ -18,7 +18,7 @@ const workspace = (id: string): WorkspaceSummary => ({
   vcs: 'git',
 });
 
-async function setup() {
+async function setup(extraSessionsApi?: Record<string, unknown>) {
   let workspaces = ['a', 'b', 'c'].map(workspace);
   const api = {
     list: vi.fn(async () => ({ ok: true as const, workspaces })),
@@ -48,14 +48,29 @@ async function setup() {
   } satisfies Pick<WorkspaceUiApi, 'selection' | 'load' | 'save'>;
   const confirm = mocks.confirm;
   confirm.mockReset().mockResolvedValue(true);
+  const fynvra = {
+    workspaceUi,
+    workspaces: api,
+    notifications: { onFocusSession: vi.fn(), setViewing: vi.fn() },
+    ...(extraSessionsApi
+      ? {
+          sessions: {
+            list: vi.fn(async () => ({ ok: true as const, sessions: [] })),
+            history: vi.fn(async () => ({ ok: true as const, messages: [] })),
+            onEvent: vi.fn(() => () => {}),
+            onSessionsChanged: vi.fn(() => () => {}),
+            onApprovalRequest: vi.fn(() => () => {}),
+            ...extraSessionsApi,
+          },
+        }
+      : {}),
+  };
   vi.stubGlobal('window', {
     addEventListener: vi.fn(),
-    fynvra: {
-      workspaceUi,
-      workspaces: api,
-      notifications: { onFocusSession: vi.fn(), setViewing: vi.fn() },
-    },
+    fynvra,
   });
+  // getSessionsApi 从 globalThis.fynvra 读桥接：只有传了 extraSessionsApi 时才替换内存 mock
+  if (extraSessionsApi) vi.stubGlobal('fynvra', fynvra);
   const { useWorkspacesStore: store } = await import('./workspaces');
   await store.getState().refresh();
   return { store, api, workspaceUi, confirm };
@@ -163,5 +178,50 @@ describe('工作区独立展开', () => {
     await store.getState().remove('new');
     expect(store.getState().expandedWorkspaces).toEqual({ b: true });
     expect(store.getState().selectedId).toBeNull();
+  });
+
+  it('add({ select: false }) 挂入项目后只刷新列表并返回工作区，不在侧栏选中或展开', async () => {
+    const { store } = await setup();
+    store.getState().select('a');
+    const added = await store.getState().add({ select: false });
+    expect(added?.id).toBe('new');
+    expect(store.getState().workspaces.some((item) => item.id === 'new')).toBe(true);
+    expect(store.getState().selectedId).toBe('a');
+    expect(store.getState().expandedWorkspaces).toEqual({ a: true });
+  });
+
+  it('选中 Bot 会话时切工作区上下文，但不展开该工作区的会话列表（refresh 也不意外展开）', async () => {
+    const botSession = {
+      id: 'bot-s1',
+      workspaceId: 'b',
+      roleId: 'worker',
+      title: 'Bot chat',
+      cwd: '/b',
+      status: 'idle' as const,
+      createdAt: 1,
+      updatedAt: 1,
+      approvalMode: 'auto-edits' as const,
+      bot: { id: 'b1' },
+    };
+    const { store } = await setup({
+      list: vi.fn(async (workspaceId: string) => ({
+        ok: true as const,
+        sessions: workspaceId === 'b' ? [botSession] : [],
+      })),
+    });
+    const { useSessionsStore: sessions } = await import('./sessions');
+    store.getState().select('a');
+    expect(store.getState().expandedWorkspaces).toEqual({ a: true });
+
+    await sessions.getState().loadSessions('b');
+    await sessions.getState().selectSession(botSession.id, 'b');
+
+    expect(store.getState().selectedId).toBe('b');
+    expect(store.getState().expandedWorkspaces).toEqual({ a: true });
+    expect(store.getState().expandedWorkspaces.b).toBeUndefined();
+
+    // 刷新工作区列表后仍不展开 b
+    await store.getState().refresh();
+    expect(store.getState().expandedWorkspaces).toEqual({ a: true });
   });
 });

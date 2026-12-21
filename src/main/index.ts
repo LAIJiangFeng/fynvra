@@ -26,7 +26,7 @@ import {
   getSessionStore,
 } from './ipc/sessions';
 import { getSettingsFile } from './ipc/settings';
-import { getWorkspaceService } from './ipc/workspaces';
+import { getWorkspaceService, removeWorkspaceEntry } from './ipc/workspaces';
 import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/workspaceUi';
 import { connectOrchestration } from './services/agentHost/connectOrchestration';
 import { installCoordinatorWake } from './services/agentHost/coordinatorWake';
@@ -234,11 +234,19 @@ if (!app.requestSingleInstanceLock()) {
           worktreesRoot,
         });
       // Bot：自建 Bot 的桌面会话，以及连接器插件交来的群消息（只由内置小助理处理）
+      const workspaceService = getWorkspaceService();
       const botService = createBotService({
         store: createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') }),
         agentHost,
         sessions: () => getSessionStore().all(),
-        workspaces: getWorkspaceService(),
+        workspaces: {
+          get: (id) => workspaceService.get(id),
+          ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+          removeForBot: async (botId) => {
+            const workspace = workspaceService.findByBotId(botId);
+            if (workspace) await removeWorkspaceEntry(workspace.id);
+          },
+        },
         roles: getRoleStore(),
         connectors: async () =>
           (await getAppPluginService().list())

@@ -1,5 +1,4 @@
 import type { Bot, BotChat } from '@fynvra/core';
-import type { SessionSummary } from '@shared/types/chat';
 import {
   ChevronRight,
   Ellipsis,
@@ -25,7 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
-import { callBots, useBotsStore } from '@/stores/bots';
+import { callBots, startBotSession, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
@@ -139,13 +138,6 @@ export function BotsSection() {
   );
 }
 
-/** 打开 Bot 返回的会话：先拉一次所属工作区的列表，再按现有会话列表的方式选中 */
-async function showSession(session: SessionSummary): Promise<void> {
-  const sessions = useSessionsStore.getState();
-  await sessions.loadSessions(session.workspaceId);
-  await sessions.selectSession(session.id, session.workspaceId);
-}
-
 function BotItem({
   bot,
   chats,
@@ -157,22 +149,29 @@ function BotItem({
   onEdit: () => void;
   onGroups: () => void;
 }) {
+  const t = useT();
   const expanded = useBotsStore((state) => state.expanded[bot.id] === true);
   const toggle = useBotsStore((state) => state.toggle);
   const roleName = useRolesStore(
     (state) => state.roles.find((role) => role.id === bot.roleId)?.name
   );
   const rolesLoaded = useRolesStore((state) => state.loaded);
-  const workspaceName = useWorkspacesStore(
-    (state) => state.workspaces.find((workspace) => workspace.id === bot.workspaceId)?.name
+  const workspace = useWorkspacesStore((state) =>
+    bot.workspaceId ? state.workspaces.find((item) => item.id === bot.workspaceId) : undefined
   );
+  const workspaceLabel = workspace
+    ? workspace.hidden
+      ? t('bots.standalone')
+      : workspace.name
+    : !bot.builtin && !bot.workspaceId
+      ? t('bots.standalone')
+      : undefined;
   const lists = useSessionsStore((state) => state.sessionsByWorkspace);
   const sessions = useMemo(
     () => (expanded ? sessionsOfBot(lists, bot.id) : []),
     [expanded, lists, bot.id]
   );
   const [busy, setBusy] = useState(false);
-  const t = useT();
 
   // 展开时拉一次 Bot 所在工作区的会话（Bot 数据变了也重拉，群会话可能刚建出来）
   useEffect(() => {
@@ -182,22 +181,17 @@ function BotItem({
   const open = async (fresh: boolean) => {
     if (busy) return;
     setBusy(true);
-    const result = await callBots((api) =>
-      fresh ? api.newSession(bot.id) : api.openSession(bot.id)
-    );
-    setBusy(false);
-    if (!result.ok) {
-      notifyBot('error', t('bots.openFailed'), result.error);
-      return;
+    try {
+      await startBotSession(bot.id, { fresh });
+    } finally {
+      setBusy(false);
     }
-    toggle(bot.id, true);
-    await showSession(result.session);
   };
 
   const remove = async () => {
     const confirmed = await confirmDialog({
       message: t('bots.removeConfirm', { name: bot.name }),
-      detail: t('bots.removeDetail'),
+      detail: workspace?.hidden ? t('bots.removeStandaloneDetail') : t('bots.removeDetail'),
       confirmLabel: t('bots.remove'),
       destructive: true,
     });
@@ -207,7 +201,7 @@ function BotItem({
     void useBotsStore.getState().refresh();
   };
 
-  const subtitle = [roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId), workspaceName]
+  const subtitle = [roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId), workspaceLabel]
     .filter(Boolean)
     .join(' · ');
 

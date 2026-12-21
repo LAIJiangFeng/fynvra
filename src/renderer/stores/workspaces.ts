@@ -25,11 +25,11 @@ export interface WorkspacesState {
   openIn(workspaceId: string, appId: string): Promise<void>;
   copy(workspaceId: string, what: WorkspaceCopyKind): Promise<void>;
   refresh(): Promise<void>;
-  /** Main 弹出目录选择框；挂入成功后选中该工作区（展开它的会话列表） */
-  add(): Promise<void>;
+  /** Main 弹出目录选择框；默认挂入成功后选中该工作区（展开它的会话列表），传 `{ select: false }` 只挂入不选中 */
+  add(options?: { select?: boolean }): Promise<WorkspaceSummary | null>;
   remove(id: string): Promise<void>;
-  /** 选中工作区并展开它的会话列表 */
-  select(id: string): void;
+  /** 选中工作区；默认同时展开它的会话列表，传 `{ expand: false }` 只设选中不展开 */
+  select(id: string, options?: { expand?: boolean }): void;
   /** 独立折叠 / 展开工作区的会话列表，不改变选中 */
   toggleSessions(workspaceId: string): void;
   /** 展开选中工作区的会话列表（快捷键要用列表里的按钮时） */
@@ -106,11 +106,7 @@ export const useWorkspacesStore = create<WorkspacesState>()((set, get) => ({
         workspaces: result.workspaces,
         expandedWorkspaces: Object.fromEntries(
           result.workspaces
-            .filter(
-              (workspace) =>
-                Object.hasOwn(state.expandedWorkspaces, workspace.id) ||
-                workspace.id === state.selectedId
-            )
+            .filter((workspace) => Object.hasOwn(state.expandedWorkspaces, workspace.id))
             .map((workspace) => [workspace.id, state.expandedWorkspaces[workspace.id] ?? true])
         ),
         selectedId: result.workspaces.some((workspace) => workspace.id === state.selectedId)
@@ -125,25 +121,32 @@ export const useWorkspacesStore = create<WorkspacesState>()((set, get) => ({
           restored.ok &&
           restored.workspaceId &&
           version === selectionVersion &&
-          !get().selectedId &&
-          get().workspaces.some((workspace) => workspace.id === restored.workspaceId)
-        )
-          get().select(restored.workspaceId);
+          !get().selectedId
+        ) {
+          const restoredWorkspace = get().workspaces.find(
+            (workspace) => workspace.id === restored.workspaceId
+          );
+          if (restoredWorkspace) {
+            get().select(restoredWorkspace.id, { expand: !restoredWorkspace.hidden });
+          }
+        }
       }
     } catch (error) {
       set({ notice: { title: translate('workspaces.loadFailed'), message: errorMessage(error) } });
     }
   },
 
-  async add() {
-    if (get().adding) return;
+  async add(options) {
+    if (get().adding) return null;
     set({ adding: true });
     try {
       const result = await api.add();
       if (result.ok) {
         await get().refresh();
-        get().select(result.workspace.id);
-      } else if (result.code !== 'canceled') {
+        if (options?.select ?? true) get().select(result.workspace.id);
+        return result.workspace;
+      }
+      if (result.code !== 'canceled') {
         set({ notice: { title: translate('workspaces.addFailed'), message: result.error } });
       }
     } catch (error) {
@@ -151,6 +154,7 @@ export const useWorkspacesStore = create<WorkspacesState>()((set, get) => ({
     } finally {
       set({ adding: false });
     }
+    return null;
   },
 
   async remove(id) {
@@ -184,11 +188,14 @@ export const useWorkspacesStore = create<WorkspacesState>()((set, get) => ({
     }
   },
 
-  select: (selectedId) => {
+  select: (selectedId, options) => {
+    const expand = options?.expand ?? true;
     selectionVersion++;
     set((state) => ({
       selectedId,
-      expandedWorkspaces: { ...state.expandedWorkspaces, [selectedId]: true },
+      ...(expand
+        ? { expandedWorkspaces: { ...state.expandedWorkspaces, [selectedId]: true } }
+        : {}),
     }));
     void window.fynvra.workspaceUi
       .selection(selectedId)

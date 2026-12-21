@@ -320,7 +320,7 @@ export interface SessionsStoreOptions {
   schedule?: (flush: () => void) => void;
   now?: () => number;
   /** 同步侧栏选中与文件视图；在选中会话时调用，不在后台加载列表时调用 */
-  onSelectSession?: (workspaceId: string) => void;
+  onSelectSession?: (workspaceId: string, session?: SessionSummary) => void;
 }
 
 const EVENT_BATCH_MS = 16;
@@ -1412,9 +1412,8 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       async selectSession(sessionId, workspaceId) {
         if (sessionId && removedSessions.has(sessionId)) return;
         const state = get();
-        const target = sessionId
-          ? (findSession(state, sessionId)?.workspaceId ?? workspaceId ?? state.workspaceId)
-          : state.workspaceId;
+        const session = sessionId ? findSession(state, sessionId) : undefined;
+        const target = session?.workspaceId ?? workspaceId ?? state.workspaceId;
         selectionVersion++;
         // 切会话就丢弃旧的灰字建议与在途回包；回到同一会话也不复活
         if (state.activeSessionId !== sessionId) clearAllSuggestions();
@@ -1422,7 +1421,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         set({ workspaceId: target, activeSessionId: sessionId });
         if (!sessionId) return;
         if (target) {
-          options.onSelectSession?.(target);
+          options.onSelectSession?.(target, session);
           if (target !== state.workspaceId) void get().loadSessions(target);
         }
         const request = ++requestSeq;

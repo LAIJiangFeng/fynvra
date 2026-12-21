@@ -5,6 +5,7 @@ import { supportsFastMode } from '@shared/modelFast';
 import type { SessionModelRef } from '@shared/types/chat';
 import { Crown, Plus, Zap } from 'lucide-react';
 import { type ReactNode, useId, useRef, useState } from 'react';
+import { botIdOfSession } from '@/components/bots/botView';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -19,8 +20,9 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useT } from '@/i18n/I18nProvider';
 import { useActionHandler } from '@/lib/keybindings';
+import { startBotSession, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
-import { selectModelProviders, useSessionsStore } from '@/stores/sessions';
+import { findSession, selectModelProviders, useSessionsStore } from '@/stores/sessions';
 import { chooseModel, defaultModelChoice, findModel } from '@/stores/sessions/modelChoice';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { ModelSelect, ThinkingLevelPicker, ThinkingSourceBadge } from './ModelPicker';
@@ -53,6 +55,17 @@ export function NewSessionButton({
   const optionsError = useSessionsStore((state) => state.modelOptionsError);
   const selectedWorkspaceId = useWorkspacesStore((state) => state.selectedId);
   const workspaceId = groupWorkspaceId ?? selectedWorkspaceId;
+  // 当前打开着 Bot 会话时，全局新建入口直接为该 Bot 开新对话；侧栏工作区分组内的点击仍走普通会话弹窗
+  const activeSessionBot = useSessionsStore((state) => {
+    if (!state.activeSessionId) return undefined;
+    return findSession(state, state.activeSessionId)?.bot;
+  });
+  const bots = useBotsStore((state) => state.view?.bots ?? null);
+  const currentBotId = botIdOfSession(
+    activeSessionBot ? { bot: activeSessionBot } : undefined,
+    bots
+  );
+  const botId = groupWorkspaceId === undefined ? currentBotId : undefined;
   const lastUsed = useSessionsStore((state) =>
     workspaceId ? state.lastModelByWorkspace[workspaceId] : undefined
   );
@@ -64,11 +77,14 @@ export function NewSessionButton({
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const t = useT();
-  // 只有当前工作区的小按钮登记全局快捷键，其他展开的分组只响应点击
+  // 只有当前工作区的小按钮登记全局快捷键（当前是 Bot 会话时让位给 Bot 新建，不抢快捷键）
   useActionHandler(
     'new-session',
     () => trigger.current?.click(),
-    compact && workspaceId !== null && workspaceId === selectedWorkspaceId
+    compact &&
+      workspaceId !== null &&
+      workspaceId === selectedWorkspaceId &&
+      currentBotId === undefined
   );
 
   const selected = pickRole(roles, roleId);
@@ -87,6 +103,12 @@ export function NewSessionButton({
   };
 
   const changeOpen = (next: boolean) => {
+    if (next && botId) {
+      if (creating) return;
+      setCreating(true);
+      void startBotSession(botId, { fresh: true }).finally(() => setCreating(false));
+      return;
+    }
     setOpen(next);
     if (!next) return;
     setError(null);
@@ -97,7 +119,7 @@ export function NewSessionButton({
   };
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open && botId === undefined} onOpenChange={changeOpen}>
       {children ? (
         children(() => changeOpen(true))
       ) : (

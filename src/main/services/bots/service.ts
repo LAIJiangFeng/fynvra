@@ -60,7 +60,11 @@ export interface BotServiceDeps {
   agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
-  workspaces: { get(id: string): Workspace | undefined };
+  workspaces: {
+    get(id: string): Workspace | undefined;
+    ensureForBot?(botId: string, name: string): Promise<Workspace>;
+    removeForBot?(botId: string): Promise<void> | void;
+  };
   roles: { get(id: string): Promise<Role | undefined> };
   /** 已安装且带 bot 权限的插件（连接器） */
   connectors(): Promise<Array<{ id: string; name: string }>>;
@@ -192,7 +196,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return { kind: 'image', dataUrl: reencoded, color: parsed.color };
   }
 
-  /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant；自建 Bot 报错 */
+  /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant，自建 Bot 报错 */
   async function targetOf(bot: Bot): Promise<IpcResult<{ roleId: string; workspaceId: string }>> {
     let role = await deps.roles.get(bot.roleId);
     if (!role && bot.builtin) role = await deps.roles.get(ASSISTANT_ROLE_ID);
@@ -200,6 +204,29 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const workspace = bot.workspaceId ? deps.workspaces.get(bot.workspaceId) : undefined;
     if (!workspace) return fail(translate('bots.noWorkspace'));
     return { ok: true, roleId: role.id, workspaceId: workspace.id };
+  }
+
+  /** 为没有 workspaceId 的非内置 Bot 懒创建私有工作区并写回 bots.json，避免旧数据报错 */
+  async function ensureStandaloneWorkspace(bot: Bot): Promise<IpcResult<{ bot: Bot }>> {
+    if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
+    if (!deps.workspaces.ensureForBot) return fail(translate('bots.noWorkspace'));
+    let privateWorkspace: Workspace;
+    try {
+      privateWorkspace = await deps.workspaces.ensureForBot(bot.id, bot.name);
+    } catch (reason) {
+      return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+    }
+    const saved = await save((data) => ({
+      ...data,
+      bots: data.bots.map((item) =>
+        item.id === bot.id && !item.workspaceId
+          ? { ...item, workspaceId: privateWorkspace.id }
+          : item
+      ),
+    }));
+    if (!saved.ok) return saved;
+    const updated = store.data().bots.find((item) => item.id === bot.id);
+    return updated ? { ok: true, bot: updated } : fail(translate('bots.notFound'));
   }
 
   /**
@@ -244,8 +271,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   async function desktopSession(botId: string, reuse: boolean) {
     await store.load();
-    const bot = store.data().bots.find((item) => item.id === botId);
+    let bot = store.data().bots.find((item) => item.id === botId);
     if (!bot) return fail(translate('bots.notFound'));
+    if (!bot.builtin && !bot.workspaceId) {
+      const ensured = await ensureStandaloneWorkspace(bot);
+      if (!ensured.ok) return ensured;
+      bot = ensured.bot;
+    }
     const target = await targetOf(bot);
     if (!target.ok) return target;
     const existing = reuse ? latestSession(bot.id, target) : undefined;
@@ -549,25 +581,39 @@ export function createBotService(deps: BotServiceDeps): BotService {
         if (!resolved) return fail(translate('bots.invalidAvatar'));
         avatar = resolved;
       }
+      const id = newId();
+      let workspaceId = input.workspaceId ?? undefined;
+      if (input.workspaceId === null) {
+        if (!deps.workspaces.ensureForBot) return fail(translate('bots.invalid'));
+        try {
+          workspaceId = (await deps.workspaces.ensureForBot(id, input.name)).id;
+        } catch (reason) {
+          return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+        }
+      }
       const bot: Bot = {
-        id: newId(),
+        id,
         name: input.name,
         roleId: input.roleId,
-        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
       };
       const saved = await save((data) => ({ ...data, bots: [...data.bots, bot] }));
+      if (!saved.ok && input.workspaceId === null) {
+        await Promise.resolve(deps.workspaces.removeForBot?.(id)).catch(() => undefined);
+      }
       return saved.ok ? { ok: true, bot } : saved;
     },
     async update(input) {
       await store.load();
       const current = store.data().bots.find((bot) => bot.id === input.id);
       if (!current) return fail(translate('bots.notFound'));
+      if (current.builtin && input.workspaceId === null) {
+        return fail(translate('bots.builtinRequiresWorkspace'));
+      }
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
       const { workspaceId: _oldWorkspaceId, avatar: _oldAvatar, ...rest } = current;
-      const workspaceId =
-        input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
       let avatar = current.avatar;
       if (input.avatar === null) {
         avatar = undefined;
@@ -575,6 +621,17 @@ export function createBotService(deps: BotServiceDeps): BotService {
         const resolved = resolveAvatarInput(input.avatar);
         if (!resolved) return fail(translate('bots.invalidAvatar'));
         avatar = resolved;
+      }
+      let workspaceId =
+        input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
+      if (input.workspaceId === null) {
+        if (!deps.workspaces.ensureForBot) return fail(translate('bots.invalid'));
+        try {
+          workspaceId = (await deps.workspaces.ensureForBot(current.id, input.name ?? current.name))
+            .id;
+        } catch (reason) {
+          return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+        }
       }
       const bot: Bot = {
         ...rest,
@@ -594,7 +651,18 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
       if (bot.builtin) return fail(translate('bots.builtinUndeletable'));
-      return save((data) => ({ ...data, bots: data.bots.filter((item) => item.id !== id) }));
+      const saved = await save((data) => ({
+        ...data,
+        bots: data.bots.filter((item) => item.id !== id),
+      }));
+      if (!saved.ok) return saved;
+      // 移除独立 Bot 的私有工作区登记（保留磁盘上的目录和文件）
+      try {
+        await deps.workspaces.removeForBot?.(id);
+      } catch (reason) {
+        log(`移除 Bot ${id} 的私有工作区失败：${errorMessage(reason)}`);
+      }
+      return saved;
     },
     async allowCandidate(ref) {
       await store.load();

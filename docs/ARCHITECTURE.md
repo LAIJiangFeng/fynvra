@@ -86,7 +86,7 @@ export interface Role {
 // vcs：git 仓库根目录为 'git'；不是 git 仓库（或没装 git）的目录、按普通目录挂入的仓库子目录为 'none'（没有默认分支）。
 // 没有 vcs 的旧记录按 'git' 读。
 export type WorkspaceVcs = 'git' | 'none';
-export interface Workspace { id: string; name: string; repoPath: string; vcs: WorkspaceVcs; defaultBranch?: string; autoCommit?: boolean; }
+export interface Workspace { id: string; name: string; repoPath: string; vcs: WorkspaceVcs; defaultBranch?: string; autoCommit?: boolean; hidden?: true; botId?: string; }
 export interface SessionRef {
   id: string; workspaceId: string; roleId: string; cwd: string;
   worktreeId?: string; parentSessionId?: string;
@@ -853,15 +853,16 @@ interface MemoryHost {
 ### 7.17 Bot 与连接器
 
 - **是什么**：Bot = 名称 + 角色 + 工作区（§4 `Bot`），能力全部来自引用的角色（提示词、技能、MCP、插件、工具策略、模型、审批档位），Bot 本身不加限制。
-  - 自建 Bot：只有名称、角色、工作区，只在桌面对话，永远收不到群消息。
-  - 内置小助理（id `assistant`，全局一个）：带 `bot` 权限的插件进程启动时自动创建（名称「小助理」、角色 `assistant`、不设工作区）；名称、角色、工作区可改，不能删除。只有它处理连接器交来的群 / 私聊消息。
+  - 自建 Bot：只有名称、角色、工作区，只在桌面对话，永远收不到群消息。新建时默认为「独立 Bot」（「关联到项目」选「无（独立）」）：Main 在 `<userData>/bots/<botId>/` 建私有目录，并登记一个 `hidden: true`、带 `botId` 的普通目录工作区（`vcs: 'none'`，`bot.workspaceId` 指向它；同一个 Bot 按 `botId` 复用同一个；工作区列表 UI 过滤 `hidden`）。删除独立 Bot 时走现有工作区移除逻辑移除私有工作区登记，私有目录和里面的文件保留在磁盘上不删。改绑到真实工作区时保留私有工作区，切回独立时复用，旧会话仍在 Bot 名下。
+  - 内置小助理（id `assistant`，全局一个）：带 `bot` 权限的插件进程启动时自动创建（名称「小助理」、角色 `assistant`、不设工作区）；名称、角色、工作区可改（必须绑定真实工作区，不允许传 `null`），不能删除。只有它处理连接器交来的群 / 私聊消息。
   - 内置角色 `assistant`（「小助理」，工具 `all`、审批 `full`）：规则同 orchestrator / worker（可覆盖、可恢复默认、不可删除）；本机已有 `roles/assistant.json` 时按覆盖配置读出，文件与内容不动。
 - **存储**：`userData/bots.json` = `{ version: 1, bots: Bot[], chats: BotChat[], candidates: BotCandidate[] }`（chats / candidates 只属于小助理）。原子写、串行；顶层形状不对或 JSON 损坏时改名 `bots.json.corrupt-<时间戳>` 留底、按空数据继续；坏的单条丢弃（`parseBotsData`：id `[A-Za-z0-9_-]{1,64}`、名称去首尾空白 1–40、合法角色 id；`avatar` 可选，预设 id 在 `BOT_AVATAR_PRESETS`、颜色 `#RRGGBB`、`dataUrl` 以 `data:image/png;base64,` 开头且 ≤ 400 000 字符，不合法时只丢弃 `avatar` 字段而保留 Bot，缺省由 `defaultBotAvatar(bot)` 推导；插件 id / 群 id 1–200、群名 ≤ 200；`builtin` 按 id 判定；重复只留第一条；已允许的群不留在候选里；候选最多 200 条，超出丢最久的）。启动时在插件启动之前读入。
 - **会话**（Main `services/bots/service.ts`，经 `agentHost.create` 的 Main 内部字段 `bot` / `title` 创建；`sessions:create` 不接受这两个键）：
   - 桌面会话：普通角色会话，`roleId` 为 Bot 的角色、cwd 为工作区主检出目录（不建 worktree，工作区不必是 git），带 `bot: { id }`。
   - 群会话：同上，带 `bot: { id, chat: { pluginId, chatId } }`，标题固定为群名；每个群 / 私聊一个会话。桌面端 `sessions:prompt` / `sessions:steer` 对群会话由 Main 拒绝。
   - 复用：只复用角色与工作区都和 Bot 当前一致的最近会话（桌面会话另须未归档），换角色 / 工作区后下一次打开或下一条群消息新建，旧会话保留；删除 Bot 不删会话。
-  - 没有工作区（或已被移除）：自建 Bot 报错「先选工作区」，小助理不接群消息。角色被删：小助理回退内置 `assistant`，自建 Bot 报错「重新选角色」。
+  - 界面隔离（打开 Bot 会话不展开工作区）：在桌面选中 Bot 会话时，仍把 `selectedId` 设为它所在的工作区以保持右侧文件面板同步，但不展开左栏工作区列表（不改 `expandedWorkspaces`），左栏工作区条目也不显示选中高亮；当前为 Bot 会话时，聊天区「新建会话」（含顶部「对话」标签旁「+」与新建会话快捷键）直接走 `bots.newSession`，不弹角色选择框（侧栏工作区行的「+」仍建该工作区的普通会话）。
+  - 没有工作区（或已被移除）：未设 `workspaceId` 的非内置 Bot 在打开或新建桌面会话前懒创建并写回私有 `hidden` 工作区，不再报「先选工作区」；关联工作区已被移除或小助理无工作区时仍报错 / 不接群消息。角色被删：小助理回退内置 `assistant`，自建 Bot 报错「重新选角色」。
 - **群消息**（只给内置小助理）：
   1. 插件调 `bots.inbound`，入参收窄（见下）。
   2. 不在 chats：加入或更新 candidates，返回 `{ accepted: false, reason: 'candidate' }`；已停用：`inactive`；小助理没有（可用的）工作区：`no-workspace`。
@@ -939,7 +940,7 @@ interface MemoryHost {
   - `bots.status({ connected: boolean; error?: string })` → `null`：error ≤ 500 字符，脱敏后（见「群会话护栏」）按插件记在内存里给界面显示，插件进程退出时清除。
   - 事件 `bots.reply { chatId, replyToMessageId?, text }`：只推给该群所属的插件，文字已经过出站过滤。
   - 生命周期：进程启动后（`runtime` 的 `onLaunched`）带 `bot` 权限且还没有小助理就创建它；进程退出（`onExited`）清掉连接状态；插件被删除（`appplugins:remove` 的 `onRemoved`）时删掉它的 chats、candidates、连接状态与排队中的消息，小助理保留。
-- **IPC**（领域 `bots`，入参 `unknown` 收窄、拒绝多余键，Renderer 只传 id 与简单字段；没有任何通道能写会话的 `bot`）：`bots:list`（无参 / `{}` → `{ view: { bots, chats, candidates, connectors: [{ pluginId, name, connected, error? }] } }`，小助理在前；connectors 为已安装且带 `bot` 权限的插件）、`bots:create`（`{ name, roleId, workspaceId?, avatar? }`）、`bots:update`（`{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少一项；`avatar: null` 恢复默认；小助理也可改；`kind: 'image'` 由 Main 用 `nativeImage` 重解码校验 ≤ 512px 并缩放到 256×256 PNG 重编码后再落盘）、`bots:remove`（`{ id }`，小助理拒绝）、`bots:allow-candidate` / `bots:ignore-candidate` / `bots:remove-chat`（`{ pluginId, chatId }`）、`bots:set-chat-active`（`{ pluginId, chatId, active }`）、`bots:open-session` / `bots:new-session`（`{ id }` → `{ session }`）；角色与工作区在创建 / 修改时须存在。数据或连接状态变化时推 `bots:changed`。会话视图 `SessionSummary.bot` 只读。
+- **IPC**（领域 `bots`，入参 `unknown` 收窄、拒绝多余键，Renderer 只传 id 与简单字段；没有任何通道能写会话的 `bot`）：`bots:list`（无参 / `{}` → `{ view: { bots, chats, candidates, connectors: [{ pluginId, name, connected, error? }] } }`，小助理在前；connectors 为已安装且带 `bot` 权限的插件）、`bots:create`（`{ name, roleId, workspaceId?: string | null, avatar? }`，`workspaceId: null` 表示独立 Bot）、`bots:update`（`{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少一项；`workspaceId: null` 切回独立，内置小助理拒绝；`avatar: null` 恢复默认；小助理也可改；`kind: 'image'` 由 Main 用 `nativeImage` 重解码校验 ≤ 512px 并缩放到 256×256 PNG 重编码后再落盘）、`bots:remove`（`{ id }`，小助理拒绝；独立 Bot 一并移除私有工作区登记）、`bots:allow-candidate` / `bots:ignore-candidate` / `bots:remove-chat`（`{ pluginId, chatId }`）、`bots:set-chat-active`（`{ pluginId, chatId, active }`）、`bots:open-session` / `bots:new-session`（`{ id }` → `{ session }`）；角色与非空工作区在创建 / 修改时须存在。数据或连接状态变化时推 `bots:changed`。会话视图 `SessionSummary.bot` 只读。
 - **所属层与必改文件**：core `types.ts`、`bots/bots.ts`、`roles/builtin.ts`；shared `types/bots.ts`、`types/appPluginApi.ts`、`types/chat.ts`、`types/ipc.ts`、`types/pluginMarket.ts`、`i18n/main/*`；Main `services/bots/{store,service,prompt,instance}.ts`、`services/appPlugins/api/{bots,index}.ts`、`services/appPlugins/runtime.ts`、`services/agentHost/agentHost.ts`、`services/sessions/sessionStore.ts`、`ipc/{bots,sessions,appPlugins,index}.ts`、`index.ts`；preload `domains/bots.ts`、`index.ts`、`types.ts`；插件宿主 `appPluginHost/host.ts`。
 - **明确不做（本阶段）**：群会话护栏（违规预检、固定安全提示词、执行兜底、群档位）、左侧栏 Bot 分区等界面（删除 triage / restricted 与 `channel.*` 见 §7.14）。队列不落盘，单轮没有超时（会话停在待审批时队列会等待）。
 

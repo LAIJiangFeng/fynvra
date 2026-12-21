@@ -23,7 +23,7 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatRelativeTime } from '@/components/chat/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -183,7 +183,11 @@ const MEMORY_PAGE_SIZE = 10;
 type Editing = { kind: 'add' } | { kind: 'edit'; memory: MemoryView } | null;
 
 function ListSection() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
+  const workspaces = useMemo(
+    () => allWorkspaces.filter((workspace) => !workspace.hidden),
+    [allWorkspaces]
+  );
   const selectedId = useWorkspacesStore((state) => state.selectedId);
   const enabled = useGeneralPreferencesStore((state) => state.memory.enabled);
   const t = useT();
@@ -195,15 +199,17 @@ function ListSection() {
   const [editing, setEditing] = useState<Editing>(null);
   const activeWorkspace = useRef<string | null>(null);
   const request = useRef(0);
-  // 默认选当前工作区；选过的工作区被移除时退回当前工作区
+  // 默认选当前可见工作区；选过的工作区被移除或当前为独立 Bot 隐藏工作区时退回
   const workspaceId =
     (picked && workspaces.some((workspace) => workspace.id === picked) ? picked : null) ??
-    selectedId ??
+    (selectedId && workspaces.some((workspace) => workspace.id === selectedId)
+      ? selectedId
+      : null) ??
     workspaces[0]?.id ??
     null;
   const nameOf = useCallback(
-    (wid: string) => workspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
-    [workspaces]
+    (wid: string) => allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
+    [allWorkspaces]
   );
 
   const load = useCallback(async (wid: string) => {

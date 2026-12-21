@@ -66,6 +66,10 @@ export interface Workspace {
   defaultBranch?: string;
   /** Fynvra 一键初始化的仓库：派发和合并前自动提交主检出目录里未提交的改动 */
   autoCommit?: boolean;
+  /** 独立 Bot 的私有工作区：界面列表隐藏，只供该 Bot 使用 */
+  hidden?: true;
+  /** 独立 Bot 私有工作区对应的 Bot id */
+  botId?: string;
 }
 
 /** agent 会话的元数据引用；会话正文的权威源是 pi jsonl。 */

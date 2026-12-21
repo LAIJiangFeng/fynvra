@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { asRecord, errorMessage } from '@shared/guards';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 import {
@@ -44,6 +44,7 @@ export function getWorkspaceService(): WorkspaceService {
   if (service) return service;
   const created = createWorkspaceService({
     settings: getSettingsFile(),
+    botsDir: join(app.getPath('userData'), 'bots'),
     onChanged: () => sendToAllWindows(IPC_CHANNELS.WORKSPACES_CHANGED),
     watchGitInit: true,
   });
@@ -51,6 +52,19 @@ export function getWorkspaceService(): WorkspaceService {
   process.once('exit', () => created.dispose());
   service = created;
   return service;
+}
+
+/** 移除工作区登记并关闭关联终端 / 浏览器、清理 UI 状态，不触碰磁盘目录 */
+export async function removeWorkspaceEntry(id: string): Promise<boolean> {
+  if (!getWorkspaceService().remove(id)) return false;
+  closeWorkspaceTerminals(id);
+  closeWorkspaceBrowser(id);
+  try {
+    await removeWorkspaceUi(id);
+  } finally {
+    sendToAllWindows(IPC_CHANNELS.WORKSPACES_CHANGED);
+  }
+  return true;
 }
 
 const canceled = (): WorkspaceAddResult => ({
@@ -96,15 +110,8 @@ export function registerWorkspaceHandlers(): void {
       const id = parseWorkspaceId(rawId);
       if (!id) return { ok: false, error: translate('common.invalidWorkspaceId') };
       try {
-        if (!getWorkspaceService().remove(id))
+        if (!(await removeWorkspaceEntry(id)))
           return { ok: false, error: translate('common.workspaceNotFound') };
-        closeWorkspaceTerminals(id);
-        closeWorkspaceBrowser(id);
-        try {
-          await removeWorkspaceUi(id);
-        } finally {
-          sendToAllWindows(IPC_CHANNELS.WORKSPACES_CHANGED);
-        }
         return { ok: true };
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
