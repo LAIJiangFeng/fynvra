@@ -100,11 +100,11 @@ describe('BotDialog 关联项目选择器', () => {
     expect(html).not.toContain('PrivateDir');
   });
 
-  it('自建 Bot 显示「允许在群聊里点名使用」开关与提示；内置小助理不显示', () => {
+  it('自建 Bot 显示「允许在群聊里点名使用」开关且不显示说明文字；内置小助理不显示', () => {
     const custom: Bot = { id: 'b1', name: 'Docs', roleId: 'worker', groups: true };
     const createHtml = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
     expect(createHtml).toContain('允许在群聊里点名使用');
-    expect(createHtml).toContain('在接入了连接器插件的群里 @机器人 后先写 Bot 名字');
+    expect(createHtml).not.toContain('在接入了连接器插件的群里');
 
     const editHtml = renderToStaticMarkup(<BotDialog bot={custom} onClose={() => {}} />);
     expect(editHtml).toContain('允许在群聊里点名使用');
@@ -113,6 +113,6 @@ describe('BotDialog 关联项目选择器', () => {
     const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
     expect(assistantHtml).not.toContain('允许在群聊里点名使用');
-    expect(assistantHtml).not.toContain('在接入了连接器插件的群里 @机器人 后先写 Bot 名字');
+    expect(assistantHtml).not.toContain('在接入了连接器插件的群里');
   });
 });

@@ -1,5 +1,6 @@
 import type { Locale } from '@shared/i18n';
-import type { UsageDay } from '@shared/types/usage';
+import type { UsageDay, UsageWorkspace } from '@shared/types/usage';
+import type { WorkspaceSummary } from '@shared/types/workspace';
 
 const UNITS = ['', 'K', 'M', 'B', 'T'];
 const MONTH_NAMES = [
@@ -124,4 +125,18 @@ export function buildIntensityGrid(
   });
 
   return { cells, bestDay };
+}
+
+/** 过滤用量页「按工作区」统计里的 Bot 私有隐藏工作区 */
+export function filterUsageWorkspaces(
+  byWorkspace: readonly UsageWorkspace[],
+  workspaces: readonly Pick<WorkspaceSummary, 'id' | 'hidden'>[]
+): UsageWorkspace[] {
+  const hiddenIds = new Set(
+    workspaces.filter((workspace) => workspace.hidden).map((workspace) => workspace.id)
+  );
+  if (hiddenIds.size === 0) return [...byWorkspace];
+  return byWorkspace.filter(
+    (workspace) => !workspace.workspaceId || !hiddenIds.has(workspace.workspaceId)
+  );
 }

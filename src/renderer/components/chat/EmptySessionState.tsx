@@ -13,7 +13,9 @@ export function EmptySessionState({ sessionId, loading }: { sessionId: string; l
   const session = useSessionsStore(selectSessionOf(sessionId));
   const workspace = useWorkspacesStore((state) =>
     session?.workspaceId
-      ? state.workspaces.find((candidate) => candidate.id === session.workspaceId)
+      ? state.workspaces.find(
+          (candidate) => candidate.id === session.workspaceId && !candidate.hidden
+        )
       : undefined
   );
   const roles = useRoles();

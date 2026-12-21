@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest';
 import {
   botFormValid,
   botIdOfSession,
+  botIdsOf,
   botUpdateInput,
-  canApplyRole,
   canRemoveBot,
   filterVisibleWorkspaces,
   groupChatTitle,
@@ -122,9 +122,10 @@ describe('按钮与表单', () => {
     expect(canRemoveBot(custom)).toBe(true);
   });
 
-  it('「用于 Bot」：已在用这个角色的 Bot 不可选', () => {
-    expect(canApplyRole(custom, 'reviewer')).toBe(false);
-    expect(canApplyRole(custom, 'general')).toBe(true);
+  it('botIdsOf：从 store 视图提取 Bot id；未加载返回 null，加载失败返回空集', () => {
+    expect(botIdsOf({ view: null })).toBeNull();
+    expect(botIdsOf({ view: null, error: 'boom' })).toEqual(new Set());
+    expect(botIdsOf({ view: { bots: [assistant, custom] } })).toEqual(new Set(['assistant', 'b1']));
   });
 
   it('自建 Bot 与新建默认允许不绑真实工作区；内置小助理必须选真实工作区', () => {

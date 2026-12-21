@@ -52,7 +52,7 @@ export function TitleBar() {
 
       <div className="flex min-w-0 items-center gap-2 text-sm">
         <span className="font-semibold">Fynvra</span>
-        {workspace && (
+        {workspace && !workspace.hidden && (
           <>
             <span className="text-muted-foreground">/</span>
             <span className="truncate text-muted-foreground">{workspace.name}</span>
