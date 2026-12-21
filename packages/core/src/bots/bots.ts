@@ -7,6 +7,10 @@ import type {
   BotCandidate,
   BotChat,
   BotChatType,
+  BotSchedule,
+  BotScheduleDeliver,
+  BotScheduleStatus,
+  BotScheduleWhen,
 } from '../types';
 
 function asRecordOrNull(value: unknown): Record<string, unknown> | null {
@@ -27,6 +31,16 @@ export const MAX_BOT_NAME_CHARS = 40;
 export const MAX_BOT_REF_CHARS = 200;
 /** 候选最多保留条数，超出丢最久没出现的。 */
 export const MAX_BOT_CANDIDATES = 200;
+/** 定时任务提示词长度上限。 */
+export const MAX_BOT_SCHEDULE_PROMPT_CHARS = 8_000;
+/** 定时任务间隔模式分钟数下限与上限。 */
+export const MIN_BOT_SCHEDULE_INTERVAL_MINUTES = 15;
+export const MAX_BOT_SCHEDULE_INTERVAL_MINUTES = 1_440;
+/** 定时任务推送的群 / 私聊上限。 */
+export const MAX_BOT_SCHEDULE_CHATS = 20;
+
+const BOT_SCHEDULE_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const BOT_SCHEDULE_STATUS_SET = new Set<BotScheduleStatus>(['ok', 'failed', 'skipped']);
 
 /** Bot 预设头像 id 列表（与选择面板轮播顺序一致）。 */
 export const BOT_AVATAR_PRESETS = [
@@ -63,12 +77,13 @@ export const DEFAULT_ASSISTANT_AVATAR_COLOR = BOT_AVATAR_COLORS[0];
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BOT_AVATAR_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
-/** `userData/bots.json` 的内容。chats / candidates 只属于内置小助理。 */
+/** `userData/bots.json` 的内容。chats / candidates 只属于内置小助理；schedules 为各 Bot 的定时任务。 */
 export interface BotsData {
   version: 1;
   bots: Bot[];
   chats: BotChat[];
   candidates: BotCandidate[];
+  schedules?: BotSchedule[];
 }
 
 /** 空数据（文件不存在时）。 */
@@ -104,6 +119,87 @@ export function isBotChatType(value: unknown): value is BotChatType {
 /** 外部 id：非空且不超过 200 字符。 */
 export function isBotRef(value: unknown): value is string {
   return isText(value) && value.length <= MAX_BOT_REF_CHARS;
+}
+
+/** 定时任务提示词：非全空白且不超过 8000 字。 */
+export function normalizeBotSchedulePrompt(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.trim().length > 0 && value.length <= MAX_BOT_SCHEDULE_PROMPT_CHARS ? value : null;
+}
+
+/** 定时任务时间：`HH:mm`（00:00–23:59）。 */
+export function isValidBotScheduleTime(value: unknown): value is string {
+  return typeof value === 'string' && BOT_SCHEDULE_TIME_PATTERN.test(value);
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(record).every((key) => keys.includes(key));
+}
+
+/** 星期数组：0–6 去重升序；空数组或未提供返回 undefined（表示每天）；非法返回 null。 */
+export function normalizeBotScheduleWeekdays(raw: unknown): number[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) return null;
+  const days = new Set<number>();
+  for (const item of raw) {
+    if (typeof item !== 'number' || !Number.isSafeInteger(item) || item < 0 || item > 6) {
+      return null;
+    }
+    days.add(item);
+  }
+  return days.size > 0 ? [...days].sort((a, b) => a - b) : undefined;
+}
+
+/** 收窄定时任务触发规则；strictKeys 为 true 时拒绝多余键（IPC 入参用）。 */
+export function parseBotScheduleWhen(raw: unknown, strictKeys = false): BotScheduleWhen | null {
+  const record = asRecordOrNull(raw);
+  if (!record) return null;
+  if (record.kind === 'daily') {
+    if (strictKeys && !hasOnlyKeys(record, ['kind', 'time', 'weekdays'])) return null;
+    if (!isValidBotScheduleTime(record.time)) return null;
+    const weekdays = normalizeBotScheduleWeekdays(record.weekdays);
+    if (weekdays === null) return null;
+    return { kind: 'daily', time: record.time, ...(weekdays ? { weekdays } : {}) };
+  }
+  if (record.kind === 'interval') {
+    if (strictKeys && !hasOnlyKeys(record, ['kind', 'minutes'])) return null;
+    const { minutes } = record;
+    if (
+      typeof minutes !== 'number' ||
+      !Number.isSafeInteger(minutes) ||
+      minutes < MIN_BOT_SCHEDULE_INTERVAL_MINUTES ||
+      minutes > MAX_BOT_SCHEDULE_INTERVAL_MINUTES
+    ) {
+      return null;
+    }
+    return { kind: 'interval', minutes };
+  }
+  return null;
+}
+
+/** 收窄定时任务推送目标；strictKeys 为 true 时拒绝多余键（IPC 入参用）。 */
+export function parseBotScheduleDeliver(
+  raw: unknown,
+  strictKeys = false
+): BotScheduleDeliver | null {
+  const record = asRecordOrNull(raw);
+  if (!record) return null;
+  if (strictKeys && !hasOnlyKeys(record, ['desktop', 'chats'])) return null;
+  if (typeof record.desktop !== 'boolean' || !Array.isArray(record.chats)) return null;
+  if (record.chats.length > MAX_BOT_SCHEDULE_CHATS) return null;
+  const seen = new Set<string>();
+  const chats: { pluginId: string; chatId: string }[] = [];
+  for (const item of record.chats) {
+    const entry = asRecordOrNull(item);
+    if (!entry) return null;
+    if (strictKeys && !hasOnlyKeys(entry, ['pluginId', 'chatId'])) return null;
+    if (!isBotRef(entry.pluginId) || !isBotRef(entry.chatId)) return null;
+    const key = chatKey({ pluginId: entry.pluginId, chatId: entry.chatId });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chats.push({ pluginId: entry.pluginId, chatId: entry.chatId });
+  }
+  return { desktop: record.desktop, chats };
 }
 
 /** 是否为预设 Bot 头像 id。 */
@@ -232,6 +328,40 @@ function parseCandidate(raw: unknown): BotCandidate | null {
   return { ...parsed.base, lastSeenAt };
 }
 
+function parseSchedule(raw: unknown): BotSchedule | null {
+  const record = asRecordOrNull(raw);
+  if (!record || !isValidBotId(record.id) || !isValidBotId(record.botId)) return null;
+  const name = normalizeBotName(record.name);
+  const prompt = normalizeBotSchedulePrompt(record.prompt);
+  const when = parseBotScheduleWhen(record.when);
+  const deliver = parseBotScheduleDeliver(record.deliver);
+  if (!name || !prompt || !when || !deliver || typeof record.enabled !== 'boolean') return null;
+  const lastRunAt =
+    typeof record.lastRunAt === 'number' &&
+    Number.isFinite(record.lastRunAt) &&
+    record.lastRunAt >= 0
+      ? record.lastRunAt
+      : undefined;
+  const lastStatus =
+    typeof record.lastStatus === 'string' &&
+    BOT_SCHEDULE_STATUS_SET.has(record.lastStatus as BotScheduleStatus)
+      ? (record.lastStatus as BotScheduleStatus)
+      : undefined;
+  const lastSessionId = isBotRef(record.lastSessionId) ? record.lastSessionId : undefined;
+  return {
+    id: record.id,
+    botId: record.botId,
+    name,
+    prompt,
+    when,
+    deliver,
+    enabled: record.enabled,
+    ...(lastRunAt !== undefined ? { lastRunAt } : {}),
+    ...(lastStatus !== undefined ? { lastStatus } : {}),
+    ...(lastSessionId !== undefined ? { lastSessionId } : {}),
+  };
+}
+
 const chatKey = (item: { pluginId: string; chatId: string }) =>
   `${item.pluginId}\u0000${item.chatId}`;
 
@@ -269,5 +399,22 @@ export function parseBotsData(raw: unknown): BotsData | null {
     seen.add(chatKey(candidate));
     candidates.push(candidate);
   }
-  return { version: 1, bots, chats, candidates: candidates.slice(-MAX_BOT_CANDIDATES) };
+  let schedules: BotSchedule[] | undefined;
+  if (Array.isArray(record.schedules)) {
+    schedules = [];
+    const seenScheduleIds = new Set<string>();
+    for (const item of record.schedules) {
+      const schedule = parseSchedule(item);
+      if (!schedule || seenScheduleIds.has(schedule.id)) continue;
+      seenScheduleIds.add(schedule.id);
+      schedules.push(schedule);
+    }
+  }
+  return {
+    version: 1,
+    bots,
+    chats,
+    candidates: candidates.slice(-MAX_BOT_CANDIDATES),
+    ...(schedules !== undefined ? { schedules } : {}),
+  };
 }

@@ -1616,4 +1616,59 @@ describe('独立 Bot（私有工作区）', () => {
     });
     settings.flush();
   });
+
+  it('删除 Bot 时一并删除该 Bot 的定时任务，保留其他 Bot 的计划；newSession 支持固定标题', async () => {
+    const t = setup();
+    const first = await t.service.create({ name: 'A', roleId: 'worker', workspaceId: 'ws-1' });
+    const second = await t.service.create({ name: 'B', roleId: 'worker', workspaceId: 'ws-1' });
+    if (!first.ok || !second.ok) throw new Error('create bot failed');
+
+    const titled = await t.service.newSession(first.bot.id, { title: '日报 · 06-15 09:00' });
+    expect(titled).toMatchObject({ ok: true, session: { title: '日报 · 06-15 09:00' } });
+
+    const before = JSON.parse(await readFile(t.filePath, 'utf8'));
+    await writeFile(
+      t.filePath,
+      JSON.stringify({
+        ...before,
+        schedules: [
+          {
+            id: 'sched-a',
+            botId: first.bot.id,
+            name: 'A 的计划',
+            prompt: 'hi',
+            when: { kind: 'daily', time: '09:00' },
+            deliver: { desktop: true, chats: [] },
+            enabled: true,
+          },
+          {
+            id: 'sched-b',
+            botId: second.bot.id,
+            name: 'B 的计划',
+            prompt: 'hi',
+            when: { kind: 'daily', time: '10:00' },
+            deliver: { desktop: true, chats: [] },
+            enabled: true,
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const storeReloaded = createBotStore({ filePath: t.filePath });
+    const reloadedService = createBotService({
+      store: storeReloaded,
+      agentHost: t.agentHost as never,
+      sessions: () => t.sessions,
+      workspaces: { get: (id) => t.workspaces.get(id) },
+      roles: { get: async (id) => t.roles.get(id) },
+      connectors: async () => [],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit: vi.fn(),
+      onChanged: vi.fn(),
+    });
+    expect(await reloadedService.remove(first.bot.id)).toEqual({ ok: true });
+    expect(storeReloaded.data().schedules?.map((item) => item.id)).toEqual(['sched-b']);
+  });
 });

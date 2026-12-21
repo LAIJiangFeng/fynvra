@@ -1,3 +1,4 @@
+import type { BotSchedule } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import type { BotsView } from '@shared/types/bots';
 import { create } from 'zustand';
@@ -11,11 +12,16 @@ export interface BotsState {
   view: BotsView | null;
   /** 读取失败的原因 */
   error: string | null;
+  /** 全部 Bot 的定时任务列表 */
+  schedules: BotSchedule[];
+  /** 读取定时任务失败的原因 */
+  schedulesError: string | null;
   /** 侧栏里的 Bot 分区是否展开（只在内存里保存，默认展开） */
   sectionOpen: boolean;
   /** 侧栏里展开了会话列表的 Bot */
   expanded: Readonly<Record<string, boolean>>;
   refresh(): Promise<void>;
+  refreshSchedules(): Promise<void>;
   toggleSection(open?: boolean): void;
   toggle(botId: string, open?: boolean): void;
 }
@@ -34,19 +40,47 @@ export async function callBots<T extends { ok: boolean }>(
 }
 
 let requestSeq = 0;
+let schedulesRequestSeq = 0;
 
 export const useBotsStore = create<BotsState>()((set) => ({
   view: null,
   error: null,
+  schedules: [],
+  schedulesError: null,
   sectionOpen: true,
   expanded: {},
 
   async refresh() {
     const request = ++requestSeq;
-    const result = await callBots((botsApi) => botsApi.list());
+    const schedulesRequest = ++schedulesRequestSeq;
+    const [result, schedulesResult] = await Promise.all([
+      callBots((botsApi) => botsApi.list()),
+      callBots((botsApi) => botsApi.listSchedules()),
+    ]);
     // 过期回包丢弃
     if (request !== requestSeq) return;
-    set(result.ok ? { view: result.view, error: null } : { error: result.error });
+    set((state) => ({
+      ...(result.ok ? { view: result.view, error: null } : { error: result.error }),
+      ...(schedulesRequest === schedulesRequestSeq
+        ? schedulesResult.ok
+          ? { schedules: schedulesResult.schedules, schedulesError: null }
+          : { schedulesError: schedulesResult.error }
+        : {
+            schedules: state.schedules,
+            schedulesError: state.schedulesError,
+          }),
+    }));
+  },
+
+  async refreshSchedules() {
+    const request = ++schedulesRequestSeq;
+    const result = await callBots((botsApi) => botsApi.listSchedules());
+    if (request !== schedulesRequestSeq) return;
+    set(
+      result.ok
+        ? { schedules: result.schedules, schedulesError: null }
+        : { schedulesError: result.error }
+    );
   },
 
   toggleSection(open) {

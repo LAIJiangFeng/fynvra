@@ -498,5 +498,8 @@ export const mainZhCN = {
     replyViolation: '抱歉，这个请求我在这里不能处理。',
     replyUnavailable: '暂时无法处理，请稍后再试',
     statusErrorHidden: '连接出错（无法核对密钥，已隐藏详情）',
+    scheduleNotFound: '定时任务不存在',
+    scheduleAlreadyRunning: '该定时任务正在运行中',
+    scheduleTimedOut: '定时任务运行超时（已超过 30 分钟）',
   },
 };

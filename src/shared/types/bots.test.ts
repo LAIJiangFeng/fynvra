@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseBotScheduleIdInput,
+  parseBotScheduleSaveInput,
+  parseBotSchedulesListInput,
+} from './bots';
+
+describe('bots schedules IPC parsers', () => {
+  it('parseBotSchedulesListInput 收窄无参、空对象与合法 botId，拒绝多余键与非法 id', () => {
+    expect(parseBotSchedulesListInput(undefined)).toEqual({});
+    expect(parseBotSchedulesListInput({})).toEqual({});
+    expect(parseBotSchedulesListInput({ botId: 'bot-1' })).toEqual({ botId: 'bot-1' });
+    expect(parseBotSchedulesListInput({ botId: '../bad' })).toBeNull();
+    expect(parseBotSchedulesListInput({ botId: 'bot-1', extra: 1 })).toBeNull();
+    expect(parseBotSchedulesListInput('bot-1')).toBeNull();
+  });
+
+  it('parseBotScheduleSaveInput 接受合法新建/修改入参并归一化名称与星期', () => {
+    expect(
+      parseBotScheduleSaveInput({
+        id: 'sched-1',
+        botId: 'bot-1',
+        name: ' 晨报 ',
+        prompt: '汇总待办',
+        when: { kind: 'daily', time: '09:00', weekdays: [5, 1, 5] },
+        deliver: { desktop: true, chats: [{ pluginId: 'p1', chatId: 'c1' }] },
+        enabled: true,
+      })
+    ).toEqual({
+      id: 'sched-1',
+      botId: 'bot-1',
+      name: '晨报',
+      prompt: '汇总待办',
+      when: { kind: 'daily', time: '09:00', weekdays: [1, 5] },
+      deliver: { desktop: true, chats: [{ pluginId: 'p1', chatId: 'c1' }] },
+      enabled: true,
+    });
+
+    expect(
+      parseBotScheduleSaveInput({
+        botId: 'bot-1',
+        name: '每小时巡检',
+        prompt: '检查 CI',
+        when: { kind: 'interval', minutes: 60 },
+        deliver: { desktop: false, chats: [] },
+        enabled: false,
+      })
+    ).toEqual({
+      botId: 'bot-1',
+      name: '每小时巡检',
+      prompt: '检查 CI',
+      when: { kind: 'interval', minutes: 60 },
+      deliver: { desktop: false, chats: [] },
+      enabled: false,
+    });
+  });
+
+  it('parseBotScheduleSaveInput 拒绝运行态字段、多余键与越界值', () => {
+    const base = {
+      botId: 'bot-1',
+      name: '巡检',
+      prompt: '检查 CI',
+      when: { kind: 'interval', minutes: 30 },
+      deliver: { desktop: true, chats: [] },
+      enabled: true,
+    };
+    const invalidCases: unknown[] = [
+      null,
+      [],
+      { ...base, lastRunAt: 123 },
+      { ...base, lastStatus: 'ok' },
+      { ...base, lastSessionId: 's1' },
+      { ...base, extra: true },
+      { ...base, id: 'bad id' },
+      { ...base, botId: '../evil' },
+      { ...base, name: '   ' },
+      { ...base, name: 'x'.repeat(41) },
+      { ...base, prompt: '   ' },
+      { ...base, prompt: 'x'.repeat(8001) },
+      { ...base, when: { kind: 'daily', time: '24:00' } },
+      { ...base, when: { kind: 'daily', time: '09:00', weekdays: [7] } },
+      { ...base, when: { kind: 'daily', time: '09:00', extra: 1 } },
+      { ...base, when: { kind: 'interval', minutes: 14 } },
+      { ...base, when: { kind: 'interval', minutes: 1441 } },
+      { ...base, when: { kind: 'interval', minutes: 30.5 } },
+      { ...base, deliver: { desktop: true, chats: [], extra: 1 } },
+      { ...base, deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'c', extra: 1 }] } },
+      {
+        ...base,
+        deliver: {
+          desktop: true,
+          chats: Array.from({ length: 21 }, (_, idx) => ({ pluginId: 'p', chatId: `c${idx}` })),
+        },
+      },
+    ];
+    for (const raw of invalidCases) {
+      expect(parseBotScheduleSaveInput(raw)).toBeNull();
+    }
+  });
+
+  it('parseBotScheduleIdInput 收窄合法 id 并拒绝多余键', () => {
+    expect(parseBotScheduleIdInput({ id: 'sched-1' })).toEqual({ id: 'sched-1' });
+    expect(parseBotScheduleIdInput({ id: 'sched-1', extra: 1 })).toBeNull();
+    expect(parseBotScheduleIdInput({ id: '' })).toBeNull();
+    expect(parseBotScheduleIdInput('sched-1')).toBeNull();
+  });
+});

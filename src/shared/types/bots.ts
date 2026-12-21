@@ -4,11 +4,16 @@ import {
   type BotAvatar,
   type BotCandidate,
   type BotChat,
+  type BotScheduleDeliver,
+  type BotScheduleWhen,
   isBotRef,
   isValidBotId,
   isValidRoleId,
   normalizeBotName,
+  normalizeBotSchedulePrompt,
   parseBotAvatar,
+  parseBotScheduleDeliver,
+  parseBotScheduleWhen,
 } from '@fynvra/core';
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
@@ -52,6 +57,20 @@ export interface BotUpdateInput {
 export interface BotChatRefInput {
   pluginId: string;
   chatId: string;
+}
+
+export interface BotSchedulesListInput {
+  botId?: string;
+}
+
+export interface BotScheduleSaveInput {
+  id?: string;
+  botId: string;
+  name: string;
+  prompt: string;
+  when: BotScheduleWhen;
+  deliver: BotScheduleDeliver;
+  enabled: boolean;
 }
 
 /** 对象且只含给定键 */
@@ -156,4 +175,40 @@ export function parseBotChatActiveInput(
   if (!record || typeof record.active !== 'boolean') return null;
   const ref = parseBotChatRefInput({ pluginId: record.pluginId, chatId: record.chatId });
   return ref && { ...ref, active: record.active };
+}
+
+/** 无参、`{}` 或 `{ botId }` */
+export function parseBotSchedulesListInput(raw: unknown): BotSchedulesListInput | null {
+  if (raw === undefined) return {};
+  const record = strict(raw, ['botId']);
+  if (!record) return null;
+  if (record.botId === undefined) return {};
+  return isValidBotId(record.botId) ? { botId: record.botId } : null;
+}
+
+/** `{ id?, botId, name, prompt, when, deliver, enabled }`，拒绝多余键与运行态字段 */
+export function parseBotScheduleSaveInput(raw: unknown): BotScheduleSaveInput | null {
+  const record = strict(raw, ['id', 'botId', 'name', 'prompt', 'when', 'deliver', 'enabled']);
+  if (!record || !isValidBotId(record.botId) || typeof record.enabled !== 'boolean') return null;
+  if (record.id !== undefined && !isValidBotId(record.id)) return null;
+  const name = normalizeBotName(record.name);
+  const prompt = normalizeBotSchedulePrompt(record.prompt);
+  const when = parseBotScheduleWhen(record.when, true);
+  const deliver = parseBotScheduleDeliver(record.deliver, true);
+  if (!name || !prompt || !when || !deliver) return null;
+  return {
+    ...(record.id !== undefined ? { id: record.id } : {}),
+    botId: record.botId,
+    name,
+    prompt,
+    when,
+    deliver,
+    enabled: record.enabled,
+  };
+}
+
+/** `{ id }`（定时任务 id） */
+export function parseBotScheduleIdInput(raw: unknown): { id: string } | null {
+  const record = strict(raw, ['id']);
+  return record && isValidBotId(record.id) ? { id: record.id } : null;
 }
