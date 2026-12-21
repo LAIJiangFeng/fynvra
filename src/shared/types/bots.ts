@@ -36,9 +36,6 @@ export interface BotDirInfo {
   exists: boolean;
 }
 
-/** Bot 当前生效的资料文件夹状态（路径只由 Main 推导） */
-export type BotKnowledgeDirInfo = BotDirInfo;
-
 /** Bot 当前生效的工作文件夹状态（路径只由 Main 推导） */
 export type BotWorkDirInfo = BotDirInfo;
 
@@ -48,13 +45,10 @@ export type ChooseBotDirResult =
   | { ok: true; canceled?: false; path: string }
   | { ok: false; error: string };
 
-/** `bots:choose-knowledge-dir` 的结果 */
-export type ChooseBotKnowledgeDirResult = ChooseBotDirResult;
-
 /** `bots:choose-work-dir` 的结果 */
 export type ChooseBotWorkDirResult = ChooseBotDirResult;
 
-/** `bots:list` 的结果：全部 Bot、默认群聊 Bot id、群与候选、各连接器状态、工作文件夹与资料文件夹状态 */
+/** `bots:list` 的结果：全部 Bot、默认群聊 Bot id、群与候选、各连接器状态与工作文件夹状态 */
 export interface BotsView {
   bots: Bot[];
   defaultBotId?: string;
@@ -63,8 +57,6 @@ export interface BotsView {
   connectors: BotConnectorView[];
   /** 按 botId 映射当前生效的工作文件夹信息 */
   workDirs?: Record<string, BotWorkDirInfo>;
-  /** 按 botId 映射当前生效的资料文件夹信息 */
-  knowledgeDirs?: Record<string, BotKnowledgeDirInfo>;
 }
 
 export interface BotCreateInput {

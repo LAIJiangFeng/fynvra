@@ -2081,7 +2081,6 @@ export const zhCN = {
     group: '群',
     groupReadOnly: '这是 Bot 的群会话，只能查看',
     edit: '编辑',
-    knowledgeFolder: '资料文件夹',
     remove: '删除',
     removeConfirm: '删除 Bot「{name}」？',
     removeDetail: '它的会话会保留，回到所属工作区的会话列表',
@@ -2208,10 +2207,7 @@ export const zhCN = {
       connectorNotConnected: '未连接',
       goToConfigure: '去配置',
       connectorConnected: '已连接',
-      knowledgeHint:
-        '放参考文件（模板、规范、往期报告等），Bot 每次对话会看到文件清单，需要时读取；群聊里只读',
       workDirMissing: '工作文件夹不存在',
-      knowledgeMissing: '资料文件夹不存在',
       open: '打开',
       change: '更改…',
       resetDefault: '恢复默认',

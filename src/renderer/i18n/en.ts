@@ -2163,7 +2163,6 @@ export const en: MessagesShape<typeof zhCN> = {
     group: 'Group',
     groupReadOnly: 'This is a bot group session and is read-only',
     edit: 'Edit',
-    knowledgeFolder: 'Knowledge folder',
     remove: 'Delete',
     removeConfirm: 'Delete bot "{name}"?',
     removeDetail: 'Its sessions are kept and go back to the session list of their workspace',
@@ -2292,10 +2291,7 @@ export const en: MessagesShape<typeof zhCN> = {
       connectorNotConnected: 'Disconnected',
       goToConfigure: 'Configure',
       connectorConnected: 'Connected',
-      knowledgeHint:
-        'Add reference files (templates, guidelines, past reports, etc.). The bot sees the file list in every chat and reads them as needed; read-only in group chats',
       workDirMissing: 'Working folder does not exist',
-      knowledgeMissing: 'Knowledge folder does not exist',
       open: 'Open',
       change: 'Change…',
       resetDefault: 'Restore default',

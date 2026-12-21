@@ -18,7 +18,6 @@ const data = vi.hoisted(() => ({
   lists: {} as Record<string, SessionSummary[]>,
   botIds: null as ReadonlySet<string> | null,
   loadSessions: vi.fn(async (_workspaceId: string) => {}),
-  openKnowledge: vi.fn(async (_id: string) => ({ ok: true as const })),
   rows: [] as Row[],
   owns: null as ((sessionId: string) => boolean) | null,
   menuHandlers: [] as Array<{ label: string; onClick?: () => void }>,
@@ -49,8 +48,6 @@ vi.mock('@/stores/bots', () => {
   useBotsStore.getState = state;
   return {
     useBotsStore,
-    callBots: (call: (api: { openKnowledge: typeof data.openKnowledge }) => Promise<unknown>) =>
-      call({ openKnowledge: data.openKnowledge }),
     confirmRemoveBot: vi.fn(async () => false),
     startBotSession: vi.fn(async () => true),
   };
@@ -140,7 +137,6 @@ beforeEach(() => {
   data.lists = {};
   data.botIds = null;
   data.loadSessions.mockClear();
-  data.openKnowledge.mockClear();
   data.rows = [];
   data.owns = null;
   data.menuHandlers = [];
@@ -197,17 +193,6 @@ describe('Bot 分区：统一显示与菜单', () => {
     ]);
     expect(enabledHtml).toContain('通用 · repo · 可用于群聊');
     expect(enabledHtml).toContain('通用 · 可用于群聊');
-  });
-
-  it('每个 Bot 的更多菜单都包含「资料文件夹」并触发 openKnowledge(botId)', () => {
-    const label = translatorOf('zh-CN')('bots.knowledgeFolder');
-    const html = render([assistant, custom]);
-    expect(html.split(label)).toHaveLength(3);
-    const items = data.menuHandlers.filter((item) => item.label === label);
-    expect(items).toHaveLength(2);
-    items[0]?.onClick?.();
-    items[1]?.onClick?.();
-    expect(data.openKnowledge.mock.calls).toEqual([['assistant'], ['b1']]);
   });
 });
 

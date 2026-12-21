@@ -3,7 +3,6 @@ import {
   ChevronRight,
   Clock,
   Ellipsis,
-  FolderOpen,
   MessageSquarePlus,
   Pencil,
   Plus,
@@ -22,7 +21,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
-import { callBots, confirmRemoveBot, startBotSession, useBotsStore } from '@/stores/bots';
+import { confirmRemoveBot, startBotSession, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
@@ -30,7 +29,6 @@ import { BotAvatar } from './BotAvatar';
 import { BotDialog } from './BotDialog';
 import { BotSchedulesDialog } from './BotSchedulesDialog';
 import { groupChatTitle, ownedByBot, sessionsOfBot, unloadedWorkspaceIds } from './botView';
-import { notifyBot } from './notify';
 import { useBotIds } from './useBotIds';
 
 /** 各工作区的会话列表是否已为 Bot 分区补加载过（整个应用只做一次） */
@@ -178,12 +176,6 @@ function BotItem({
 
   const remove = () => confirmRemoveBot(bot);
 
-  // 打开当前 Bot 生效的资料文件夹（默认位置不存在时由主进程创建，自定义目录不自动创建）
-  const openKnowledge = async () => {
-    const result = await callBots((api) => api.openKnowledge(bot.id));
-    if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
-  };
-
   const subtitle = [
     roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
     workspaceLabel,
@@ -240,10 +232,6 @@ function BotItem({
             <DropdownMenuItem onClick={onEdit}>
               <Pencil />
               {t('bots.edit')}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void openKnowledge()}>
-              <FolderOpen />
-              {t('bots.knowledgeFolder')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onSchedules}>
               <Clock />

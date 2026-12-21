@@ -23,9 +23,6 @@ const data = vi.hoisted(() => ({
   removeChatCalls: [] as unknown[],
   chooseWorkDirCalls: [] as string[],
   resetWorkDirCalls: [] as string[],
-  openKnowledgeCalls: [] as string[],
-  chooseKnowledgeDirCalls: [] as string[],
-  resetKnowledgeDirCalls: [] as string[],
   openInCalls: [] as Array<{ workspaceId: string; appId: string }>,
   buttonClicks: new Map<string, (() => void) | undefined>(),
   buttons: [] as Array<{ label: string; onClick?: () => void }>,
@@ -207,18 +204,6 @@ vi.mock('@/stores/bots', () => {
       data.resetWorkDirCalls.push(id);
       return { ok: true as const };
     }),
-    openKnowledge: vi.fn(async (id: string) => {
-      data.openKnowledgeCalls.push(id);
-      return { ok: true as const };
-    }),
-    chooseKnowledgeDir: vi.fn(async (id: string) => {
-      data.chooseKnowledgeDirCalls.push(id);
-      return { ok: true as const, path: '/projects/docs' };
-    }),
-    resetKnowledgeDir: vi.fn(async (id: string) => {
-      data.resetKnowledgeDirCalls.push(id);
-      return { ok: true as const };
-    }),
   };
   return {
     useBotsStore,
@@ -330,9 +315,6 @@ beforeEach(() => {
   data.removeChatCalls = [];
   data.chooseWorkDirCalls = [];
   data.resetWorkDirCalls = [];
-  data.openKnowledgeCalls = [];
-  data.chooseKnowledgeDirCalls = [];
-  data.resetKnowledgeDirCalls = [];
   data.openInCalls = [];
   data.buttonClicks.clear();
   data.buttons = [];
@@ -352,10 +334,6 @@ describe('BotsSettings 设置页', () => {
       workDirs: {
         b1: { path: '/userData/bots/b1', custom: false, exists: true },
         assistant: { path: '/projects/fynvra', custom: true, exists: true },
-      },
-      knowledgeDirs: {
-        b1: { path: '/projects/docs', custom: true, exists: false },
-        assistant: { path: '/userData/bots/assistant/knowledge', custom: false, exists: true },
       },
     };
 
@@ -383,16 +361,13 @@ describe('BotsSettings 设置页', () => {
     // 去掉了长段说明文字（最多放进 title 悬停提示）
     expect(html).not.toContain('Bot 在桌面对话里自己记下的偏好和约定');
 
-    // 基本页签：工作文件夹直接显示路径，无「恢复默认」（因为 custom: false）；资料文件夹 custom: true 且不存在时显示警告与「恢复默认」
+    // 基本页签：工作文件夹直接显示路径，无「恢复默认」（因为 custom: false），基本卡片只含工作文件夹这一条目录行
     expect(html).toContain('工作文件夹');
     expect(html).toContain('title="/userData/bots/b1"');
-    expect(html).toContain('资料文件夹');
-    expect(html).toContain('title="/projects/docs"');
-    expect(html).toContain('资料文件夹不存在');
     expect(html).toContain('允许在群聊里使用');
     expect(html).toContain('role="switch"');
 
-    // 验证「允许在群聊里使用」开关与工作/资料文件夹按钮回调
+    // 验证「允许在群聊里使用」开关与工作文件夹按钮回调
     const mounted = mountSettings();
     try {
       const switchBtn = mounted.container.querySelector<HTMLButtonElement>('button[role="switch"]');
@@ -412,24 +387,17 @@ describe('BotsSettings 设置页', () => {
       const resetButtons = [...mounted.container.querySelectorAll('button')].filter(
         (btn) => btn.textContent === '恢复默认'
       );
-      expect(openButtons).toHaveLength(2);
-      expect(changeButtons).toHaveLength(2);
-      // 只有资料文件夹是 custom: true，所以只有一个「恢复默认」
-      expect(resetButtons).toHaveLength(1);
+      expect(openButtons).toHaveLength(1);
+      expect(changeButtons).toHaveLength(1);
+      expect(resetButtons).toHaveLength(0);
 
       await act(async () => {
         openButtons[0]?.click();
         changeButtons[0]?.click();
-        openButtons[1]?.click();
-        changeButtons[1]?.click();
-        resetButtons[0]?.click();
         await Promise.resolve();
       });
       expect(data.openInCalls).toEqual([{ workspaceId: 'ws-priv', appId: 'explorer' }]);
       expect(data.chooseWorkDirCalls).toEqual(['b1']);
-      expect(data.openKnowledgeCalls).toEqual(['b1']);
-      expect(data.chooseKnowledgeDirCalls).toEqual(['b1']);
-      expect(data.resetKnowledgeDirCalls).toEqual(['b1']);
     } finally {
       mounted.unmount();
     }
@@ -620,7 +588,7 @@ describe('BotsSettings 设置页', () => {
     expect(missingDirHtml).toContain('工作文件夹不存在');
     expect(missingDirHtml).toContain('恢复默认');
 
-    // 找不到工作区时显示「已删除」且只有资料文件夹的「打开」按钮
+    // 找不到工作区时显示「已删除」且无「打开」按钮（仍有「更改…」）
     data.buttons = [];
     data.view = {
       bots: [{ id: 'b-missing', name: 'Missing', roleId: 'general', workspaceId: 'ws-gone' }],
@@ -630,7 +598,8 @@ describe('BotsSettings 设置页', () => {
     };
     const missingWsHtml = renderToStaticMarkup(<BotsSettings />);
     expect(missingWsHtml).toContain('ws-gone（已删除）');
-    expect(data.buttons.filter((item) => item.label === '打开')).toHaveLength(1);
+    expect(data.buttons.filter((item) => item.label === '打开')).toHaveLength(0);
+    expect(data.buttons.filter((item) => item.label === '更改…')).toHaveLength(1);
 
     // 设为默认菜单调用
     data.view = { bots: [custom], chats: [], candidates: [], connectors: [] };

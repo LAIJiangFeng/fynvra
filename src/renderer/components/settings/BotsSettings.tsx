@@ -73,7 +73,6 @@ export function BotsSettings() {
   const [tab, setTab] = useState<BotTab>('basic');
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [workDirBusy, setWorkDirBusy] = useState(false);
-  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
   const [groupsBusy, setGroupsBusy] = useState(false);
 
   const bots = view?.bots ?? [];
@@ -82,53 +81,29 @@ export function BotsSettings() {
   const hasGroupsTab = selectedBot?.groups === true;
   const activeTab: BotTab = tab === 'groups' && !hasGroupsTab ? 'basic' : tab;
   const workDirInfo = selectedBot ? view?.workDirs?.[selectedBot.id] : undefined;
-  const knowledgeInfo = selectedBot ? view?.knowledgeDirs?.[selectedBot.id] : undefined;
 
   // 停在「群聊」页签时若关闭群聊开关或切到未开群聊的 Bot，自动退回「基本」页签
   useEffect(() => {
     if (tab === 'groups' && !hasGroupsTab) setTab('basic');
   }, [tab, hasGroupsTab]);
 
-  const runFolderAction = async (
-    setBusy: (busy: boolean) => void,
-    action: (
-      api: typeof window.fynvra.bots
-    ) => Promise<{ ok: true } | { ok: false; error: string }>,
-    onError?: () => void
+  const runWorkDirAction = async (
+    action: (api: typeof window.fynvra.bots) => Promise<{ ok: true } | { ok: false; error: string }>
   ) => {
-    setBusy(true);
+    setWorkDirBusy(true);
     try {
       const result = await callBots(action);
       if (!result.ok) {
         notifyBot('error', t('bots.actionFailed'), result.error);
-        onError?.();
       }
     } finally {
-      setBusy(false);
+      setWorkDirBusy(false);
     }
   };
 
-  const openKnowledge = (botId: string) =>
-    runFolderAction(
-      setKnowledgeBusy,
-      (api) => api.openKnowledge(botId),
-      () => {
-        const store = useBotsStore.getState();
-        if (typeof store.refresh === 'function') void store.refresh();
-      }
-    );
+  const chooseWorkDir = (botId: string) => runWorkDirAction((api) => api.chooseWorkDir(botId));
 
-  const chooseKnowledgeDir = (botId: string) =>
-    runFolderAction(setKnowledgeBusy, (api) => api.chooseKnowledgeDir(botId));
-
-  const resetKnowledgeDir = (botId: string) =>
-    runFolderAction(setKnowledgeBusy, (api) => api.resetKnowledgeDir(botId));
-
-  const chooseWorkDir = (botId: string) =>
-    runFolderAction(setWorkDirBusy, (api) => api.chooseWorkDir(botId));
-
-  const resetWorkDir = (botId: string) =>
-    runFolderAction(setWorkDirBusy, (api) => api.resetWorkDir(botId));
+  const resetWorkDir = (botId: string) => runWorkDirAction((api) => api.resetWorkDir(botId));
 
   const handleRemove = async (bot: Bot) => {
     const removed = await confirmRemoveBot(bot);
@@ -317,21 +292,6 @@ export function BotsSettings() {
                         canResetWorkDir ? () => void resetWorkDir(selectedBot.id) : undefined
                       }
                     />
-                    <FolderSettingsRow
-                      label={t('bots.knowledgeFolder')}
-                      labelTitle={t('bots.settings.knowledgeHint')}
-                      path={knowledgeInfo?.path}
-                      missing={knowledgeInfo ? !knowledgeInfo.exists : false}
-                      missingText={t('bots.settings.knowledgeMissing')}
-                      busy={knowledgeBusy}
-                      onOpen={() => void openKnowledge(selectedBot.id)}
-                      onChange={() => void chooseKnowledgeDir(selectedBot.id)}
-                      onReset={
-                        knowledgeInfo?.custom
-                          ? () => void resetKnowledgeDir(selectedBot.id)
-                          : undefined
-                      }
-                    />
                     <SettingsRow
                       label={t('bots.settings.groupsMentionLabel')}
                       htmlFor={groupsSwitchId}
@@ -381,10 +341,9 @@ export function BotsSettings() {
   );
 }
 
-/** 路径展示行（工作文件夹 / 资料文件夹共用）：左栏标题 + 等宽路径与缺失警告，右栏依次放打开 / 更改… / 恢复默认 */
+/** 路径展示行：左栏标题 + 等宽路径与缺失警告，右栏依次放打开 / 更改… / 恢复默认 */
 function FolderSettingsRow({
   label,
-  labelTitle,
   path,
   fallback,
   missing,
@@ -395,7 +354,6 @@ function FolderSettingsRow({
   onReset,
 }: {
   label: string;
-  labelTitle?: string;
   path?: string;
   fallback?: string;
   missing: boolean;
@@ -408,7 +366,7 @@ function FolderSettingsRow({
   const t = useT();
   return (
     <SettingsRow
-      label={labelTitle ? <span title={labelTitle}>{label}</span> : label}
+      label={label}
       description={
         path || fallback || missing ? (
           <>

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
@@ -86,12 +85,6 @@ import {
 } from '@shared/types/settings';
 import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
-import {
-  botKnowledgeDir,
-  type ResolvedBotKnowledgeDir,
-  readBotKnowledgePrompt,
-  validateBotKnowledgeDir,
-} from '../bots/knowledge';
 import { locateImportSources } from '../providers/import/locate';
 import type { SessionAttachments } from '../sessions/attachments';
 import type { BranchTracker } from '../sessions/branches';
@@ -240,10 +233,6 @@ export interface AgentHostDeps {
       signal: AbortSignal
     ): Promise<HostCallResult>;
   };
-  /** 解析 Bot 当前生效的资料文件夹（默认按 agentDir 推导）；生产由 src/main/index.ts 注入 */
-  resolveBotKnowledgeDir?(
-    botId: string
-  ): Promise<ResolvedBotKnowledgeDir | undefined> | ResolvedBotKnowledgeDir | undefined;
   /**
    * 删除带 worktree 的会话前删掉它的 worktree 与分支（生产为 OrchestrationService.removeSessionWorktree）；
    * 失败时会话保留。缺省只删注册表记录
@@ -306,12 +295,6 @@ export interface AgentHostService extends AgentHost {
   setCoordinatorLookup(f: (workspaceId: string, runId: string) => string | undefined): void;
   /** 主 agent 会话是否还有未完成的编排任务（摘要的 awaitingWorkers）；由 orchestration 接线时注入 */
   setActiveWorkLookup(f: (sessionId: string) => boolean): void;
-  /** 注入 Bot 生效资料文件夹解析器；由 `src/main/index.ts` 在创建 BotService 后接线 */
-  setBotKnowledgeDirLookup(
-    f: (
-      botId: string
-    ) => Promise<ResolvedBotKnowledgeDir | undefined> | ResolvedBotKnowledgeDir | undefined
-  ): void;
   /** 模型是否支持该思考档位（不支持推理的模型只接受 off） */
   checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<IpcResult<object>>;
   start(): void;
@@ -604,7 +587,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   let workerHostFor: (sessionId: string) => WorkerHost | null = () => null;
   let coordinatorOf: (workspaceId: string, runId: string) => string | undefined = () => undefined;
   let hasActiveWork: (sessionId: string) => boolean = () => false;
-  let resolveBotKnowledgeDirLookup = deps.resolveBotKnowledgeDir;
 
   const observers = new Set<SessionObserver>();
   const failureListeners = new Set<() => void>();
@@ -908,65 +890,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         deps.workspaces.get(stored.workspaceId)?.vcs === 'none' ||
         (stored.dispatchId !== undefined && stored.worktreeId === undefined);
       const attachmentsDir = deps.attachments?.dirOf(stored.id);
-      const botId = stored.bot && isValidBotId(stored.bot.id) ? stored.bot.id : undefined;
-      let knowledgeDir: string | undefined;
-      if (botId) {
-        let resolvedKnowledge: ResolvedBotKnowledgeDir | undefined;
-        try {
-          resolvedKnowledge = (await resolveBotKnowledgeDirLookup?.(botId)) ?? {
-            path: botKnowledgeDir(join(dirname(deps.agentDir), 'bots'), botId),
-            custom: false,
-          };
-        } catch (error) {
-          log(
-            'warn',
-            `session ${stored.id}: failed to resolve knowledge folder for bot ${botId}: ${errorMessage(error)}`
-          );
-        }
-        if (resolvedKnowledge?.custom) {
-          const checked = await validateBotKnowledgeDir(resolvedKnowledge.path, {
-            sensitivePaths: groupSensitivePaths(deps.agentDir),
-          });
-          if (checked.ok) {
-            knowledgeDir = checked.path;
-          } else {
-            log(
-              'warn',
-              `session ${stored.id}: skipped custom knowledge folder for bot ${botId}: ${checked.error}`
-            );
-          }
-        } else if (resolvedKnowledge) {
-          // 默认目录若被替换成符号链接或非目录，同样跳过且不加入 readable root
-          let invalidDefault = false;
-          try {
-            const info = await lstat(resolvedKnowledge.path);
-            if (info.isSymbolicLink() || !info.isDirectory()) invalidDefault = true;
-          } catch {
-            // 默认目录尚未懒创建时照常保留路径，供群会话按需只读
-          }
-          if (invalidDefault) {
-            log(
-              'warn',
-              `session ${stored.id}: skipped invalid default knowledge folder for bot ${botId}`
-            );
-          } else {
-            knowledgeDir = resolvedKnowledge.path;
-          }
-        }
-      }
-      const knowledgePrompt = knowledgeDir
-        ? await readBotKnowledgePrompt(knowledgeDir).catch(() => undefined)
-        : undefined;
-      const roleSpec =
-        knowledgePrompt !== undefined
-          ? {
-              ...role,
-              approvalMode: stored.approvalMode,
-              systemPrompt: [role.systemPrompt?.trim(), knowledgePrompt]
-                .filter(Boolean)
-                .join('\n\n'),
-            }
-          : { ...role, approvalMode: stored.approvalMode };
       // 档位会话一律不带记忆（worker 与 agent-runtime 另有拦截）
       const memory = profile ? undefined : await memorySpecFor(stored);
       return {
@@ -974,7 +897,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ref: resolved.ref,
         spec: {
           // 审批门按会话自己的档位建（创建时取自角色，之后可能被用户切过）
-          role: roleSpec,
+          role: { ...role, approvalMode: stored.approvalMode },
           cwd: stored.cwd,
           sessionFile: sessionFilePath(deps.agentDir, stored.id),
           ...(attachmentsDir ? { attachmentsDir } : {}),
@@ -1009,7 +932,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
             ? {
                 profile,
                 groupSensitivePaths: groupSensitivePaths(deps.agentDir),
-                ...(knowledgeDir ? { groupReadableRoots: [knowledgeDir] } : {}),
               }
             : {}),
           ...(memory ? { memory } : {}),
@@ -2554,9 +2476,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     },
     setActiveWorkLookup(lookup) {
       hasActiveWork = lookup;
-    },
-    setBotKnowledgeDirLookup(lookup) {
-      resolveBotKnowledgeDirLookup = lookup;
     },
 
     start() {

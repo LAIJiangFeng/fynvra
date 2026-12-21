@@ -121,8 +121,6 @@ export interface Bot {
   avatar?: BotAvatar;
   /** 允许在飞书 / Telegram 群聊里使用（点名或作为默认 Bot）。 */
   groups?: true;
-  /** 自定义资料文件夹绝对路径（不超过 1024 字符）；缺省时使用默认位置。 */
-  knowledgeDir?: string;
 }
 
 /** 群聊类型：群或私聊。 */

@@ -411,12 +411,6 @@ export const IPC_CHANNELS = {
   BOTS_CHOOSE_WORK_DIR: 'bots:choose-work-dir',
   /** `{ id }`：恢复默认私有工作文件夹（不存在时自动创建） */
   BOTS_RESET_WORK_DIR: 'bots:reset-work-dir',
-  /** `{ id }`：确保默认资料文件夹存在（自定义目录不自动创建）并用系统文件管理器打开 */
-  BOTS_OPEN_KNOWLEDGE: 'bots:open-knowledge',
-  /** `{ id }` → `{ canceled: true } | { path }`：Main 弹目录选择框并校验后设置自定义资料文件夹 */
-  BOTS_CHOOSE_KNOWLEDGE_DIR: 'bots:choose-knowledge-dir',
-  /** `{ id }`：清除自定义资料文件夹，恢复默认位置（不删磁盘文件） */
-  BOTS_RESET_KNOWLEDGE_DIR: 'bots:reset-knowledge-dir',
   /** `{ botId? }` → `{ schedules }`：列出指定 Bot 或全部定时任务 */
   BOTS_SCHEDULES_LIST: 'bots:schedules-list',
   /** `{ id?, botId, name, prompt, when, deliver, enabled }` → `{ schedule }`：新建或修改定时任务 */
