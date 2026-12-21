@@ -6,12 +6,14 @@ import {
   botFormValid,
   botIdOfSession,
   botIdsOf,
+  botNameFromRole,
   botUpdateInput,
   filterVisibleWorkspaces,
   groupChatTitle,
   initialBotWorkspaceId,
   isGroupSession,
   knownBotIds,
+  nextBotNameForRoleChange,
   sessionsOfBot,
   stepBotAvatarPreset,
   unloadedWorkspaceIds,
@@ -264,5 +266,24 @@ describe('按钮与表单', () => {
     });
     expect(assistantEnabled).toEqual({ id: 'assistant', groups: true });
     expect(parseBotUpdateInput(assistantEnabled)).toEqual(assistantEnabled);
+  });
+
+  it('Bot 默认名称跟随角色名称并截断到 40 字；手动修改后切换角色不覆盖，清空后恢复跟随', () => {
+    const longRoleName = `  ${'角'.repeat(45)}  `;
+    expect(botNameFromRole(longRoleName)).toBe('角'.repeat(40));
+    expect(botNameFromRole('   ')).toBe('');
+
+    // 等于切换前角色名时跟随
+    expect(nextBotNameForRoleChange('Worker', 'Worker', '代码审查')).toBe('代码审查');
+    expect(nextBotNameForRoleChange('角'.repeat(40), longRoleName, '测试')).toBe('测试');
+    // 新角色名超过 40 字时截断
+    expect(nextBotNameForRoleChange('Worker', 'Worker', longRoleName)).toBe('角'.repeat(40));
+    // 名称为空（含纯空白）时跟随
+    expect(nextBotNameForRoleChange('', 'Worker', '代码审查')).toBe('代码审查');
+    expect(nextBotNameForRoleChange('   ', 'Worker', '代码审查')).toBe('代码审查');
+    // 手动改过名称后不覆盖
+    expect(nextBotNameForRoleChange('我的助理', 'Worker', '代码审查')).toBe('我的助理');
+    // 原角色已被删除且名称非空时不覆盖
+    expect(nextBotNameForRoleChange('旧 Bot', undefined, '代码审查')).toBe('旧 Bot');
   });
 });

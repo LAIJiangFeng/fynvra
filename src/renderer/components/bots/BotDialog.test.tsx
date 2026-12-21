@@ -1,30 +1,47 @@
-import type { Bot } from '@fynvra/core';
+import type { Bot, Role } from '@fynvra/core';
 import type { WorkspaceSummary } from '@shared/types/workspace';
-import type { ReactElement, ReactNode } from 'react';
+import { parseHTML } from 'linkedom';
+import { act, type ChangeEvent, type ReactElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
 import { BotDialog } from './BotDialog';
+
+type RoleSummary = Pick<Role, 'id' | 'name'>;
 
 const data = vi.hoisted(() => ({
   workspaces: [
     { id: 'ws-1', name: 'Repo A', displayPath: '/repo-a', vcs: 'git' },
     { id: 'ws-hidden', name: 'PrivateDir', displayPath: '/bots/b1', vcs: 'none', hidden: true },
   ] as WorkspaceSummary[],
+  roles: [
+    { id: 'worker', name: 'Worker' },
+    { id: 'reviewer', name: '代码审查员' },
+  ] as RoleSummary[],
+  onRoleChange: null as ((value: string | null) => void) | null,
+  onNameChange: null as ((value: string) => void) | null,
+  onRoleCreated: null as ((role: Role) => void) | null,
+  nameValue: '',
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 vi.mock('./BotAvatar', () => ({ BotAvatar: () => null }));
-vi.mock('./BotRoleDialog', () => ({ BotRoleDialog: () => null }));
+vi.mock('./BotRoleDialog', () => ({
+  BotRoleDialog: ({ onCreated }: { onCreated: (role: Role) => void }) => {
+    data.onRoleCreated = onCreated;
+    return null;
+  },
+}));
 vi.mock('./avatarImage', () => ({ readBotAvatarFile: vi.fn() }));
 vi.mock('@/stores/bots', () => ({
   callBots: vi.fn(),
   useBotsStore: { getState: () => ({ refresh: vi.fn(async () => {}) }) },
 }));
 vi.mock('@/stores/roles', () => {
-  const state = { roles: [{ id: 'worker', name: 'Worker' }] };
+  const state = () => ({ roles: data.roles });
   return {
-    useRolesStore: (select: (value: typeof state) => unknown) => select(state),
+    useRolesStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
   };
 });
 vi.mock('@/stores/workspaces', () => {
@@ -71,13 +88,96 @@ vi.mock('@/components/ui/select', async () => {
   const { createElement } = await import('react');
   const pass = ({ children }: { children?: ReactNode }) => createElement('div', null, children);
   return {
-    Select: pass,
+    Select: ({
+      children,
+      onValueChange,
+    }: {
+      children?: ReactNode;
+      onValueChange?: (value: string | null) => void;
+    }) => {
+      data.onRoleChange = onValueChange ?? null;
+      return createElement('div', null, children);
+    },
     SelectContent: pass,
     SelectItem: pass,
     SelectSeparator: () => null,
     SelectTrigger: pass,
     SelectValue: pass,
   };
+});
+vi.mock('@/components/ui/input', async () => {
+  const { createElement } = await import('react');
+  return {
+    Input: ({
+      id,
+      value,
+      maxLength,
+      disabled,
+      onChange,
+    }: {
+      id?: string;
+      value?: string;
+      maxLength?: number;
+      disabled?: boolean;
+      onChange?: (event: ChangeEvent<HTMLInputElement>) => void;
+    }) => {
+      data.nameValue = value ?? '';
+      data.onNameChange = onChange
+        ? (next) => onChange({ target: { value: next } } as ChangeEvent<HTMLInputElement>)
+        : null;
+      return createElement('input', { id, value, maxLength, disabled, readOnly: true });
+    },
+  };
+});
+vi.mock('@/components/ui/switch', async () => {
+  const { createElement } = await import('react');
+  return {
+    Switch: ({ id, checked, disabled }: { id?: string; checked?: boolean; disabled?: boolean }) =>
+      createElement('button', {
+        type: 'button',
+        id,
+        role: 'switch',
+        'aria-checked': String(Boolean(checked)),
+        disabled,
+      }),
+  };
+});
+
+/** 挂载 BotDialog 以测试表单状态联动（Node 环境通过 linkedom 提供最小 DOM） */
+function mountDialog(bot: Bot | null) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  (globalThis as { window?: unknown }).window = window;
+  (globalThis as { document?: unknown }).document = window.document;
+  const container = window.document.getElementById('root');
+  if (!container) throw new Error('missing test root container');
+  const root = createRoot(container);
+  act(() => {
+    root.render(<BotDialog bot={bot} onClose={() => {}} />);
+  });
+  return {
+    container,
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      (globalThis as { window?: unknown }).window = previousWindow;
+      (globalThis as { document?: unknown }).document = previousDocument;
+    },
+  };
+}
+
+beforeEach(() => {
+  data.roles = [
+    { id: 'worker', name: 'Worker' },
+    { id: 'reviewer', name: '代码审查员' },
+  ];
+  data.onRoleChange = null;
+  data.onNameChange = null;
+  data.onRoleCreated = null;
+  data.nameValue = '';
 });
 
 describe('BotDialog 工作文件夹选择器与群聊开关', () => {
@@ -111,5 +211,102 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
     const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
     expect(assistantHtml).toContain('允许在群聊里使用');
+  });
+});
+
+describe('BotDialog 名称跟随角色', () => {
+  it('新建时默认名称等于当前选中角色名，超过 40 字时截断', () => {
+    const html = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
+    expect(data.nameValue).toBe('Worker');
+    expect(html).toContain('value="Worker"');
+
+    data.roles = [{ id: 'long', name: '角'.repeat(45) }];
+    renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
+    expect(data.nameValue).toBe('角'.repeat(40));
+  });
+
+  it('切换角色时名称跟着变（含新建角色自动选中与清空后恢复跟随）', () => {
+    data.roles = [
+      { id: 'worker', name: 'Worker' },
+      { id: 'reviewer', name: '代码审查员' },
+      { id: 'long', name: '长'.repeat(45) },
+    ];
+    const mounted = mountDialog(null);
+    try {
+      expect(data.nameValue).toBe('Worker');
+
+      // 切换到「代码审查员」，名称跟随变化
+      act(() => {
+        data.onRoleChange?.('reviewer');
+      });
+      expect(data.nameValue).toBe('代码审查员');
+
+      // 切换到超长角色名，自动截断到 40 字
+      act(() => {
+        data.onRoleChange?.('long');
+      });
+      expect(data.nameValue).toBe('长'.repeat(40));
+
+      // 通过「＋ 新建角色…」新建并自动选中角色，也按同一规则跟随
+      act(() => {
+        data.onRoleChange?.(':new');
+      });
+      const createdRole = { id: 'qa', name: '测试工程师' } as Role;
+      data.roles = [...data.roles, createdRole];
+      act(() => {
+        data.onRoleCreated?.(createdRole);
+      });
+      expect(data.nameValue).toBe('测试工程师');
+
+      // 名称被清空（仅空白）后再切换角色，重新跟随新角色名
+      act(() => {
+        data.onNameChange?.('   ');
+      });
+      act(() => {
+        data.onRoleChange?.('worker');
+      });
+      expect(data.nameValue).toBe('Worker');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('手动改过名称后再切换角色，名称不变（编辑已有 Bot 同理）', () => {
+    const mountedCreate = mountDialog(null);
+    try {
+      act(() => {
+        data.onNameChange?.('我的专属助手');
+      });
+      act(() => {
+        data.onRoleChange?.('reviewer');
+      });
+      expect(data.nameValue).toBe('我的专属助手');
+    } finally {
+      mountedCreate.unmount();
+    }
+
+    // 编辑已有 Bot（自定义名称）切换角色不覆盖
+    const customBot: Bot = { id: 'b1', name: '自定义Bot', roleId: 'worker' };
+    const mountedEditCustom = mountDialog(customBot);
+    try {
+      act(() => {
+        data.onRoleChange?.('reviewer');
+      });
+      expect(data.nameValue).toBe('自定义Bot');
+    } finally {
+      mountedEditCustom.unmount();
+    }
+
+    // 编辑已有 Bot（名称恰好等于原角色名）切换角色时跟随新角色名
+    const roleNamedBot: Bot = { id: 'b2', name: 'Worker', roleId: 'worker' };
+    const mountedEditSame = mountDialog(roleNamedBot);
+    try {
+      act(() => {
+        data.onRoleChange?.('reviewer');
+      });
+      expect(data.nameValue).toBe('代码审查员');
+    } finally {
+      mountedEditSame.unmount();
+    }
   });
 });

@@ -2070,7 +2070,6 @@ export const zhCN = {
     add: '新建 Bot',
     empty: '还没有 Bot',
     loadFailed: '读取 Bot 失败：{error}',
-    defaultName: '小助理',
     expandSection: '展开 Bot 分区',
     collapseSection: '收起 Bot 分区',
     expandSessions: '展开 {name} 的会话',
