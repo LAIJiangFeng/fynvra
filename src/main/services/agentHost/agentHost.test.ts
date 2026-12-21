@@ -4556,7 +4556,7 @@ describe('Bot 群消息经真实 agentHost', () => {
         env.dir
       );
     await send('m0');
-    await bots.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
+    await bots.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: created.bot.id });
     const replies = () =>
       emit.mock.calls
         .filter(([, event]) => event === 'bots.reply')

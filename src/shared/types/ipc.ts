@@ -395,12 +395,12 @@ export const IPC_CHANNELS = {
   BOTS_REMOVE: 'bots:remove',
   /** `{ id: string | null }`：设置或清除全局默认群聊 Bot */
   BOTS_SET_DEFAULT: 'bots:set-default',
-  /** `{ pluginId, chatId }`：候选 → 已允许 */
+  /** `{ pluginId, chatId, botId }`：候选 → 已允许（并加入指定 Bot） */
   BOTS_ALLOW_CANDIDATE: 'bots:allow-candidate',
   /** `{ pluginId, chatId }`：从候选移除 */
   BOTS_IGNORE_CANDIDATE: 'bots:ignore-candidate',
-  /** `{ pluginId, chatId, active }`：停用 / 启用已允许的群 */
-  BOTS_SET_CHAT_ACTIVE: 'bots:set-chat-active',
+  /** `{ pluginId, chatId, botId, joined }`：把 Bot 加入群或从群里移除 */
+  BOTS_SET_CHAT_BOT: 'bots:set-chat-bot',
   /** `{ pluginId, chatId }`：移除已允许的群 */
   BOTS_REMOVE_CHAT: 'bots:remove-chat',
   /** `{ id }` → `{ session }`：最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */

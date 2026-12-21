@@ -128,13 +128,13 @@ export interface Bot {
 /** 群聊类型：群或私聊。 */
 export type BotChatType = 'group' | 'p2p';
 
-/** 已允许的群 / 私聊；停用（active: false）时不处理消息。 */
+/** 已允许的群 / 私聊；`botIds` 表示哪些 Bot 在这个群（或私聊）里工作。 */
 export interface BotChat {
   pluginId: string;
   chatId: string;
   type: BotChatType;
   title: string;
-  active: boolean;
+  botIds: string[];
 }
 
 /** 发过消息但还没被允许的群 / 私聊。 */

@@ -550,7 +550,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyBotNoWorkspace: 'This Bot currently has no available workspace; choose one for it first',
     replyBotRoleMissing: "This Bot's role was deleted; choose a role again",
     replySelectBot: 'Please put a Bot name after @bot. Available: {names}',
-    replyNoGroupBots: 'No Bot is enabled for group chats yet. Enable one in Fynvra Settings → Bots',
     nameListSeparator: ', ',
   },
 };

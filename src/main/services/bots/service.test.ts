@@ -245,7 +245,9 @@ async function ready(t: Setup, chats: string[] = ['g1']): Promise<string> {
   expect(await t.service.setDefault(created.bot.id)).toEqual({ ok: true });
   for (const chatId of chats) {
     await t.service.inbound(PLUGIN, message({ chatId }), '/data');
-    expect(await t.service.allowCandidate({ pluginId: PLUGIN, chatId })).toEqual({ ok: true });
+    expect(
+      await t.service.allowCandidate({ pluginId: PLUGIN, chatId, botId: created.bot.id })
+    ).toEqual({ ok: true });
   }
   return created.bot.id;
 }
@@ -465,8 +467,24 @@ describe('Bot 管理与插件', () => {
 });
 
 describe('群管理', () => {
-  it('候选 → 允许 → 停用 / 启用 → 移除后再发又成为候选；忽略后再发重新出现', async () => {
+  it('候选 → 允许并加入 Bot → setChatBot 加入/移除（移除最后一个仍在 chats 里）→ removeChat 后再发又成为候选；忽略后再发重新出现', async () => {
     const t = setup();
+    const b1Res = await t.service.create({
+      name: 'One',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    const b2Res = await t.service.create({
+      name: 'Two',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    if (!b1Res.ok || !b2Res.ok) throw new Error('create failed');
+    const b1 = b1Res.bot.id;
+    const b2 = b2Res.bot.id;
+
     await t.service.pluginStarted(PLUGIN, ['bot']);
     expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({
       accepted: false,
@@ -480,27 +498,94 @@ describe('群管理', () => {
     });
     expect((await t.service.view()).candidates).toEqual([]);
     await t.service.inbound(PLUGIN, message(), '/data');
-    expect(await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' })).toEqual({
+    expect(await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: b1 })).toEqual({
       ok: true,
     });
     expect((await t.service.view()).chats).toEqual([
-      { pluginId: PLUGIN, chatId: 'g1', type: 'group', title: '反馈群', active: true },
+      { pluginId: PLUGIN, chatId: 'g1', type: 'group', title: '反馈群', botIds: [b1] },
     ]);
+
+    // 再加入第二个 Bot
     expect(
-      await t.service.setChatActive({ pluginId: PLUGIN, chatId: 'g1', active: false })
+      await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: b2, joined: true })
     ).toEqual({ ok: true });
-    expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({
-      accepted: false,
-      reason: 'inactive',
-    });
-    expect(await t.service.removeChat({ pluginId: PLUGIN, chatId: 'g1' })).toEqual({ ok: true });
+    expect((await t.service.view()).chats[0]?.botIds).toEqual([b1, b2]);
+
+    // 移除第一个，再移除最后一个：群仍留在 chats 里（botIds 为空），发消息返回 candidate 且不回复
+    expect(
+      await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: b1, joined: false })
+    ).toEqual({ ok: true });
+    expect(
+      await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: b2, joined: false })
+    ).toEqual({ ok: true });
+    expect((await t.service.view()).chats).toEqual([
+      { pluginId: PLUGIN, chatId: 'g1', type: 'group', title: '反馈群', botIds: [] },
+    ]);
     expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({
       accepted: false,
       reason: 'candidate',
     });
-    expect(await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'nope' })).toMatchObject({
-      ok: false,
+    expect(replies(t)).toHaveLength(0);
+
+    // 忽略（removeChat）后再发重新进入候选
+    expect(await t.service.removeChat({ pluginId: PLUGIN, chatId: 'g1' })).toEqual({ ok: true });
+    expect((await t.service.view()).chats).toEqual([]);
+    expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({
+      accepted: false,
+      reason: 'candidate',
     });
+    expect((await t.service.view()).candidates).toHaveLength(1);
+    expect(
+      await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'nope', botId: b1 })
+    ).toMatchObject({ ok: false });
+    expect(
+      await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: 'missing' })
+    ).toMatchObject({ ok: false });
+  });
+
+  it('删除 Bot 时从所有群的 botIds 中去掉；关闭群聊开关时保留 botIds，重新开启即恢复', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    const b1Res = await t.service.create({
+      name: 'Alpha',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    const b2Res = await t.service.create({
+      name: 'Beta',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    if (!b1Res.ok || !b2Res.ok) throw new Error('create failed');
+    const b1 = b1Res.bot.id;
+    const b2 = b2Res.bot.id;
+
+    await t.service.inbound(PLUGIN, message({ chatId: 'g1' }), '/data');
+    await t.service.inbound(PLUGIN, message({ chatId: 'g2' }), '/data');
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: b1 });
+    await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: b2, joined: true });
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g2', botId: b1 });
+
+    // 关闭 b1 的 groups：botIds 不动，g2 无可用 Bot 返回 candidate；重新开启后自动恢复
+    expect(await t.service.update({ id: b1, groups: false })).toMatchObject({ ok: true });
+    expect((await t.service.view()).chats.find((c) => c.chatId === 'g2')?.botIds).toEqual([b1]);
+    expect(await t.service.inbound(PLUGIN, message({ chatId: 'g2' }), '/data')).toEqual({
+      accepted: false,
+      reason: 'candidate',
+    });
+    expect(await t.service.update({ id: b1, groups: true })).toMatchObject({ ok: true });
+    expect(await t.service.inbound(PLUGIN, message({ chatId: 'g2' }), '/data')).toEqual({
+      accepted: true,
+    });
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('【Alpha】ok');
+
+    // 删除 b1：同一次保存里把 b1 从所有群的 botIds 移除
+    expect(await t.service.remove(b1)).toEqual({ ok: true });
+    const view = await t.service.view();
+    expect(view.chats.find((c) => c.chatId === 'g1')?.botIds).toEqual([b2]);
+    expect(view.chats.find((c) => c.chatId === 'g2')?.botIds).toEqual([]);
   });
 
   it('候选群重复发消息：群名 / 类型没变不写盘不广播，lastSeenAt 随下次写盘保存', async () => {
@@ -597,7 +682,7 @@ describe('群消息', () => {
     if (!bot.ok) return;
     await t.service.setDefault(bot.bot.id);
     await t.service.inbound(PLUGIN, message(), '/data');
-    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: bot.bot.id });
 
     // 未绑定 workspaceId 时懒创建私有工作区处理
     expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({ accepted: true });
@@ -657,9 +742,9 @@ describe('群消息', () => {
 
   it('群名与发送者去掉控制字符与双向控制符，伪造不出包裹层外的「[群名] 发送者:」；会话标题同样清洗', async () => {
     const t = setup({ autoReply: () => 'ok' });
-    await ready(t);
+    const defaultId = await ready(t);
     await t.service.inbound(PLUGIN, message({ chatId: 'g9', chatTitle: '坏\u202e群\n' }), '/data');
-    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g9' });
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g9', botId: defaultId });
     await t.service.inbound(
       PLUGIN,
       message({
@@ -871,9 +956,9 @@ describe('群消息', () => {
 
   it('两个插件的同名群各自开会话，回复只推给消息来源的插件', async () => {
     const t = setup({ autoReply: (text) => (text.includes('飞书群') ? 'A' : 'B') });
-    await ready(t);
+    const defaultId = await ready(t);
     await t.service.inbound(OTHER_PLUGIN, message({ chatTitle: 'TG 群' }), '/data');
-    await t.service.allowCandidate({ pluginId: OTHER_PLUGIN, chatId: 'g1' });
+    await t.service.allowCandidate({ pluginId: OTHER_PLUGIN, chatId: 'g1', botId: defaultId });
     await t.service.inbound(PLUGIN, message({ chatTitle: '飞书群', messageId: 'f1' }), '/data');
     await t.service.inbound(
       OTHER_PLUGIN,
@@ -1436,7 +1521,9 @@ describe('bots.json', () => {
       { id: 'assistant', name: '助手', roleId: 'assistant', groups: true },
     ]);
     expect(view.defaultBotId).toBe('assistant');
-    expect(view.chats).toHaveLength(1);
+    expect(view.chats).toEqual([
+      { pluginId: PLUGIN, chatId: 'g1', type: 'group', title: 'G', botIds: ['assistant'] },
+    ]);
     expect(view.candidates).toEqual([]);
 
     // 另一份数据里与已有开启群聊的 Bot 重名：迁移不开 groups、不设默认，并通过 service.log 记录原因
@@ -1895,8 +1982,23 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
       groups: true,
     });
     const docsId = docsRes.ok ? docsRes.bot.id : '';
+    expect(
+      await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: docsId, joined: true })
+    ).toEqual({ ok: true });
     // 未开启 groups 的 Bot 不会被路由到
-    await t.service.create({ name: 'Hidden', roleId: 'worker', workspaceId: 'ws-1' });
+    const hiddenRes = await t.service.create({
+      name: 'Hidden',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    if (hiddenRes.ok) {
+      await t.service.setChatBot({
+        pluginId: PLUGIN,
+        chatId: 'g1',
+        botId: hiddenRes.bot.id,
+        joined: true,
+      });
+    }
 
     const cases = [
       ['@Docs 帮我看下', '帮我看下'],
@@ -1940,23 +2042,55 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     expect(defaultSessions).toHaveLength(1);
   });
 
-  it('未点名且没有默认 Bot 时不建会话并直接回提示：有可群聊 Bot 列前 10 个名字，一个都没有提示去设置开启', async () => {
-    const t = setup();
-    await t.service.inbound(PLUGIN, message(), '/data');
-    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
-
-    // 没有任何开启群聊的 Bot（只有未开启的）
-    await t.service.create({ name: 'Private', roleId: 'worker', workspaceId: 'ws-1' });
-    expect(await t.service.inbound(PLUGIN, message({ messageId: 'n1' }), '/data')).toEqual({
-      accepted: true,
+  it('按群的可用 Bot 路由：无可用 Bot 返回 candidate；只有一个可用 Bot 直接交给它；多个可用 Bot 无默认时只列本群 Bot；不在本群的 Bot 不算点名', async () => {
+    const t = setup({ autoReply: (prompt) => `收到:${prompt.split('\n')[1] ?? ''}` });
+    const otherRes = await t.service.create({
+      name: 'Outsider',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
     });
-    expect(replies(t)).toHaveLength(1);
-    expect(replyText(t, 0)).toBe('还没有可以在群聊里使用的 Bot，请在 Fynvra「设置 → Bot」里开启');
-    expect(t.sessions).toEqual([]);
-    expect(t.agentHost.prompt).not.toHaveBeenCalled();
+    const privRes = await t.service.create({
+      name: 'Private',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    const b1Res = await t.service.create({
+      name: 'B1',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    if (!otherRes.ok || !privRes.ok || !b1Res.ok) throw new Error('create failed');
+    const outsiderId = otherRes.bot.id;
+    const privId = privRes.bot.id;
+    const b1Id = b1Res.bot.id;
 
-    // 开启 11 个可群聊的 Bot，但都不设为默认：提示最多列 10 个名字
-    for (let i = 1; i <= 11; i++) {
+    // g1 只有关闭 groups 的 Private：可用 Bot 为 0，返回 candidate 且不回复，群仍留在 chats
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: privId });
+    expect(await t.service.inbound(PLUGIN, message({ messageId: 'n0' }), '/data')).toEqual({
+      accepted: false,
+      reason: 'candidate',
+    });
+    expect(replies(t)).toHaveLength(0);
+    expect((await t.service.view()).chats).toHaveLength(1);
+
+    // 设为全局默认 Bot 是 outsider（不在 g1 里），同时把 B1 加入 g1：g1 只有一个可用 Bot B1，应直接交给 B1；
+    // 点名不在 g1 的 @Outsider 也不算点名，同样交给 B1 且保留原文
+    expect(await t.service.setDefault(outsiderId)).toEqual({ ok: true });
+    expect(
+      await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: b1Id, joined: true })
+    ).toEqual({ ok: true });
+    expect(
+      await t.service.inbound(PLUGIN, message({ messageId: 's1', text: '@Outsider hi' }), '/data')
+    ).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('【B1】收到:@Outsider hi');
+
+    // 再加 11 个 Bot 到 g1（总计 12 个可用 Bot），且默认 Bot（Outsider）不在 g1：提示只列 g1 的前 10 个 Bot，不列 Outsider 和 Private
+    expect(await t.service.setDefault(null)).toEqual({ ok: true });
+    for (let i = 2; i <= 12; i++) {
       const created = await t.service.create({
         name: `B${i}`,
         roleId: 'worker',
@@ -1964,16 +2098,35 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
         groups: true,
       });
       expect(created.ok).toBe(true);
+      if (created.ok) {
+        await t.service.setChatBot({
+          pluginId: PLUGIN,
+          chatId: 'g1',
+          botId: created.bot.id,
+          joined: true,
+        });
+      }
     }
-    expect(await t.service.inbound(PLUGIN, message({ messageId: 'n2' }), '/data')).toEqual({
+    const roundsBefore = t.rounds.length;
+    expect(
+      await t.service.inbound(PLUGIN, message({ messageId: 'n2', text: '大家好' }), '/data')
+    ).toEqual({
       accepted: true,
     });
     expect(replies(t)).toHaveLength(2);
     expect(replyText(t, 1)).toBe(
       '请在 @机器人 后面先写 Bot 名字，可用：B1、B2、B3、B4、B5、B6、B7、B8、B9、B10'
     );
-    expect(t.sessions).toEqual([]);
-    expect(t.agentHost.prompt).not.toHaveBeenCalled();
+    expect(replyText(t, 1)).not.toContain('Outsider');
+    expect(replyText(t, 1)).not.toContain('Private');
+    expect(t.rounds).toHaveLength(roundsBefore);
+
+    // 点名在群里的 B2：正确路由到 B2
+    expect(
+      await t.service.inbound(PLUGIN, message({ messageId: 'm-b2', text: '@B2 帮我看下' }), '/data')
+    ).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(replyText(t, 2)).toBe('【B2】收到:帮我看下');
   });
 
   it('最长的名字优先匹配，避免短名字抢先命中', async () => {
@@ -1993,6 +2146,8 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     });
     const shortId = shortRes.ok ? shortRes.bot.id : '';
     const longId = longRes.ok ? longRes.bot.id : '';
+    await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: shortId, joined: true });
+    await t.service.setChatBot({ pluginId: PLUGIN, chatId: 'g1', botId: longId, joined: true });
 
     await t.service.inbound(
       PLUGIN,
@@ -2009,12 +2164,20 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
   it('只点名没有正文和附件时回复「请在 Bot 名字后面写要做的事」；有附件时照常投递', async () => {
     const t = setup({ autoReply: () => '看完了' });
     await ready(t);
-    await t.service.create({
+    const docsRes = await t.service.create({
       name: 'Docs',
       roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
+    if (docsRes.ok) {
+      await t.service.setChatBot({
+        pluginId: PLUGIN,
+        chatId: 'g1',
+        botId: docsRes.bot.id,
+        joined: true,
+      });
+    }
 
     await t.service.inbound(PLUGIN, message({ messageId: 'e1', text: '@Docs' }), '/data');
     await t.service.inbound(PLUGIN, message({ messageId: 'e2', text: ' /Docs：  ' }), '/data');
@@ -2050,7 +2213,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     const t = setup({ autoReply: () => '处理完成' });
     // 故意不设默认 Bot
     await t.service.inbound(PLUGIN, message(), '/data');
-    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
 
     const soloRes = await t.service.create({
       name: 'Solo',
@@ -2060,6 +2222,7 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     });
     expect(soloRes.ok).toBe(true);
     if (!soloRes.ok) return;
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1', botId: soloRes.bot.id });
 
     expect(
       await t.service.inbound(PLUGIN, message({ messageId: 's1', text: '@Solo 记录一下' }), '/data')
@@ -2078,12 +2241,20 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
   it('被点名的 Bot 走同样的违规预检与出站过滤，且和【Bot 名】一起返回', async () => {
     const t = setup({ autoReply: () => `路径 /home/ann/docs/a.ts` });
     await ready(t);
-    await t.service.create({
+    const docsRes = await t.service.create({
       name: 'Docs',
       roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
+    if (docsRes.ok) {
+      await t.service.setChatBot({
+        pluginId: PLUGIN,
+        chatId: 'g1',
+        botId: docsRes.bot.id,
+        joined: true,
+      });
+    }
 
     // 出站过滤替换本机路径后加上前缀
     await t.service.inbound(PLUGIN, message({ messageId: 'f1', text: '@Docs 看下文件' }), '/data');
@@ -2122,6 +2293,24 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
       groups: true,
     });
     if (!botA.ok || !botB.ok || !botC.ok) throw new Error('create bots failed');
+    await t.service.setChatBot({
+      pluginId: PLUGIN,
+      chatId: 'g1',
+      botId: botA.bot.id,
+      joined: true,
+    });
+    await t.service.setChatBot({
+      pluginId: PLUGIN,
+      chatId: 'g1',
+      botId: botB.bot.id,
+      joined: true,
+    });
+    await t.service.setChatBot({
+      pluginId: PLUGIN,
+      chatId: 'g1',
+      botId: botC.bot.id,
+      joined: true,
+    });
 
     // 先给默认 Bot 排一条阻塞的请求，后面 3 条分别测：删 Bot、关 groups、删工作区，最后再来一条正常消息
     await t.service.inbound(PLUGIN, message({ messageId: 'q0', text: '小助理先跑' }), '/data');

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseBotAllowCandidateInput,
+  parseBotChatBotInput,
   parseBotCreateInput,
   parseBotDefaultInput,
   parseBotScheduleIdInput,
@@ -148,6 +150,53 @@ describe('bots create/update IPC parsers', () => {
       { id: null, extra: 1 },
     ]) {
       expect(parseBotDefaultInput(raw)).toBeNull();
+    }
+  });
+
+  it('parseBotAllowCandidateInput 与 parseBotChatBotInput 校验参数并拒绝多余键', () => {
+    expect(parseBotAllowCandidateInput({ pluginId: 'p1', chatId: 'c1', botId: 'bot-1' })).toEqual({
+      pluginId: 'p1',
+      chatId: 'c1',
+      botId: 'bot-1',
+    });
+    expect(
+      parseBotChatBotInput({ pluginId: 'p1', chatId: 'c1', botId: 'bot-1', joined: true })
+    ).toEqual({
+      pluginId: 'p1',
+      chatId: 'c1',
+      botId: 'bot-1',
+      joined: true,
+    });
+    expect(
+      parseBotChatBotInput({ pluginId: 'p1', chatId: 'c1', botId: 'bot-1', joined: false })
+    ).toEqual({
+      pluginId: 'p1',
+      chatId: 'c1',
+      botId: 'bot-1',
+      joined: false,
+    });
+
+    for (const raw of [
+      undefined,
+      null,
+      { pluginId: 'p1', chatId: 'c1' },
+      { pluginId: 'p1', chatId: 'c1', botId: '../evil' },
+      { pluginId: 'p1', chatId: '', botId: 'bot-1' },
+      { pluginId: '', chatId: 'c1', botId: 'bot-1' },
+      { pluginId: 'p1', chatId: 'c1', botId: 'bot-1', extra: 1 },
+    ]) {
+      expect(parseBotAllowCandidateInput(raw)).toBeNull();
+    }
+
+    for (const raw of [
+      undefined,
+      null,
+      { pluginId: 'p1', chatId: 'c1', botId: 'bot-1' },
+      { pluginId: 'p1', chatId: 'c1', botId: 'bot-1', joined: 'yes' },
+      { pluginId: 'p1', chatId: 'c1', botId: '', joined: true },
+      { pluginId: 'p1', chatId: 'c1', botId: 'bot-1', joined: true, extra: 1 },
+    ]) {
+      expect(parseBotChatBotInput(raw)).toBeNull();
     }
   });
 });

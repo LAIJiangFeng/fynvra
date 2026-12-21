@@ -1,5 +1,7 @@
 import type { Bot, BotSchedule } from '@fynvra/core';
 import type {
+  BotAllowCandidateInput,
+  BotChatBotInput,
   BotChatRefInput,
   BotCreateInput,
   BotScheduleSaveInput,
@@ -17,7 +19,7 @@ export type BotSchedulesResult = IpcResult<{ schedules: BotSchedule[] }>;
 export type BotScheduleResult = IpcResult<{ schedule: BotSchedule }>;
 
 export interface BotsApi {
-  /** 全部 Bot、默认群聊 Bot id、全局群与候选、各连接器的连接状态 */
+  /** 全部 Bot、默认群聊 Bot id、群与候选、各连接器的连接状态 */
   list(): Promise<BotsListResult>;
   /** workspaceId 为 null 时创建独立 Bot */
   create(input: BotCreateInput): Promise<BotResult>;
@@ -27,9 +29,9 @@ export interface BotsApi {
   remove(id: string): Promise<IpcResult>;
   /** 设置或清除全局默认群聊 Bot */
   setDefault(id: string | null): Promise<IpcResult>;
-  allowCandidate(ref: BotChatRefInput): Promise<IpcResult>;
+  allowCandidate(input: BotAllowCandidateInput): Promise<IpcResult>;
   ignoreCandidate(ref: BotChatRefInput): Promise<IpcResult>;
-  setChatActive(input: BotChatRefInput & { active: boolean }): Promise<IpcResult>;
+  setChatBot(input: BotChatBotInput): Promise<IpcResult>;
   removeChat(ref: BotChatRefInput): Promise<IpcResult>;
   /** 打开 Bot 的最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   openSession(id: string): Promise<BotSessionResult>;
@@ -62,9 +64,9 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     update: (input) => ipc.invoke(IPC_CHANNELS.BOTS_UPDATE, input),
     remove: (id) => ipc.invoke(IPC_CHANNELS.BOTS_REMOVE, { id }),
     setDefault: (id) => ipc.invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id }),
-    allowCandidate: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, ref),
+    allowCandidate: (input) => ipc.invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, input),
     ignoreCandidate: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, ref),
-    setChatActive: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, input),
+    setChatBot: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SET_CHAT_BOT, input),
     removeChat: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_REMOVE_CHAT, ref),
     openSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id }),
     newSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_NEW_SESSION, { id }),

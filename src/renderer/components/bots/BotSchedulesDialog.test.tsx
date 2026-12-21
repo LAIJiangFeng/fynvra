@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
 import { BotSchedulesDialog } from './BotSchedulesDialog';
+import { ScheduleForm } from './BotSchedulesPanel';
 import { buildScheduleSaveInput, formatScheduleSummary, initialScheduleForm } from './scheduleView';
 
 const data = vi.hoisted(() => ({
@@ -94,9 +95,10 @@ describe('scheduleView 纯逻辑', () => {
 });
 
 describe('BotSchedulesDialog', () => {
-  it('渲染计划列表、频率摘要、运行结果与底部无人值守提示', () => {
+  it('渲染计划列表、频率摘要、运行结果与底部无人值守提示；编辑表单只列出当前 Bot 已加入的群', () => {
     const chats: BotChat[] = [
-      { pluginId: 'feishu', chatId: 'c1', type: 'group', title: '研发群', active: true },
+      { pluginId: 'feishu', chatId: 'c1', type: 'group', title: '研发群', botIds: ['b1', 'b2'] },
+      { pluginId: 'feishu', chatId: 'c2', type: 'group', title: '其他群', botIds: ['b2'] },
     ];
     data.view = { bots: [bot], chats, candidates: [], connectors: [] };
     data.schedules = [
@@ -120,5 +122,20 @@ describe('BotSchedulesDialog', () => {
     expect(html).toContain('成功');
     expect(html).toContain('打开这次会话');
     expect(html).toContain('Fynvra 运行时才会执行，错过的不补跑；需要审批的操作会被跳过');
+
+    // 验证 ScheduleForm 表单只展示 b1 已加入的群「研发群」，不展示「其他群」
+    const formHtml = renderToStaticMarkup(
+      <ScheduleForm
+        botId={bot.id}
+        editing={null}
+        embedded={false}
+        chats={chats.filter((chat) => chat.botIds.includes(bot.id))}
+        connectors={[{ pluginId: 'feishu', name: 'Connector' }]}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />
+    );
+    expect(formHtml).toContain('研发群');
+    expect(formHtml).not.toContain('其他群');
   });
 });

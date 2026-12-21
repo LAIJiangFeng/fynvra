@@ -229,7 +229,10 @@ describe('Bot 分区：展开后的会话', () => {
       old: [session('newer', { workspaceId: 'old', bot: { id: 'b1' }, updatedAt: 5 })],
     };
     data.expanded = { assistant: true, b1: true };
-    render([assistant, custom], [{ ...chat, type: 'group', title: '研发群', active: true }]);
+    render(
+      [assistant, custom],
+      [{ ...chat, type: 'group', title: '研发群', botIds: ['assistant'] }]
+    );
     expect(data.rows.map((row) => [row.session.id, row.title])).toEqual([
       ['known', '研发群'],
       ['removed', 'removed'],

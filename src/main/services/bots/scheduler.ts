@@ -204,10 +204,17 @@ export function createBotScheduler(deps: BotSchedulerDeps): BotScheduler {
     resultText: string
   ): Promise<void> {
     if (schedule.deliver.chats.length === 0) return;
-    const activeChats = (store.data().chats ?? []).filter((chat) => chat.active);
-    const targets = schedule.deliver.chats.filter((ref) =>
-      activeChats.some((chat) => chat.pluginId === ref.pluginId && chat.chatId === ref.chatId)
+    const botChats = (store.data().chats ?? []).filter((chat) =>
+      chat.botIds.includes(schedule.botId)
     );
+    const targets: { pluginId: string; chatId: string }[] = [];
+    for (const ref of schedule.deliver.chats) {
+      if (botChats.some((chat) => chat.pluginId === ref.pluginId && chat.chatId === ref.chatId)) {
+        targets.push(ref);
+      } else {
+        log(`定时任务 ${schedule.id} 跳过群 ${ref.chatId}：Bot ${schedule.botId} 已不在该群中`);
+      }
+    }
     if (targets.length === 0) return;
 
     let filtered: string;
