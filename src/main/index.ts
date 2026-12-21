@@ -251,7 +251,10 @@ if (!app.requestSingleInstanceLock()) {
         sessions: () => getSessionStore().all(),
         workspaces: {
           get: (id) => workspaceService.get(id),
+          list: listWorkspaces,
+          findByBotId: (botId) => workspaceService.findByBotId(botId),
           ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+          relocateForBot: (botId, path) => workspaceService.relocateForBot(botId, path),
           removeForBot: async (botId) => {
             const workspace = workspaceService.findByBotId(botId);
             if (workspace) await removeWorkspaceEntry(workspace.id);

@@ -2483,3 +2483,259 @@ describe('Bot 自定义资料文件夹（choose / reset / open）', () => {
     expect((await stat(projectDocs)).isDirectory()).toBe(true);
   });
 });
+
+describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动创建）', () => {
+  it('取消、敏感路径拒选、选普通目录就地迁移私有工作区并保留会话与记忆、选可见项目改绑、reset 恢复默认、缺失不自动建目录、删 Bot 不删目录', async () => {
+    const fakeHome = join(dir, 'fake-home');
+    const fakeSsh = join(fakeHome, '.ssh');
+    const userData = join(dir, 'userData');
+    const botsDir = join(userData, 'bots');
+    const agentDir = join(userData, 'agent');
+    const customWorkDir = join(dir, 'custom-work');
+    const visibleProjectDir = join(dir, 'visible-project');
+    await mkdir(fakeSsh, { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+    await mkdir(customWorkDir, { recursive: true });
+    await mkdir(visibleProjectDir, { recursive: true });
+    const keepFile = join(customWorkDir, 'notes.txt');
+    await writeFile(keepFile, 'important', 'utf8');
+
+    const settings = createSettingsFile({ filePath: join(userData, 'settings.json') });
+    const workspaceService = createWorkspaceService({
+      settings,
+      botsDir,
+      inspect: async (root) => ({ ok: true, vcs: 'none', root, name: 'visible-project' }),
+      platform: process.platform,
+    });
+    const addedProject = await workspaceService.addDirectory(visibleProjectDir);
+    expect(addedProject.ok).toBe(true);
+    const visibleWsId = addedProject.ok ? addedProject.workspace.id : '';
+
+    const fakeDirs = new Set<string>([
+      fakeHome,
+      fakeSsh,
+      userData,
+      agentDir,
+      resolve(customWorkDir),
+      resolve(visibleProjectDir),
+    ]);
+    const fakeFs = {
+      realpath: async (target: string) => {
+        const normalized = resolve(target);
+        if (!fakeDirs.has(normalized)) throw new Error('ENOENT');
+        return normalized;
+      },
+      stat: async (target: string) => {
+        const normalized = resolve(target);
+        if (!fakeDirs.has(normalized)) throw new Error('ENOENT');
+        return { isDirectory: () => true };
+      },
+    };
+
+    const sessions: SessionSummary[] = [];
+    let nextSessionId = 0;
+    const rounds: Array<{ sessionId: string; text: string }> = [];
+    const observers = new Set<SessionObserver>();
+    const agentHost = {
+      create: vi.fn(async (input: { workspaceId: string; roleId: string; bot?: SessionBotRef }) => {
+        const ws = workspaceService.get(input.workspaceId);
+        if (!ws) return { ok: false as const, error: 'workspace not found' };
+        nextSessionId += 1;
+        const session: SessionSummary = {
+          id: `s-${nextSessionId}`,
+          workspaceId: ws.id,
+          roleId: input.roleId,
+          title: input.roleId,
+          cwd: ws.repoPath,
+          status: 'idle',
+          createdAt: nextSessionId,
+          updatedAt: nextSessionId,
+          approvalMode: 'full',
+          ...(input.bot ? { bot: input.bot } : {}),
+          ...(input.bot?.chat ? { profile: 'group' as const } : {}),
+        };
+        sessions.push(session);
+        return { ok: true as const, session };
+      }),
+      get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+      prompt: vi.fn(async (sessionId: string, text: string) => {
+        rounds.push({ sessionId, text });
+        queueMicrotask(() => {
+          for (const observer of observers) {
+            observer.event?.({
+              sessionId,
+              event: { seq: 1, type: 'message_end', role: 'assistant', text: 'ok' },
+            } as never);
+            observer.event?.({
+              sessionId,
+              event: { seq: 2, type: 'agent_settled', aborted: false },
+            } as never);
+          }
+        });
+        return { ok: true as const };
+      }),
+      observe: vi.fn((observer: SessionObserver) => {
+        observers.add(observer);
+        return () => observers.delete(observer);
+      }),
+      completeText: vi.fn(async () => ({ ok: true as const, text: '{"verdict":"ok","reply":""}' })),
+    };
+
+    const pickedQueue: Array<string | null> = [];
+    const pickCalls: string[] = [];
+    const emit = vi.fn();
+    const onChanged = vi.fn();
+    const service = createBotService({
+      store: createBotStore({ filePath: join(userData, 'bots.json') }),
+      botsDir,
+      agentDir,
+      sensitivePaths: () => [userData, agentDir, fakeSsh],
+      knowledgeFs: fakeFs,
+      pickWorkDir: async (defaultPath) => {
+        pickCalls.push(defaultPath);
+        return pickedQueue.shift() ?? null;
+      },
+      agentHost: agentHost as never,
+      sessions: () => sessions,
+      workspaces: {
+        get: (id) => workspaceService.get(id),
+        list: () => workspaceService.list().flatMap((item) => workspaceService.get(item.id) ?? []),
+        findByBotId: (botId) => workspaceService.findByBotId(botId),
+        ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+        relocateForBot: (botId, path) => workspaceService.relocateForBot(botId, path),
+        removeForBot: async (botId) => {
+          const ws = workspaceService.findByBotId(botId);
+          if (ws) workspaceService.remove(ws.id);
+        },
+      },
+      roles: { get: async () => getBuiltinRole('worker') as Role },
+      connectors: async () => [{ id: PLUGIN, name: 'Feishu' }],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit,
+      onChanged,
+    });
+
+    const created = await service.create({
+      name: 'Solo',
+      roleId: 'worker',
+      workspaceId: null,
+      groups: true,
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const botId = created.bot.id;
+    const privateWsId = created.bot.workspaceId ?? '';
+    const defaultDir = join(botsDir, botId);
+    fakeDirs.add(resolve(defaultDir));
+
+    // 先在默认私有工作区建一个桌面会话
+    const initialSession = await service.openSession(botId);
+    expect(initialSession).toMatchObject({
+      ok: true,
+      session: { workspaceId: privateWsId, cwd: defaultDir },
+    });
+
+    // 1. 取消选择：返回 { ok: true, canceled: true }，defaultPath 是当前工作文件夹
+    pickedQueue.push(null);
+    expect(await service.chooseWorkDir(botId)).toEqual({ ok: true, canceled: true });
+    expect(pickCalls).toEqual([defaultDir]);
+
+    // 2. 校验失败（根目录 / 家目录 / userData）：拒绝并保留原路径
+    expect(await service.chooseWorkDir(botId, async () => '/')).toMatchObject({ ok: false });
+    for (const bad of [fakeHome, userData, fakeSsh]) {
+      pickedQueue.push(bad);
+      expect(await service.chooseWorkDir(botId)).toMatchObject({ ok: false });
+    }
+    expect(workspaceService.get(privateWsId)?.repoPath).toBe(defaultDir);
+
+    // 3. 选普通目录：私有工作区 id 不变、只修改 repoPath，不新建第二个 hidden 工作区
+    pickedQueue.push(customWorkDir);
+    const chosenCustom = await service.chooseWorkDir(botId);
+    expect(chosenCustom).toEqual({ ok: true, path: resolve(customWorkDir) });
+    expect((await service.get(botId))?.workspaceId).toBe(privateWsId);
+    expect(workspaceService.findByBotId(botId)).toMatchObject({
+      id: privateWsId,
+      repoPath: resolve(customWorkDir),
+      hidden: true,
+      botId,
+    });
+    expect(workspaceService.list().filter((ws) => ws.hidden)).toHaveLength(1);
+    expect((await service.view()).workDirs?.[botId]).toEqual({
+      path: resolve(customWorkDir),
+      custom: true,
+      exists: true,
+    });
+
+    // 旧会话仍在同一个工作区 id 下；新打开会话按新路径创建新会话，不复用旧路径的会话
+    const sessionAfterMove = await service.openSession(botId);
+    expect(sessionAfterMove).toMatchObject({
+      ok: true,
+      session: { workspaceId: privateWsId, cwd: resolve(customWorkDir) },
+    });
+    expect(sessions.filter((s) => s.workspaceId === privateWsId)).toHaveLength(2);
+
+    // 4. 选已登记的可见项目：直接把 Bot 改绑到该项目；workDirs 显示 custom: true
+    pickedQueue.push(visibleProjectDir);
+    const chosenProject = await service.chooseWorkDir(botId);
+    expect(chosenProject).toEqual({ ok: true, path: resolve(visibleProjectDir) });
+    expect((await service.get(botId))?.workspaceId).toBe(visibleWsId);
+    expect((await service.view()).workDirs?.[botId]).toEqual({
+      path: resolve(visibleProjectDir),
+      custom: true,
+      exists: true,
+    });
+
+    // 5. resetWorkDir：即使当前绑在项目上，也改绑回私有工作区并把路径恢复为默认路径（不存在时自动创建）
+    await rm(defaultDir, { recursive: true, force: true });
+    fakeDirs.delete(resolve(defaultDir));
+    expect(existsSync(defaultDir)).toBe(false);
+    expect(await service.resetWorkDir(botId)).toEqual({ ok: true });
+    fakeDirs.add(resolve(defaultDir));
+    expect(existsSync(defaultDir)).toBe(true);
+    expect((await service.get(botId))?.workspaceId).toBe(privateWsId);
+    expect(workspaceService.get(privateWsId)?.repoPath).toBe(defaultDir);
+    expect((await service.view()).workDirs?.[botId]).toEqual({
+      path: defaultDir,
+      custom: false,
+      exists: true,
+    });
+
+    // 6. 自定义私有路径不存在时：ensureForBot 不静默创建目录；openSession / inbound 报错且不创建目录
+    await service.chooseWorkDir(botId, async () => customWorkDir);
+    await rm(customWorkDir, { recursive: true, force: true });
+    fakeDirs.delete(resolve(customWorkDir));
+    expect((await service.view()).workDirs?.[botId]).toEqual({
+      path: resolve(customWorkDir),
+      custom: true,
+      exists: false,
+    });
+    await workspaceService.ensureForBot(botId, 'Solo');
+    expect(existsSync(customWorkDir)).toBe(false);
+    expect(await service.openSession(botId)).toEqual({
+      ok: false,
+      error: '请先为 Bot 选择工作区',
+    });
+    expect(existsSync(customWorkDir)).toBe(false);
+
+    await service.inbound(PLUGIN, message({ chatId: 'g-work' }), '/data');
+    await service.allowCandidate({ pluginId: PLUGIN, chatId: 'g-work', botId });
+    expect(
+      await service.inbound(PLUGIN, message({ chatId: 'g-work', messageId: 'm-missing' }), '/data')
+    ).toEqual({
+      accepted: false,
+      reason: 'no-workspace',
+    });
+    expect(existsSync(customWorkDir)).toBe(false);
+
+    // 7. 恢复自定义目录并在删除 Bot 后验证自定义目录及其中文件不会被删除
+    await mkdir(customWorkDir, { recursive: true });
+    await writeFile(keepFile, 'important', 'utf8');
+    fakeDirs.add(resolve(customWorkDir));
+    expect(await service.remove(botId)).toEqual({ ok: true });
+    expect(existsSync(keepFile)).toBe(true);
+    expect(await readFile(keepFile, 'utf8')).toBe('important');
+
+    settings.flush();
+  });
+});

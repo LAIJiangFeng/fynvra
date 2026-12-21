@@ -322,6 +322,36 @@ describe('createWorkspaceService', () => {
     expect(reused.id).toBe('ws-1');
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(workspaces.findByBotId('bot-1')?.id).toBe('ws-1');
+    expect(workspaces.defaultBotPath('bot-1')).toBe(join(botsDir, 'bot-1'));
+
+    // 默认目录被删除后，ensureForBot 仍会重建默认目录
+    rmSync(first.repoPath, { recursive: true, force: true });
+    expect(existsSync(first.repoPath)).toBe(false);
+    await workspaces.ensureForBot('bot-1', '代码审查');
+    expect(existsSync(first.repoPath)).toBe(true);
+
+    // relocateForBot：改私有工作区路径且 id 不变并广播；自定义路径不存在时 ensureForBot 不自动创建
+    const customDir = join(dir, 'custom-bot-dir');
+    mkdirSync(customDir, { recursive: true });
+    const relocated = workspaces.relocateForBot('bot-1', customDir);
+    expect(relocated).toMatchObject({
+      id: 'ws-1',
+      repoPath: customDir,
+      hidden: true,
+      botId: 'bot-1',
+    });
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    // 重复传相同路径不触发广播
+    workspaces.relocateForBot('bot-1', customDir);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    // 删掉自定义目录后，ensureForBot 不静默 mkdir
+    rmSync(customDir, { recursive: true, force: true });
+    const afterMissing = await workspaces.ensureForBot('bot-1', '代码审查');
+    expect(afterMissing.id).toBe('ws-1');
+    expect(afterMissing.repoPath).toBe(customDir);
+    expect(existsSync(customDir)).toBe(false);
+    // 未知 botId 调 relocateForBot 返回 undefined
+    expect(workspaces.relocateForBot('bot-unknown', customDir)).toBeUndefined();
   });
 });
 

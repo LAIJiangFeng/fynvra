@@ -1,6 +1,9 @@
 import type { Bot, BotChat, BotSchedule } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
+import { parseHTML } from 'linkedom';
 import type { ReactNode } from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
@@ -11,6 +14,7 @@ import { buildScheduleSaveInput, formatScheduleSummary, initialScheduleForm } fr
 const data = vi.hoisted(() => ({
   view: null as BotsView | null,
   schedules: [] as BotSchedule[],
+  savedPayloads: [] as unknown[],
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
@@ -26,7 +30,18 @@ vi.mock('@/stores/bots', () => {
   });
   const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
   useBotsStore.getState = state;
-  return { useBotsStore, callBots: vi.fn() };
+  return {
+    useBotsStore,
+    callBots: vi.fn(
+      async (fn: (api: { saveSchedule: (input: unknown) => Promise<{ ok: true }> }) => unknown) =>
+        fn({
+          saveSchedule: async (input: unknown) => {
+            data.savedPayloads.push(input);
+            return { ok: true as const };
+          },
+        })
+    ),
+  };
 });
 vi.mock('@/stores/sessions', () => ({
   findSession: vi.fn(),
@@ -57,6 +72,7 @@ beforeEach(() => {
     connectors: [],
   };
   data.schedules = [];
+  data.savedPayloads = [];
 });
 
 describe('scheduleView 纯逻辑', () => {
@@ -123,10 +139,27 @@ describe('BotSchedulesDialog', () => {
     expect(html).toContain('打开这次会话');
     expect(html).toContain('Fynvra 运行时才会执行，错过的不补跑；需要审批的操作会被跳过');
 
-    // 验证 ScheduleForm 表单只展示 b1 已加入的群「研发群」，不展示「其他群」
+    // 验证 ScheduleForm 表单：未开群聊时隐藏推送到群选项，只保留桌面通知；开启群聊后只展示当前 Bot 已加入的群「研发群」
+    const noGroupFormHtml = renderToStaticMarkup(
+      <ScheduleForm
+        botId={bot.id}
+        groupsEnabled={false}
+        editing={null}
+        embedded={false}
+        chats={chats.filter((chat) => chat.botIds.includes(bot.id))}
+        connectors={[{ pluginId: 'feishu', name: 'Connector' }]}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />
+    );
+    expect(noGroupFormHtml).toContain('桌面通知');
+    expect(noGroupFormHtml).not.toContain('群 / 私聊');
+    expect(noGroupFormHtml).not.toContain('研发群');
+
     const formHtml = renderToStaticMarkup(
       <ScheduleForm
         botId={bot.id}
+        groupsEnabled
         editing={null}
         embedded={false}
         chats={chats.filter((chat) => chat.botIds.includes(bot.id))}
@@ -137,5 +170,76 @@ describe('BotSchedulesDialog', () => {
     );
     expect(formHtml).toContain('研发群');
     expect(formHtml).not.toContain('其他群');
+  });
+
+  it('未开群聊时编辑已有计划：界面不显示推送到群，但保存时保留原有群推送目标', async () => {
+    const existing: BotSchedule = {
+      id: 's1',
+      botId: 'b1',
+      name: '每日汇总',
+      prompt: '总结',
+      when: { kind: 'daily', time: '09:00' },
+      deliver: { desktop: true, chats: [{ pluginId: 'feishu', chatId: 'c1' }] },
+      enabled: true,
+    };
+    const chats: BotChat[] = [
+      { pluginId: 'feishu', chatId: 'c1', type: 'group', title: '研发群', botIds: ['b1'] },
+    ];
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const globals = globalThis as Record<string, unknown>;
+    const previous = {
+      window: globals.window,
+      document: globals.document,
+      HTMLElement: globals.HTMLElement,
+      Element: globals.Element,
+      Node: globals.Node,
+    };
+    globals.window = window;
+    globals.document = window.document;
+    globals.HTMLElement = window.HTMLElement;
+    globals.Element = window.Element;
+    globals.Node = window.Node;
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('missing root');
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <ScheduleForm
+            botId="b1"
+            groupsEnabled={false}
+            editing={existing}
+            embedded={false}
+            chats={chats}
+            connectors={[{ pluginId: 'feishu', name: 'Connector' }]}
+            onBack={() => {}}
+            onSaved={() => {}}
+          />
+        );
+      });
+      expect(container.innerHTML).not.toContain('群 / 私聊');
+      const form = container.querySelector('form');
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      expect(data.savedPayloads).toEqual([
+        {
+          id: 's1',
+          botId: 'b1',
+          name: '每日汇总',
+          prompt: '总结',
+          when: { kind: 'daily', time: '09:00' },
+          deliver: { desktop: true, chats: [{ pluginId: 'feishu', chatId: 'c1' }] },
+          enabled: true,
+        },
+      ]);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      Object.assign(globals, previous);
+    }
   });
 });

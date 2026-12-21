@@ -407,6 +407,10 @@ export const IPC_CHANNELS = {
   BOTS_OPEN_SESSION: 'bots:open-session',
   /** `{ id }` → `{ session }`：新建桌面会话 */
   BOTS_NEW_SESSION: 'bots:new-session',
+  /** `{ id }` → `{ canceled: true } | { path }`：Main 弹目录选择框并校验后更换工作文件夹 */
+  BOTS_CHOOSE_WORK_DIR: 'bots:choose-work-dir',
+  /** `{ id }`：恢复默认私有工作文件夹（不存在时自动创建） */
+  BOTS_RESET_WORK_DIR: 'bots:reset-work-dir',
   /** `{ id }`：确保默认资料文件夹存在（自定义目录不自动创建）并用系统文件管理器打开 */
   BOTS_OPEN_KNOWLEDGE: 'bots:open-knowledge',
   /** `{ id }` → `{ canceled: true } | { path }`：Main 弹目录选择框并校验后设置自定义资料文件夹 */

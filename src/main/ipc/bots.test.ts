@@ -47,6 +47,15 @@ function fakeService() {
       }
     ),
     resetKnowledgeDir: vi.fn(async () => ({ ok: true })),
+    chooseWorkDir: vi.fn(
+      async (_id: string, pickDir?: (defaultPath: string) => Promise<string | null>) => {
+        const picked = await pickDir?.('/userData/bots/assistant');
+        return picked
+          ? ({ ok: true, path: picked } as const)
+          : ({ ok: true, canceled: true } as const);
+      }
+    ),
+    resetWorkDir: vi.fn(async () => ({ ok: true })),
   };
 }
 
@@ -189,6 +198,29 @@ describe('bots IPC', () => {
     });
     expect(service.resetKnowledgeDir).toHaveBeenCalledWith('assistant');
 
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+      canceled: true,
+    });
+    expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        properties: ['openDirectory', 'createDirectory'],
+        defaultPath: '/userData/bots/assistant',
+      })
+    );
+
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/projects/bot'] });
+    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+      path: '/projects/bot',
+    });
+
+    expect(await invoke(IPC_CHANNELS.BOTS_RESET_WORK_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+    });
+    expect(service.resetWorkDir).toHaveBeenCalledWith('assistant');
+
     expect(await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST)).toEqual({ ok: true, schedules: [] });
     expect(scheduler.list).toHaveBeenLastCalledWith(undefined);
     await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1' });
@@ -330,6 +362,12 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, 'assistant'],
       [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: '../evil' }],
       [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: 'assistant', extra: 1 }],
+      [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, 'assistant'],
+      [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: '../evil' }],
+      [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant', path: '/tmp/work' }],
+      [IPC_CHANNELS.BOTS_RESET_WORK_DIR, 'assistant'],
+      [IPC_CHANNELS.BOTS_RESET_WORK_DIR, { id: '../evil' }],
+      [IPC_CHANNELS.BOTS_RESET_WORK_DIR, { id: 'assistant', extra: 1 }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'a/b' }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1', extra: 1 }],
       [

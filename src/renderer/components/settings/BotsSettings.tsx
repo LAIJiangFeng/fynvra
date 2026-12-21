@@ -12,7 +12,7 @@ import {
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { BotAvatar } from '@/components/bots/BotAvatar';
 import { BotDialog } from '@/components/bots/BotDialog';
 import { BotGroupsPanel, ConnectorStatusButton } from '@/components/bots/BotGroupsPanel';
@@ -26,17 +26,21 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { callBots, confirmRemoveBot, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import { useWorkspacesStore } from '@/stores/workspaces';
-import { EmptyState, InlineMessage, SettingsCard, SettingsRow, SettingsSection } from './common';
+import { EmptyState, InlineMessage, SettingsCard, SettingsRow } from './common';
 import { MemorySettings } from './MemorySettings';
 import { useSettingsViewStore } from './settingsViewStore';
 
-/** 计算 Bot 展示所需的角色名、工作区标签、基本信息文件夹名与路径、列表副标题 */
+type BotTab = 'basic' | 'groups' | 'schedules' | 'memory';
+
+/** 计算 Bot 展示所需的角色名、可见项目信息与左栏副标题 */
 function resolveBotMeta(
   bot: Bot,
   roles: readonly { id: string; name: string }[],
@@ -49,17 +53,12 @@ function resolveBotMeta(
   const workspace = bot.workspaceId
     ? workspaces.find((item) => item.id === bot.workspaceId)
     : undefined;
-  const isOwnFolder = workspace ? Boolean(workspace.hidden) : !bot.workspaceId;
-  const workspaceLabel = isOwnFolder ? t('bots.standalone') : workspace?.name;
-  const workspaceTitle = isOwnFolder ? t('bots.form.workspaceNone') : workspace?.name;
-  const workspaceTarget = workspace?.displayPath
-    ? { id: workspace.id, path: workspace.displayPath }
-    : undefined;
-  const subtitle = [roleLabel, workspaceLabel].filter(Boolean).join(' · ');
-  return { roleLabel, workspaceLabel, workspaceTitle, workspaceTarget, subtitle };
+  const visibleProjectName = workspace && !workspace.hidden ? workspace.name : undefined;
+  const subtitle = [roleLabel, visibleProjectName].filter(Boolean).join(' · ');
+  return { roleLabel, workspace, subtitle };
 }
 
-/** 设置 → Bots：左侧 Bot 列表（含设为默认菜单）与右侧基本资料、群聊、定时任务、资料文件夹与记忆 */
+/** 设置 → Bots：左侧 Bot 列表（含设为默认菜单）与右侧「头部 + 分页签」 */
 export function BotsSettings() {
   const view = useBotsStore((state) => state.view);
   const error = useBotsStore((state) => state.error);
@@ -68,23 +67,36 @@ export function BotsSettings() {
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const openIn = useWorkspacesStore((state) => state.openIn);
   const t = useT();
+  const groupsSwitchId = useId();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tab, setTab] = useState<BotTab>('basic');
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
+  const [workDirBusy, setWorkDirBusy] = useState(false);
   const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [groupsBusy, setGroupsBusy] = useState(false);
 
   const bots = view?.bots ?? [];
   const selectedBot =
     (selectedId ? bots.find((bot) => bot.id === selectedId) : undefined) ?? bots[0];
+  const hasGroupsTab = selectedBot?.groups === true;
+  const activeTab: BotTab = tab === 'groups' && !hasGroupsTab ? 'basic' : tab;
+  const workDirInfo = selectedBot ? view?.workDirs?.[selectedBot.id] : undefined;
   const knowledgeInfo = selectedBot ? view?.knowledgeDirs?.[selectedBot.id] : undefined;
 
-  const runKnowledgeAction = async (
+  // 停在「群聊」页签时若关闭群聊开关或切到未开群聊的 Bot，自动退回「基本」页签
+  useEffect(() => {
+    if (tab === 'groups' && !hasGroupsTab) setTab('basic');
+  }, [tab, hasGroupsTab]);
+
+  const runFolderAction = async (
+    setBusy: (busy: boolean) => void,
     action: (
       api: typeof window.fynvra.bots
     ) => Promise<{ ok: true } | { ok: false; error: string }>,
     onError?: () => void
   ) => {
-    setKnowledgeBusy(true);
+    setBusy(true);
     try {
       const result = await callBots(action);
       if (!result.ok) {
@@ -92,12 +104,13 @@ export function BotsSettings() {
         onError?.();
       }
     } finally {
-      setKnowledgeBusy(false);
+      setBusy(false);
     }
   };
 
   const openKnowledge = (botId: string) =>
-    runKnowledgeAction(
+    runFolderAction(
+      setKnowledgeBusy,
       (api) => api.openKnowledge(botId),
       () => {
         const store = useBotsStore.getState();
@@ -106,10 +119,16 @@ export function BotsSettings() {
     );
 
   const chooseKnowledgeDir = (botId: string) =>
-    runKnowledgeAction((api) => api.chooseKnowledgeDir(botId));
+    runFolderAction(setKnowledgeBusy, (api) => api.chooseKnowledgeDir(botId));
 
   const resetKnowledgeDir = (botId: string) =>
-    runKnowledgeAction((api) => api.resetKnowledgeDir(botId));
+    runFolderAction(setKnowledgeBusy, (api) => api.resetKnowledgeDir(botId));
+
+  const chooseWorkDir = (botId: string) =>
+    runFolderAction(setWorkDirBusy, (api) => api.chooseWorkDir(botId));
+
+  const resetWorkDir = (botId: string) =>
+    runFolderAction(setWorkDirBusy, (api) => api.resetWorkDir(botId));
 
   const handleRemove = async (bot: Bot) => {
     const removed = await confirmRemoveBot(bot);
@@ -120,6 +139,17 @@ export function BotsSettings() {
     const result = await callBots((api) => api.setDefault(isDefault ? null : bot.id));
     if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
     void useBotsStore.getState().refresh();
+  };
+
+  const toggleGroups = async (bot: Bot, groups: boolean) => {
+    setGroupsBusy(true);
+    try {
+      const result = await callBots((api) => api.update({ id: bot.id, groups }));
+      if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
+      void useBotsStore.getState().refresh();
+    } finally {
+      setGroupsBusy(false);
+    }
   };
 
   if (view === null) {
@@ -133,7 +163,17 @@ export function BotsSettings() {
   const selectedMeta = selectedBot
     ? resolveBotMeta(selectedBot, roles, rolesLoaded, workspaces, t)
     : null;
-  const selectedWorkspace = selectedMeta?.workspaceTarget;
+  const isSelectedDefault =
+    selectedBot !== undefined &&
+    view.defaultBotId === selectedBot.id &&
+    selectedBot.groups === true;
+  const selectedWorkspace = selectedMeta?.workspace;
+  const workDirPath = workDirInfo?.path ?? selectedWorkspace?.displayPath;
+  const canResetWorkDir = workDirInfo
+    ? workDirInfo.custom
+    : selectedWorkspace
+      ? !selectedWorkspace.hidden
+      : Boolean(selectedBot?.workspaceId);
 
   return (
     <div className="grid gap-8">
@@ -177,162 +217,160 @@ export function BotsSettings() {
           </aside>
 
           {selectedBot && selectedMeta && (
-            <div className="grid min-w-0 content-start gap-8">
-              <SettingsSection
-                title={t('bots.settings.basicTitle')}
-                actions={
-                  <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setDialog({ bot: selectedBot })}
-                    >
-                      <Pencil />
-                      {t('bots.edit')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="hover:text-destructive"
-                      onClick={() => void handleRemove(selectedBot)}
-                    >
-                      <Trash2 />
-                      {t('bots.remove')}
-                    </Button>
-                  </>
-                }
-              >
-                <SettingsCard>
-                  <div className="flex items-center gap-3.5 px-4 py-3.5">
-                    <BotAvatar bot={selectedBot} className="size-12 rounded-xl" />
-                    <span className="min-w-0 flex-1 truncate font-semibold text-base">
-                      {selectedBot.name}
-                    </span>
-                  </div>
-                  <SettingsRow
-                    label={t('bots.form.role')}
-                    control={<span className="text-sm">{selectedMeta.roleLabel}</span>}
-                  />
-                  <SettingsRow
-                    label={t('bots.form.workspace')}
-                    control={
-                      selectedMeta.workspaceTitle ? (
-                        <span className="text-sm">{selectedMeta.workspaceTitle}</span>
-                      ) : (
-                        <span className="text-muted-foreground text-sm">
-                          {t('bots.form.missing', { id: selectedBot.workspaceId ?? '' })}
-                        </span>
-                      )
-                    }
-                  >
-                    {selectedWorkspace && (
-                      <WorkspacePathRow
-                        path={selectedWorkspace.path}
-                        onOpen={() => void openIn(selectedWorkspace.id, 'explorer')}
-                      />
-                    )}
-                  </SettingsRow>
-                  <SettingsRow
-                    label={t('bots.settings.groupsMentionLabel')}
-                    control={
-                      <span className="text-sm">
-                        {t(selectedBot.groups ? 'bots.settings.enabled' : 'bots.settings.disabled')}
-                      </span>
-                    }
-                  />
-                </SettingsCard>
-              </SettingsSection>
-
-              <SettingsSection
-                title={t('bots.settings.groupsTitle')}
-                actions={<ConnectorStatusButton connectors={view.connectors} />}
-              >
-                <BotGroupsPanel key={selectedBot.id} bot={selectedBot} />
-              </SettingsSection>
-
-              <SettingsSection title={t('bots.settings.schedulesTitle')}>
-                <BotSchedulesPanel
-                  key={selectedBot.id}
-                  bot={selectedBot}
-                  embedded
-                  onOpenSession={() => useSettingsViewStore.getState().close()}
-                />
-              </SettingsSection>
-
-              <SettingsSection title={t('bots.settings.knowledgeTitle')}>
-                <SettingsCard>
-                  <div className="grid gap-3 px-4 py-3.5">
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {t('bots.settings.knowledgeHint')}
-                    </p>
-                    {knowledgeInfo && (
-                      <div className="grid gap-1">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="min-w-0 truncate font-mono text-xs"
-                            title={knowledgeInfo.path}
-                          >
-                            {knowledgeInfo.path}
-                          </span>
-                          <Badge variant="outline" className="shrink-0 font-normal text-[11px]">
-                            {t(
-                              knowledgeInfo.custom
-                                ? 'bots.settings.knowledgeCustom'
-                                : 'bots.settings.knowledgeDefault'
-                            )}
-                          </Badge>
-                        </div>
-                        {!knowledgeInfo.exists && (
-                          <p className="flex items-center gap-1 text-amber-600 text-xs dark:text-amber-400">
-                            <TriangleAlert className="size-3.5 shrink-0" />
-                            {t('bots.settings.knowledgeMissing')}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={knowledgeBusy}
-                        onClick={() => void openKnowledge(selectedBot.id)}
-                      >
-                        <FolderOpen />
-                        {t('bots.settings.openFolder')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={knowledgeBusy}
-                        onClick={() => void chooseKnowledgeDir(selectedBot.id)}
-                      >
-                        <Folder />
-                        {t('bots.settings.changeLocation')}
-                      </Button>
-                      {knowledgeInfo?.custom && (
-                        <Button
-                          size="sm"
+            <div className="grid min-w-0 content-start gap-5">
+              <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3.5">
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <BotAvatar bot={selectedBot} className="size-12 rounded-xl" />
+                  <div className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h3 className="truncate font-semibold text-base">{selectedBot.name}</h3>
+                      {isSelectedDefault && (
+                        <Badge
                           variant="outline"
-                          disabled={knowledgeBusy}
-                          onClick={() => void resetKnowledgeDir(selectedBot.id)}
+                          className="shrink-0 px-1.5 py-0 font-normal text-[11px]"
                         >
-                          <RotateCcw />
-                          {t('bots.settings.resetDefault')}
-                        </Button>
+                          {t('common.default')}
+                        </Badge>
                       )}
                     </div>
+                    <p className="truncate text-muted-foreground text-xs">
+                      {selectedMeta.roleLabel}
+                    </p>
                   </div>
-                </SettingsCard>
-              </SettingsSection>
-
-              <SettingsSection title={t('bots.settings.memoryTitle')}>
-                <div className="grid gap-4">
-                  <p className="text-muted-foreground text-xs leading-relaxed">
-                    {t('bots.settings.memoryHint')}
-                  </p>
-                  <MemorySettings scopeId={botMemoryScopeId(selectedBot.id)} />
                 </div>
-              </SettingsSection>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDialog({ bot: selectedBot })}
+                  >
+                    <Pencil />
+                    {t('bots.edit')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="hover:text-destructive"
+                    onClick={() => void handleRemove(selectedBot)}
+                  >
+                    <Trash2 />
+                    {t('bots.remove')}
+                  </Button>
+                </div>
+              </div>
+
+              <Tabs
+                value={activeTab}
+                onValueChange={(value) => {
+                  if (
+                    value === 'basic' ||
+                    (value === 'groups' && hasGroupsTab) ||
+                    value === 'schedules' ||
+                    value === 'memory'
+                  ) {
+                    setTab(value);
+                  }
+                }}
+                className="gap-5"
+              >
+                <TabsList>
+                  <TabsTrigger value="basic" className="px-3">
+                    {t('bots.settings.tabs.basic')}
+                  </TabsTrigger>
+                  {hasGroupsTab && (
+                    <TabsTrigger value="groups" className="px-3">
+                      {t('bots.settings.tabs.groups')}
+                    </TabsTrigger>
+                  )}
+                  <TabsTrigger value="schedules" className="px-3">
+                    {t('bots.settings.tabs.schedules')}
+                  </TabsTrigger>
+                  <TabsTrigger value="memory" className="px-3">
+                    {t('bots.settings.tabs.memory')}
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="basic">
+                  <SettingsCard>
+                    <SettingsRow
+                      label={t('bots.form.role')}
+                      control={<span className="text-sm">{selectedMeta.roleLabel}</span>}
+                    />
+                    <FolderSettingsRow
+                      label={t('bots.form.workspace')}
+                      path={workDirPath}
+                      fallback={
+                        selectedBot.workspaceId
+                          ? t('bots.form.missing', { id: selectedBot.workspaceId })
+                          : undefined
+                      }
+                      missing={workDirInfo ? !workDirInfo.exists : false}
+                      missingText={t('bots.settings.workDirMissing')}
+                      busy={workDirBusy}
+                      onOpen={
+                        selectedWorkspace
+                          ? () => void openIn(selectedWorkspace.id, 'explorer')
+                          : undefined
+                      }
+                      onChange={() => void chooseWorkDir(selectedBot.id)}
+                      onReset={
+                        canResetWorkDir ? () => void resetWorkDir(selectedBot.id) : undefined
+                      }
+                    />
+                    <FolderSettingsRow
+                      label={t('bots.knowledgeFolder')}
+                      labelTitle={t('bots.settings.knowledgeHint')}
+                      path={knowledgeInfo?.path}
+                      missing={knowledgeInfo ? !knowledgeInfo.exists : false}
+                      missingText={t('bots.settings.knowledgeMissing')}
+                      busy={knowledgeBusy}
+                      onOpen={() => void openKnowledge(selectedBot.id)}
+                      onChange={() => void chooseKnowledgeDir(selectedBot.id)}
+                      onReset={
+                        knowledgeInfo?.custom
+                          ? () => void resetKnowledgeDir(selectedBot.id)
+                          : undefined
+                      }
+                    />
+                    <SettingsRow
+                      label={t('bots.settings.groupsMentionLabel')}
+                      htmlFor={groupsSwitchId}
+                      control={
+                        <Switch
+                          id={groupsSwitchId}
+                          checked={selectedBot.groups === true}
+                          disabled={groupsBusy}
+                          onCheckedChange={(checked) => void toggleGroups(selectedBot, checked)}
+                        />
+                      }
+                    />
+                  </SettingsCard>
+                </TabsContent>
+
+                {hasGroupsTab && (
+                  <TabsContent value="groups">
+                    <div className="grid gap-4">
+                      <div className="flex items-center justify-end">
+                        <ConnectorStatusButton connectors={view.connectors} />
+                      </div>
+                      <BotGroupsPanel key={selectedBot.id} bot={selectedBot} />
+                    </div>
+                  </TabsContent>
+                )}
+
+                <TabsContent value="schedules">
+                  <BotSchedulesPanel
+                    key={selectedBot.id}
+                    bot={selectedBot}
+                    embedded
+                    onOpenSession={() => useSettingsViewStore.getState().close()}
+                  />
+                </TabsContent>
+
+                <TabsContent value="memory">
+                  <MemorySettings scopeId={botMemoryScopeId(selectedBot.id)} />
+                </TabsContent>
+              </Tabs>
             </div>
           )}
         </div>
@@ -343,24 +381,95 @@ export function BotsSettings() {
   );
 }
 
-function WorkspacePathRow({ path, onOpen }: { path: string; onOpen: () => void }) {
+/** 路径展示行（工作文件夹 / 资料文件夹共用）：左栏标题 + 等宽路径与缺失警告，右栏依次放打开 / 更改… / 恢复默认 */
+function FolderSettingsRow({
+  label,
+  labelTitle,
+  path,
+  fallback,
+  missing,
+  missingText,
+  busy,
+  onOpen,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  labelTitle?: string;
+  path?: string;
+  fallback?: string;
+  missing: boolean;
+  missingText: string;
+  busy: boolean;
+  onOpen?: () => void;
+  onChange: () => void;
+  onReset?: () => void;
+}) {
   const t = useT();
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="min-w-0 truncate font-mono text-muted-foreground text-xs" title={path}>
-        {path}
-      </span>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="h-6 shrink-0 gap-1 px-2 text-xs has-[>svg]:px-2"
-        onClick={onOpen}
-      >
-        <FolderOpen className="size-3" />
-        {t('bots.settings.open')}
-      </Button>
-    </div>
+    <SettingsRow
+      label={labelTitle ? <span title={labelTitle}>{label}</span> : label}
+      description={
+        path || fallback || missing ? (
+          <>
+            {path ? (
+              <span className="block truncate font-mono" title={path}>
+                {path}
+              </span>
+            ) : fallback ? (
+              <span>{fallback}</span>
+            ) : null}
+            {missing && (
+              <span className="mt-1 flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                <TriangleAlert className="size-3.5 shrink-0" />
+                {missingText}
+              </span>
+            )}
+          </>
+        ) : undefined
+      }
+      control={
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onOpen && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-xs"
+              disabled={busy}
+              onClick={onOpen}
+            >
+              <FolderOpen />
+              {t('bots.settings.open')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2.5 text-xs"
+            disabled={busy}
+            onClick={onChange}
+          >
+            <Folder />
+            {t('bots.settings.change')}
+          </Button>
+          {onReset && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-xs"
+              disabled={busy}
+              onClick={onReset}
+            >
+              <RotateCcw />
+              {t('bots.settings.resetDefault')}
+            </Button>
+          )}
+        </div>
+      }
+    />
   );
 }
 

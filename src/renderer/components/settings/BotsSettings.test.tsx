@@ -1,6 +1,8 @@
 import type { Bot } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
-import type { ReactNode } from 'react';
+import { parseHTML } from 'linkedom';
+import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
@@ -19,6 +21,11 @@ const data = vi.hoisted(() => ({
   ignoreCandidateCalls: [] as unknown[],
   setChatBotCalls: [] as unknown[],
   removeChatCalls: [] as unknown[],
+  chooseWorkDirCalls: [] as string[],
+  resetWorkDirCalls: [] as string[],
+  openKnowledgeCalls: [] as string[],
+  chooseKnowledgeDirCalls: [] as string[],
+  resetKnowledgeDirCalls: [] as string[],
   openInCalls: [] as Array<{ workspaceId: string; appId: string }>,
   buttonClicks: new Map<string, (() => void) | undefined>(),
   buttons: [] as Array<{ label: string; onClick?: () => void }>,
@@ -28,6 +35,75 @@ const data = vi.hoisted(() => ({
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 vi.mock('@/hooks/useNow', () => ({ useNow: () => 10_000 }));
+vi.mock('@/components/ui/tabs', async () => {
+  const { createContext, createElement, useContext } = await import('react');
+  const TabsContext = createContext<{
+    value?: string;
+    onValueChange?: (next: string) => void;
+  }>({});
+  return {
+    Tabs: ({
+      value,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      onValueChange?: (next: string) => void;
+      children?: ReactNode;
+    }) =>
+      createElement(
+        TabsContext.Provider,
+        { value: { value, onValueChange } },
+        createElement('div', { 'data-tabs-value': value ?? '' }, children)
+      ),
+    TabsList: ({ children }: { children?: ReactNode }) =>
+      createElement('div', { role: 'tablist' }, children),
+    TabsTrigger: ({ value, children }: { value: string; children?: ReactNode }) => {
+      const ctx = useContext(TabsContext);
+      const active = ctx.value === value;
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': active,
+          'data-tab': value,
+          onClick: () => ctx.onValueChange?.(value),
+        },
+        children
+      );
+    },
+    TabsContent: ({ value, children }: { value: string; children?: ReactNode }) => {
+      const ctx = useContext(TabsContext);
+      if (ctx.value !== value) return null;
+      return createElement('div', { role: 'tabpanel', 'data-tabpanel': value }, children);
+    },
+  };
+});
+vi.mock('@/components/ui/switch', async () => {
+  const { createElement } = await import('react');
+  return {
+    Switch: ({
+      id,
+      checked,
+      disabled,
+      onCheckedChange,
+    }: {
+      id?: string;
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+    }) =>
+      createElement('button', {
+        type: 'button',
+        id,
+        role: 'switch',
+        'aria-checked': String(Boolean(checked)),
+        disabled,
+        onClick: () => onCheckedChange?.(!checked),
+      }),
+  };
+});
 vi.mock('@/components/ui/button', async () => {
   const { createElement } = await import('react');
   const extractText = (node: ReactNode): string => {
@@ -53,7 +129,7 @@ vi.mock('@/components/ui/button', async () => {
         data.buttonClicks.set(label, onClick);
         data.buttons.push({ label, onClick });
       }
-      return createElement('button', { type: 'button', disabled }, children);
+      return createElement('button', { type: 'button', disabled, onClick }, children);
     },
   };
 });
@@ -123,6 +199,26 @@ vi.mock('@/stores/bots', () => {
       data.removeChatCalls.push(input);
       return { ok: true as const };
     }),
+    chooseWorkDir: vi.fn(async (id: string) => {
+      data.chooseWorkDirCalls.push(id);
+      return { ok: true as const, path: '/projects/custom-work' };
+    }),
+    resetWorkDir: vi.fn(async (id: string) => {
+      data.resetWorkDirCalls.push(id);
+      return { ok: true as const };
+    }),
+    openKnowledge: vi.fn(async (id: string) => {
+      data.openKnowledgeCalls.push(id);
+      return { ok: true as const };
+    }),
+    chooseKnowledgeDir: vi.fn(async (id: string) => {
+      data.chooseKnowledgeDirCalls.push(id);
+      return { ok: true as const, path: '/projects/docs' };
+    }),
+    resetKnowledgeDir: vi.fn(async (id: string) => {
+      data.resetKnowledgeDirCalls.push(id);
+      return { ok: true as const };
+    }),
   };
   return {
     useBotsStore,
@@ -146,7 +242,9 @@ vi.mock('@/stores/workspaces', () => {
   };
 });
 vi.mock('@/components/bots/BotAvatar', () => ({
-  BotAvatar: ({ bot }: { bot?: Pick<Bot, 'id'> }) => <span data-bot-avatar={bot?.id ?? ''} />,
+  BotAvatar: ({ bot, className }: { bot?: Pick<Bot, 'id'>; className?: string }) => (
+    <span data-bot-avatar={bot?.id ?? ''} className={className} />
+  ),
 }));
 vi.mock('@/components/bots/BotDialog', () => ({ BotDialog: () => null }));
 vi.mock('@/components/bots/BotSchedulesPanel', () => ({
@@ -178,6 +276,43 @@ const custom: Bot = {
   groups: true,
 };
 
+function mountSettings() {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  (globalThis as { window?: unknown }).window = window;
+  (globalThis as { document?: unknown }).document = window.document;
+  const container = window.document.getElementById('root');
+  if (!container) throw new Error('missing test root container');
+  const root = createRoot(container);
+  act(() => {
+    root.render(<BotsSettings />);
+  });
+  return {
+    container,
+    rerender() {
+      act(() => {
+        root.render(<BotsSettings />);
+      });
+    },
+    clickTab(tab: 'basic' | 'groups' | 'schedules' | 'memory') {
+      const btn = container.querySelector<HTMLButtonElement>(`button[data-tab="${tab}"]`);
+      if (!btn) throw new Error(`missing tab ${tab}`);
+      act(() => {
+        btn.click();
+      });
+    },
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      (globalThis as { window?: unknown }).window = previousWindow;
+      (globalThis as { document?: unknown }).document = previousDocument;
+    },
+  };
+}
+
 beforeEach(() => {
   data.view = null;
   data.error = null;
@@ -193,6 +328,11 @@ beforeEach(() => {
   data.ignoreCandidateCalls = [];
   data.setChatBotCalls = [];
   data.removeChatCalls = [];
+  data.chooseWorkDirCalls = [];
+  data.resetWorkDirCalls = [];
+  data.openKnowledgeCalls = [];
+  data.chooseKnowledgeDirCalls = [];
+  data.resetKnowledgeDirCalls = [];
   data.openInCalls = [];
   data.buttonClicks.clear();
   data.buttons = [];
@@ -202,7 +342,100 @@ beforeEach(() => {
 });
 
 describe('BotsSettings 设置页', () => {
-  it('去掉顶部全局群聊区；左侧列表显示「默认」标记与「…」设默认菜单，右侧按基本信息→群聊→定时任务→资料→记忆排布', async () => {
+  it('头部展示头像/名称/角色/默认标记与编辑删除按钮，渲染「基本/群聊/定时任务/记忆」四个页签；基本页签直接显示路径且不出现「Bot 专属文件夹」', async () => {
+    data.view = {
+      bots: [custom, assistant],
+      defaultBotId: 'b1',
+      chats: [],
+      candidates: [],
+      connectors: [{ pluginId: 'p1', name: 'Connector A', connected: true }],
+      workDirs: {
+        b1: { path: '/userData/bots/b1', custom: false, exists: true },
+        assistant: { path: '/projects/fynvra', custom: true, exists: true },
+      },
+      knowledgeDirs: {
+        b1: { path: '/projects/docs', custom: true, exists: false },
+        assistant: { path: '/userData/bots/assistant/knowledge', custom: false, exists: true },
+      },
+    };
+
+    const html = renderToStaticMarkup(<BotsSettings />);
+    // 四个页签按顺序渲染
+    expect(html.indexOf('data-tab="basic"')).toBeLessThan(html.indexOf('data-tab="groups"'));
+    expect(html.indexOf('data-tab="groups"')).toBeLessThan(html.indexOf('data-tab="schedules"'));
+    expect(html.indexOf('data-tab="schedules"')).toBeLessThan(html.indexOf('data-tab="memory"'));
+    expect(html).toContain('>基本<');
+    expect(html).toContain('>群聊<');
+    expect(html).toContain('>定时任务<');
+    expect(html).toContain('>记忆<');
+
+    // 头部有 48px 头像、默认标记、编辑/删除按钮
+    expect(html).toContain('size-12 rounded-xl');
+    expect(html).toContain('>默认<');
+    expect(html).toContain('>编辑<');
+    expect(html).toContain('>删除<');
+
+    // 左侧列表：专属文件夹 Bot 只显示角色名，绑定项目的显示「角色 · 项目名」，不出现「专属文件夹」
+    expect(html).not.toContain('Bot 专属文件夹');
+    expect(html).not.toContain('专属文件夹');
+    expect(html).toContain('通用 · Fynvra');
+
+    // 去掉了长段说明文字（最多放进 title 悬停提示）
+    expect(html).not.toContain('Bot 在桌面对话里自己记下的偏好和约定');
+
+    // 基本页签：工作文件夹直接显示路径，无「恢复默认」（因为 custom: false）；资料文件夹 custom: true 且不存在时显示警告与「恢复默认」
+    expect(html).toContain('工作文件夹');
+    expect(html).toContain('title="/userData/bots/b1"');
+    expect(html).toContain('资料文件夹');
+    expect(html).toContain('title="/projects/docs"');
+    expect(html).toContain('资料文件夹不存在');
+    expect(html).toContain('允许在群聊里使用');
+    expect(html).toContain('role="switch"');
+
+    // 验证「允许在群聊里使用」开关与工作/资料文件夹按钮回调
+    const mounted = mountSettings();
+    try {
+      const switchBtn = mounted.container.querySelector<HTMLButtonElement>('button[role="switch"]');
+      expect(switchBtn?.getAttribute('aria-checked')).toBe('true');
+      await act(async () => {
+        switchBtn?.click();
+        await Promise.resolve();
+      });
+      expect(data.updateCalls).toEqual([{ id: 'b1', groups: false }]);
+
+      const openButtons = [...mounted.container.querySelectorAll('button')].filter(
+        (btn) => btn.textContent === '打开'
+      );
+      const changeButtons = [...mounted.container.querySelectorAll('button')].filter(
+        (btn) => btn.textContent === '更改…'
+      );
+      const resetButtons = [...mounted.container.querySelectorAll('button')].filter(
+        (btn) => btn.textContent === '恢复默认'
+      );
+      expect(openButtons).toHaveLength(2);
+      expect(changeButtons).toHaveLength(2);
+      // 只有资料文件夹是 custom: true，所以只有一个「恢复默认」
+      expect(resetButtons).toHaveLength(1);
+
+      await act(async () => {
+        openButtons[0]?.click();
+        changeButtons[0]?.click();
+        openButtons[1]?.click();
+        changeButtons[1]?.click();
+        resetButtons[0]?.click();
+        await Promise.resolve();
+      });
+      expect(data.openInCalls).toEqual([{ workspaceId: 'ws-priv', appId: 'explorer' }]);
+      expect(data.chooseWorkDirCalls).toEqual(['b1']);
+      expect(data.openKnowledgeCalls).toEqual(['b1']);
+      expect(data.chooseKnowledgeDirCalls).toEqual(['b1']);
+      expect(data.resetKnowledgeDirCalls).toEqual(['b1']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('可切换「群聊」「定时任务」「记忆」页签，且切换 Bot 时停留在当前页签', async () => {
     data.view = {
       bots: [custom, assistant],
       defaultBotId: 'b1',
@@ -215,113 +448,132 @@ describe('BotsSettings 设置页', () => {
         { pluginId: 'p1', chatId: 'c2', type: 'group', title: '新群', lastSeenAt: 9_000 },
       ],
       connectors: [{ pluginId: 'p1', name: 'Connector A', connected: true }],
-      knowledgeDirs: {
-        assistant: {
-          path: '/userData/bots/assistant/knowledge',
-          custom: false,
-          exists: true,
-        },
-        b1: {
-          path: '/projects/docs',
-          custom: true,
-          exists: false,
-        },
+      workDirs: {
+        b1: { path: '/userData/bots/b1', custom: false, exists: true },
+        assistant: { path: '/projects/fynvra', custom: true, exists: true },
       },
     };
 
-    const html = renderToStaticMarkup(<BotsSettings />);
-    // 顶部不再有全局群聊区和默认 Bot 下拉
-    expect(html).not.toContain('默认 Bot');
-    // 顺序：基本信息 → 群聊 → 定时任务 → 资料文件夹 → 记忆
-    expect(html.indexOf('aria-label="基本信息"')).toBeLessThan(html.indexOf('aria-label="群聊"'));
-    expect(html.indexOf('aria-label="群聊"')).toBeLessThan(html.indexOf('aria-label="定时任务"'));
-    expect(html.indexOf('aria-label="定时任务"')).toBeLessThan(
-      html.indexOf('aria-label="资料文件夹"')
-    );
-    expect(html.indexOf('aria-label="资料文件夹"')).toBeLessThan(html.indexOf('aria-label="记忆"'));
-    expect(html).not.toContain('内置');
+    const mounted = mountSettings();
+    try {
+      // 1. 切到「群聊」页签：显示连接器状态按钮与群聊面板
+      mounted.clickTab('groups');
+      const groupHtml = mounted.container.innerHTML;
+      expect(groupHtml).toContain('已连接');
+      expect(groupHtml).toContain('已加入的群');
+      expect(groupHtml).toContain('研发群');
+      expect(groupHtml).toContain('可加入的群');
+      expect(groupHtml).toContain('新群');
+      expect(groupHtml).toContain('产品群');
+      expect(groupHtml).toContain('空私聊');
 
-    // 列表保持原顺序，默认 Bot 名旁有「默认」标记
-    expect(html.indexOf('Reviewer')).toBeLessThan(html.indexOf('小助理'));
-    expect(html).toContain('>默认<');
-    expect(data.scheduleBotIds).toEqual(['b1']);
-    expect(data.memoryScopeIds).toEqual(['bot:b1']);
-    expect(html).toContain('data-embedded="true"');
+      // 2. 切到「定时任务」页签：渲染 BotSchedulesPanel
+      mounted.clickTab('schedules');
+      expect(data.scheduleBotIds).toEqual(['b1']);
+      expect(mounted.container.innerHTML).toContain('data-embedded="true"');
 
-    // 左侧「…」菜单：Reviewer 已是默认 → 菜单项为「取消默认」且可用；小助理未开 groups → 菜单项置灰并提示
-    expect(data.menuItems[0]).toMatchObject({ label: '取消默认', disabled: false });
-    expect(data.menuItems[1]).toMatchObject({ label: '设为默认', disabled: true });
-    expect(html).toContain('先开启允许在群聊里使用');
+      // 4. 在「群聊」页签时切到未开群聊的「小助理」，自动隐藏「群聊」页签并退回「基本」页签
+      mounted.clickTab('groups');
+      expect(
+        mounted.container.querySelector('button[data-tab="groups"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+      const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('小助理')
+      );
+      expect(assistantBtn).toBeDefined();
+      act(() => {
+        assistantBtn?.click();
+      });
+      expect(mounted.container.querySelector('button[data-tab="groups"]')).toBeNull();
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
 
-    data.menuItems[0]?.onClick?.();
-    await Promise.resolve();
-    expect(data.setDefaultCalls).toEqual([null]);
+      // 在「记忆」页签时切到「Reviewer」，停留在「记忆」页签并切到 scopeId="bot:b1"
+      mounted.clickTab('memory');
+      expect(data.memoryScopeIds).toEqual(['bot:assistant']);
+      const reviewerBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('Reviewer')
+      );
+      act(() => {
+        reviewerBtn?.click();
+      });
+      expect(data.memoryScopeIds).toEqual(['bot:assistant', 'bot:b1']);
+      expect(
+        mounted.container.querySelector('button[data-tab="memory"]')?.getAttribute('aria-selected')
+      ).toBe('true');
 
-    // 右侧群聊：已加入「研发群」（有移除），可加入「新群」（加入+忽略）、「产品群」（仅加入）、「空私聊」（加入+忽略）
-    expect(html).toContain('已加入的群');
-    expect(html).toContain('研发群');
-    expect(html).toContain('可加入的群');
-    expect(html).toContain('新群');
-    expect(html).toContain('产品群');
-    expect(html).toContain('空私聊');
-    expect(html).toContain('已连接');
+      // 停留在 Reviewer 的「群聊」页签时如果关闭它的群聊开关，自动退回「基本」页签并隐藏「群聊」页签
+      mounted.clickTab('groups');
+      data.view = {
+        ...data.view,
+        bots: [{ ...custom, groups: undefined }, assistant],
+      };
+      mounted.rerender();
+      expect(mounted.container.querySelector('button[data-tab="groups"]')).toBeNull();
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
 
-    // 测试移除 / 加入 / 忽略按钮回调
-    data.buttonClicks.get('移除')?.();
-    const joinButtons = data.buttons.filter((item) => item.label === '加入');
-    const ignoreButtons = data.buttons.filter((item) => item.label === '忽略');
-    expect(joinButtons).toHaveLength(3);
-    // 只有候选「新群」和没有任何 Bot 的「空私聊」有「忽略」，「产品群」没有
-    expect(ignoreButtons).toHaveLength(2);
-    joinButtons[0]?.onClick?.();
-    joinButtons[1]?.onClick?.();
-    ignoreButtons[0]?.onClick?.();
-    ignoreButtons[1]?.onClick?.();
-    await Promise.resolve();
-    expect(data.setChatBotCalls).toEqual([
-      { pluginId: 'p1', chatId: 'c1', botId: 'b1', joined: false },
-      { pluginId: 'p1', chatId: 'c3', botId: 'b1', joined: true },
-    ]);
-    expect(data.allowCandidateCalls).toEqual([{ pluginId: 'p1', chatId: 'c2', botId: 'b1' }]);
-    expect(data.ignoreCandidateCalls).toEqual([{ pluginId: 'p1', chatId: 'c2' }]);
-    expect(data.removeChatCalls).toEqual([{ pluginId: 'p1', chatId: 'c4' }]);
-
-    // 保留工作文件夹展示和「打开」按钮
-    expect(html).toContain('工作文件夹');
-    expect(html).toContain('Bot 专属文件夹');
-    expect(html).toContain('title="/userData/bots/b1"');
-    data.buttonClicks.get('打开')?.();
-    expect(data.openInCalls).toEqual([{ workspaceId: 'ws-priv', appId: 'explorer' }]);
+      // 再切到绑定项目的「小助理」看「基本」页签：工作文件夹直接显示项目路径且不写项目名，显示「恢复默认」
+      act(() => {
+        const nextAssistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+          btn.textContent?.includes('小助理')
+        );
+        nextAssistantBtn?.click();
+      });
+      const basicHtml = mounted.container.innerHTML;
+      expect(basicHtml).toContain('title="/projects/fynvra"');
+      expect(basicHtml).toContain('恢复默认');
+      const resetBtns = [...mounted.container.querySelectorAll('button')].filter(
+        (btn) => btn.textContent === '恢复默认'
+      );
+      expect(resetBtns).toHaveLength(1);
+      await act(async () => {
+        resetBtns[0]?.click();
+        await Promise.resolve();
+      });
+      expect(data.resetWorkDirCalls).toEqual(['assistant']);
+    } finally {
+      mounted.unmount();
+    }
   });
 
-  it('未开启群聊的 Bot 显示「开启后才会在群里回复」和「开启」按钮；可加入为空时提示 @机器人 指南', async () => {
+  it('未开群聊时不渲染「群聊」页签与开启引导卡片；开启群聊后「群聊」页签显示连接器状态并支持跳转插件页', async () => {
     data.view = {
       bots: [assistant],
       chats: [],
       candidates: [],
       connectors: [],
     };
+    const noGroupsHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(noGroupsHtml).not.toContain('data-tab="groups"');
+    expect(noGroupsHtml).not.toContain('开启后才会在群里回复');
 
-    const html = renderToStaticMarkup(<BotsSettings />);
-    expect(html).toContain('开启后才会在群里回复');
-    expect(html).toContain('在群里 @机器人 发一条消息，群就会出现在这里');
-    expect(html).toContain('未安装连接器');
-    expect(html).toContain('连接器插件把聊天应用接进 Fynvra');
-    expect(html).toContain('去插件市场');
+    data.view = {
+      bots: [{ ...assistant, groups: true }],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const mounted = mountSettings();
+    try {
+      mounted.clickTab('groups');
+      const html = mounted.container.innerHTML;
+      expect(html).not.toContain('开启后才会在群里回复');
+      expect(html).toContain('在群里 @机器人 发一条消息，群就会出现在这里');
+      expect(html).toContain('未安装连接器');
+      expect(html).toContain('去插件市场');
 
-    data.buttonClicks.get('开启')?.();
-    await Promise.resolve();
-    expect(data.updateCalls).toEqual([{ id: 'assistant', groups: true }]);
+      data.buttonClicks.get('去插件市场')?.();
+      expect(useSettingsViewStore.getState()).toMatchObject({
+        section: 'plugins',
+        pendingPluginTarget: { kind: 'market' },
+      });
+    } finally {
+      mounted.unmount();
+    }
 
-    // 点击「去插件市场」跳转到设置 → 插件并定位市场页签
-    data.buttonClicks.get('去插件市场')?.();
-    expect(useSettingsViewStore.getState()).toMatchObject({
-      section: 'plugins',
-      pendingPluginTarget: { kind: 'market' },
-    });
-  });
-
-  it('有连接器未连接时显示警示数量、插件上报的 error 和「去配置」跳转按钮', () => {
     data.view = {
       bots: [custom],
       chats: [],
@@ -336,48 +588,51 @@ describe('BotsSettings 设置页', () => {
         { pluginId: 'p-ok', name: 'Connector Y', connected: true },
       ],
     };
-
-    const html = renderToStaticMarkup(<BotsSettings />);
-    expect(html).toContain('1 个连接器未连接');
-    expect(html).toContain('未配置 App ID 和 App Secret');
-    expect(html).toContain('去配置');
-
-    data.buttonClicks.get('去配置')?.();
-    expect(useSettingsViewStore.getState()).toMatchObject({
-      section: 'plugins',
-      pendingPluginTarget: { kind: 'app', pluginId: 'p-bad', settings: true },
-    });
+    const mountedBad = mountSettings();
+    try {
+      mountedBad.clickTab('groups');
+      const html = mountedBad.container.innerHTML;
+      expect(html).toContain('1 个连接器未连接');
+      expect(html).toContain('未配置 App ID 和 App Secret');
+      expect(html).toContain('去配置');
+      data.buttonClicks.get('去配置')?.();
+      expect(useSettingsViewStore.getState()).toMatchObject({
+        section: 'plugins',
+        pendingPluginTarget: { kind: 'app', pluginId: 'p-bad', settings: true },
+      });
+    } finally {
+      mountedBad.unmount();
+    }
   });
 
-  it('关联项目的 Bot 在基本信息显示项目名与路径并可打开；找不到工作区时不显示路径行与打开按钮', () => {
+  it('工作文件夹目录不存在时显示警告；找不到工作区时不显示工作文件夹打开按钮；空状态只显示新建按钮', async () => {
     data.view = {
-      bots: [assistant],
+      bots: [custom],
       chats: [],
       candidates: [],
       connectors: [],
+      workDirs: {
+        b1: { path: '/custom/deleted-dir', custom: true, exists: false },
+      },
     };
+    const missingDirHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(missingDirHtml).toContain('title="/custom/deleted-dir"');
+    expect(missingDirHtml).toContain('工作文件夹不存在');
+    expect(missingDirHtml).toContain('恢复默认');
 
-    const projectHtml = renderToStaticMarkup(<BotsSettings />);
-    expect(projectHtml).toContain('通用 · Fynvra');
-    expect(projectHtml).toContain('工作文件夹');
-    expect(projectHtml).toContain('title="/projects/fynvra"');
-    expect(projectHtml).toContain('/projects/fynvra');
-    data.buttonClicks.get('打开')?.();
-    expect(data.openInCalls).toEqual([{ workspaceId: 'ws-1', appId: 'explorer' }]);
-
-    data.buttonClicks.clear();
+    // 找不到工作区时显示「已删除」且只有资料文件夹的「打开」按钮
+    data.buttons = [];
     data.view = {
       bots: [{ id: 'b-missing', name: 'Missing', roleId: 'general', workspaceId: 'ws-gone' }],
       chats: [],
       candidates: [],
       connectors: [],
     };
-    const missingHtml = renderToStaticMarkup(<BotsSettings />);
-    expect(missingHtml).toContain('ws-gone（已删除）');
-    expect(data.buttonClicks.has('打开')).toBe(false);
-  });
+    const missingWsHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(missingWsHtml).toContain('ws-gone（已删除）');
+    expect(data.buttons.filter((item) => item.label === '打开')).toHaveLength(1);
 
-  it('列表「…」菜单「设为默认」传 bot.id；没有任何 Bot 时只展示空状态与新建按钮', async () => {
+    // 设为默认菜单调用
     data.view = { bots: [custom], chats: [], candidates: [], connectors: [] };
     renderToStaticMarkup(<BotsSettings />);
     expect(data.menuItems[0]).toMatchObject({ label: '设为默认', disabled: false });
@@ -385,6 +640,7 @@ describe('BotsSettings 设置页', () => {
     await Promise.resolve();
     expect(data.setDefaultCalls).toEqual(['b1']);
 
+    // 空状态
     data.view = { bots: [], chats: [], candidates: [], connectors: [] };
     const emptyHtml = renderToStaticMarkup(<BotsSettings />);
     expect(emptyHtml).not.toContain('群聊');

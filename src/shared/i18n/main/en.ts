@@ -538,6 +538,13 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     knowledgeSensitiveForbidden:
       'Cannot choose the home folder, credential folders, or Fynvra data folders as the knowledge folder',
     pickKnowledgeDir: 'Choose knowledge folder',
+    workDirChangeFailed: 'Failed to change working folder: {error}',
+    workDirInvalidPath: 'Invalid working folder path',
+    workDirNotDirectory: 'The selected path is not an existing folder',
+    workDirRootForbidden: 'Cannot choose a drive root or filesystem root as the working folder',
+    workDirSensitiveForbidden:
+      'Cannot choose the home folder, credential folders, or Fynvra data folders as the working folder',
+    pickWorkDir: 'Choose working folder',
     scheduleNotFound: 'Schedule not found',
     scheduleAlreadyRunning: 'This schedule is already running',
     scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',
