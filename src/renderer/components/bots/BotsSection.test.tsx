@@ -162,14 +162,17 @@ describe('Bot 分区：统一显示与菜单', () => {
     expect(data.menuHandlers.some((item) => item.label === '群')).toBe(false);
   });
 
-  it('专属文件夹 Bot（hidden 工作区或尚无 workspaceId）副标题显示「专属文件夹」，不显示私有目录名', () => {
-    expect(render([custom])).toContain('通用 · 专属文件夹');
+  it('专属文件夹 Bot（hidden 工作区或尚无 workspaceId）副标题只显示角色名，不显示「专属文件夹」或私有目录名', () => {
+    const htmlNoWs = render([custom]);
+    expect(htmlNoWs).toContain('>通用<');
+    expect(htmlNoWs).not.toContain('专属文件夹');
     data.workspaces = [
       { id: 'ws', name: 'repo' },
       { id: 'ws-private', name: 'secret-private-dir-name', hidden: true },
     ];
     const html = render([{ ...custom, workspaceId: 'ws-private' }]);
-    expect(html).toContain('通用 · 专属文件夹');
+    expect(html).toContain('>通用<');
+    expect(html).not.toContain('专属文件夹');
     expect(html).not.toContain('secret-private-dir-name');
   });
 
@@ -193,7 +196,7 @@ describe('Bot 分区：统一显示与菜单', () => {
       { ...custom, groups: true },
     ]);
     expect(enabledHtml).toContain('通用 · repo · 可用于群聊');
-    expect(enabledHtml).toContain('通用 · 专属文件夹 · 可用于群聊');
+    expect(enabledHtml).toContain('通用 · 可用于群聊');
   });
 
   it('每个 Bot 的更多菜单都包含「资料文件夹」并触发 openKnowledge(botId)', () => {
