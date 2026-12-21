@@ -30,6 +30,7 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -40,6 +41,7 @@ import { useRolesStore } from '@/stores/roles';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { readBotAvatarFile } from './avatarImage';
 import { BotAvatar } from './BotAvatar';
+import { BotRoleDialog } from './BotRoleDialog';
 import { type BotForm, botFormValid, botUpdateInput, stepBotAvatarPreset } from './botView';
 
 const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
@@ -47,6 +49,9 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
   id: BOT_AVATAR_PRESETS[0],
   color: BOT_AVATAR_COLORS[0],
 };
+
+/** 角色下拉末尾「＋ 新建角色…」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
+const NEW_ROLE_OPTION = ':new';
 
 /** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、工作区。新建时工作区必选，编辑时可清除 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
@@ -75,6 +80,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   );
   const [presetIndex, setPresetIndex] = useState(Math.max(initialPresetIndex, 0));
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [roleDialogOpen, setRoleDialogOpen] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +192,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy && !roleDialogOpen) onClose();
       }}
     >
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
@@ -343,6 +349,10 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
               value={form.roleId}
               disabled={busy}
               onValueChange={(value) => {
+                if (value === NEW_ROLE_OPTION) {
+                  setRoleDialogOpen(true);
+                  return;
+                }
                 if (typeof value === 'string' && value) {
                   setForm((prev) => ({ ...prev, roleId: value }));
                 }
@@ -357,6 +367,8 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
                     {item.label}
                   </SelectItem>
                 ))}
+                {roleItems.length > 0 && <SelectSeparator />}
+                <SelectItem value={NEW_ROLE_OPTION}>{t('bots.form.newRoleOption')}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -402,6 +414,14 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
           </DialogFooter>
         </form>
       </DialogContent>
+      {roleDialogOpen && (
+        <BotRoleDialog
+          onClose={() => setRoleDialogOpen(false)}
+          onCreated={(role) => {
+            setForm((prev) => ({ ...prev, roleId: role.id }));
+          }}
+        />
+      )}
     </Dialog>
   );
 }

@@ -2098,6 +2098,8 @@ export const zhCN = {
       name: '名称',
       nameHint: '1–40 个字符',
       role: '角色',
+      newRoleOption: '＋ 新建角色…',
+      newRoleTitle: '新建角色',
       workspace: '工作区',
       noWorkspace: '不选工作区',
       missing: '{id}（已删除）',
