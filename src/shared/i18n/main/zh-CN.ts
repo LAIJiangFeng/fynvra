@@ -508,7 +508,7 @@ export const mainZhCN = {
     scheduleNotFound: '定时任务不存在',
     scheduleAlreadyRunning: '该定时任务正在运行中',
     scheduleTimedOut: '定时任务运行超时（已超过 30 分钟）',
-    groupNameConflict: '已有同名的群里点名 Bot 或与内置小助理重名，请改名后再保存',
+    groupNameConflict: '另一个开启了群聊点名的 Bot 也叫「{name}」，请换个名字再保存',
     replyNeedTask: '请在 Bot 名字后面写要做的事',
     replyBotRemoved: '这个 Bot 已被删除，无法处理这条消息',
     replyBotGroupsDisabled: '这个 Bot 已关闭群里点名使用，无法处理这条消息',

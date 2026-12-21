@@ -1681,20 +1681,70 @@ describe('独立 Bot（私有工作区）', () => {
 });
 
 describe('自建 Bot 群里按名字点名使用', () => {
-  it('开启 groups 时名字必须唯一（去首尾空白、不分大小写，不能与小助理或其它开启了 groups 的 Bot 重名）', async () => {
+  it('内置小助理不存在时，名为「小助理」的自建 Bot 无论 create 还是 update 都可以开启 groups', async () => {
     const t = setup();
-    await t.service.pluginStarted(PLUGIN, ['bot']);
-    expect(await t.service.update({ id: 'assistant', name: '小助理' })).toMatchObject({ ok: true });
+    expect((await t.service.view()).bots).toEqual([]);
 
-    // 未开启 groups 时允许与小助理重名
+    // create 时直接开启 groups
+    const created = await t.service.create({
+      name: '小助理',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    expect(created).toMatchObject({ ok: true, bot: { name: '小助理', groups: true } });
+    const createdId = created.ok ? created.bot.id : '';
+    // 编辑自身（如改角色）照常通过
+    expect(await t.service.update({ id: createdId, roleId: 'tester' })).toMatchObject({
+      ok: true,
+      bot: { name: '小助理', roleId: 'tester', groups: true },
+    });
+    expect(await t.service.remove(createdId)).toEqual({ ok: true });
+
+    // 先未开启 groups 创建，再通过 update 开启 groups
     const plain = await t.service.create({
       name: '小助理',
       roleId: 'worker',
       workspaceId: 'ws-1',
     });
     expect(plain).toMatchObject({ ok: true });
+    const plainId = plain.ok ? plain.bot.id : '';
+    expect(await t.service.update({ id: plainId, groups: true })).toMatchObject({
+      ok: true,
+      bot: { name: '小助理', groups: true },
+    });
+  });
 
-    // 开启 groups 时不能与内置小助理重名（含首尾空白）
+  it('开启 groups 时只在自建 Bot 间检查重名（去首尾空白、不分大小写），内置小助理不参与检查', async () => {
+    const t = setup();
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    expect(await t.service.update({ id: 'assistant', name: '小助理' })).toMatchObject({ ok: true });
+
+    // 内置小助理存在时，名为「小助理」的自建 Bot 照样可以开启 groups（create 与 update 都支持）
+    const assistantCreated = await t.service.create({
+      name: '小助理',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    expect(assistantCreated).toMatchObject({ ok: true, bot: { name: '小助理', groups: true } });
+    expect(await t.service.remove(assistantCreated.ok ? assistantCreated.bot.id : '')).toEqual({
+      ok: true,
+    });
+
+    const assistantNamed = await t.service.create({
+      name: '小助理',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    expect(assistantNamed).toMatchObject({ ok: true });
+    const assistantNamedId = assistantNamed.ok ? assistantNamed.bot.id : '';
+    expect(await t.service.update({ id: assistantNamedId, groups: true })).toMatchObject({
+      ok: true,
+      bot: { name: '小助理', groups: true },
+    });
+
+    // 再建第二个叫「小助理」且开启 groups 的自建 Bot 时，才因与前者冲突而被拒
     expect(
       await t.service.create({
         name: '  小助理 ',
@@ -1702,13 +1752,9 @@ describe('自建 Bot 群里按名字点名使用', () => {
         workspaceId: 'ws-1',
         groups: true,
       })
-    ).toMatchObject({ ok: false, error: expect.stringContaining('重名') });
-
-    // 不能修改未开启的 Bot 去开启 groups 而撞上小助理
-    const plainId = plain.ok ? plain.bot.id : '';
-    expect(await t.service.update({ id: plainId, groups: true })).toMatchObject({
+    ).toMatchObject({
       ok: false,
-      error: expect.stringContaining('重名'),
+      error: '另一个开启了群聊点名的 Bot 也叫「小助理」，请换个名字再保存',
     });
 
     // 创建两个不冲突的 Bot，其中一个开启 groups
@@ -1721,7 +1767,7 @@ describe('自建 Bot 群里按名字点名使用', () => {
     expect(docs).toMatchObject({ ok: true, bot: { name: 'Docs', groups: true } });
     const docsId = docs.ok ? docs.bot.id : '';
 
-    // 另一条开启 groups 的 Bot 大小写不同也算重名
+    // 另一条开启 groups 的自建 Bot 大小写或首尾空格不同也算重名
     expect(
       await t.service.create({
         name: '  docs ',
@@ -1729,7 +1775,10 @@ describe('自建 Bot 群里按名字点名使用', () => {
         workspaceId: 'ws-1',
         groups: true,
       })
-    ).toMatchObject({ ok: false, error: expect.stringContaining('重名') });
+    ).toMatchObject({
+      ok: false,
+      error: '另一个开启了群聊点名的 Bot 也叫「Docs」，请换个名字再保存',
+    });
 
     // 不开启 groups 时允许叫 docs
     const docsOff = await t.service.create({
@@ -1742,21 +1791,54 @@ describe('自建 Bot 群里按名字点名使用', () => {
     // 之后再想给 docsOff 开启 groups 被拒
     expect(await t.service.update({ id: docsOffId, groups: true })).toMatchObject({
       ok: false,
-      error: expect.stringContaining('重名'),
+      error: '另一个开启了群聊点名的 Bot 也叫「Docs」，请换个名字再保存',
     });
-
-    // 把小助理改名成与已开启 groups 的 Bot 重名也被拒
-    expect(await t.service.update({ id: 'assistant', name: 'DOCS' })).toMatchObject({
+    // 把另一个已开启 groups 的 Bot 改名撞上 Docs 也被拒
+    expect(await t.service.update({ id: assistantNamedId, name: '  DOCS ' })).toMatchObject({
       ok: false,
-      error: expect.stringContaining('重名'),
+      error: '另一个开启了群聊点名的 Bot 也叫「Docs」，请换个名字再保存',
     });
 
-    // 关掉 groups 后，另一个才能开启；并且重命名自己的其他字段照常通过
+    // 内置小助理改名成与已开启 groups 的自建 Bot 同名，不被拒
+    expect(await t.service.update({ id: 'assistant', name: 'DOCS' })).toMatchObject({
+      ok: true,
+      bot: { id: 'assistant', name: 'DOCS', builtin: true },
+    });
+
+    // 关掉 groups 后，另一个才能开启
     expect(await t.service.update({ id: docsId, groups: false })).toMatchObject({ ok: true });
     expect((await t.service.view()).bots.find((b) => b.id === docsId)).not.toHaveProperty('groups');
     expect(await t.service.update({ id: docsOffId, groups: true })).toMatchObject({
       ok: true,
       bot: { groups: true },
+    });
+  });
+
+  it('并发 create / update 开启 groups 同名时，save 复核拒绝后者并提示冲突名称', async () => {
+    const t = setup();
+    const [c1, c2] = await Promise.all([
+      t.service.create({ name: 'Race', roleId: 'worker', workspaceId: null, groups: true }),
+      t.service.create({ name: ' race ', roleId: 'worker', workspaceId: null, groups: true }),
+    ]);
+    expect([c1.ok, c2.ok].sort()).toEqual([false, true]);
+    const failedCreate = c1.ok ? c2 : c1;
+    expect(failedCreate).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('另一个开启了群聊点名的 Bot 也叫「'),
+    });
+
+    const b1 = await t.service.create({ name: 'B1', roleId: 'worker', workspaceId: 'ws-1' });
+    const b2 = await t.service.create({ name: 'B2', roleId: 'worker', workspaceId: 'ws-1' });
+    if (!b1.ok || !b2.ok) throw new Error('create failed');
+    const [u1, u2] = await Promise.all([
+      t.service.update({ id: b1.bot.id, name: 'Twin', workspaceId: null, groups: true }),
+      t.service.update({ id: b2.bot.id, name: ' twin ', workspaceId: null, groups: true }),
+    ]);
+    expect([u1.ok, u2.ok].sort()).toEqual([false, true]);
+    const failedUpdate = u1.ok ? u2 : u1;
+    expect(failedUpdate).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('另一个开启了群聊点名的 Bot 也叫「'),
     });
   });
 
