@@ -89,6 +89,7 @@ export interface BotForm {
   roleId: string;
   workspaceId: string;
   avatar?: BotAvatar | null;
+  groups?: boolean;
 }
 
 /** 在预设头像列表中按步长循环切换下标 */
@@ -159,6 +160,9 @@ export function botUpdateInput(
     if (bot.avatar !== undefined) input.avatar = null;
   } else if (form.avatar !== undefined && !sameBotAvatar(form.avatar, resolveBotAvatar(bot))) {
     input.avatar = form.avatar;
+  }
+  if (!bot.builtin && form.groups !== undefined && form.groups !== Boolean(bot.groups)) {
+    input.groups = form.groups;
   }
   return Object.keys(input).length > 1 ? input : null;
 }

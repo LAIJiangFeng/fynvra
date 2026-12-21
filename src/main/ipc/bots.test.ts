@@ -64,12 +64,14 @@ describe('bots IPC', () => {
       roleId: 'worker',
       workspaceId: 'ws-1',
       avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
+      groups: true,
     });
     expect(service.create).toHaveBeenCalledWith({
       name: 'Docs',
       roleId: 'worker',
       workspaceId: 'ws-1',
       avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
+      groups: true,
     });
     expect(
       await invoke(IPC_CHANNELS.BOTS_CREATE, {
@@ -92,6 +94,14 @@ describe('bots IPC', () => {
       id: 'assistant',
       workspaceId: null,
       avatar: null,
+    });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'bot-1',
+      groups: false,
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'bot-1',
+      groups: false,
     });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
@@ -142,6 +152,7 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', groups: 'yes' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', avatar: null }],
       [
         IPC_CHANNELS.BOTS_CREATE,
@@ -182,6 +193,7 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
       [
         IPC_CHANNELS.BOTS_UPDATE,
         {

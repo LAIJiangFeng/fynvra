@@ -43,6 +43,8 @@ export interface BotCreateInput {
   /** null 表示独立 Bot（由 Main 创建私有目录工作区） */
   workspaceId?: string | null;
   avatar?: BotAvatar;
+  /** 允许在飞书 / Telegram 群里按名字点名使用 */
+  groups?: boolean;
 }
 
 /** workspaceId 为 null 时切回独立模式（内置小助理不允许传 null）；avatar 为 null 时恢复默认头像；不带的字段不改 */
@@ -52,6 +54,8 @@ export interface BotUpdateInput {
   roleId?: string;
   workspaceId?: string | null;
   avatar?: BotAvatar | null;
+  /** 允许或关闭在群里按名字点名使用 */
+  groups?: boolean;
 }
 
 export interface BotChatRefInput {
@@ -98,9 +102,9 @@ function parseStrictBotAvatar(raw: unknown): BotAvatar | null {
   return parseBotAvatar(record);
 }
 
-/** `{ name, roleId, workspaceId?: string | null, avatar? }` */
+/** `{ name, roleId, workspaceId?: string | null, avatar?, groups? }` */
 export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
-  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar']);
+  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar', 'groups']);
   const name = normalizeBotName(record?.name);
   if (!record || !name || !isValidRoleId(record.roleId)) return null;
   const input: BotCreateInput = { name, roleId: record.roleId };
@@ -117,12 +121,16 @@ export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
     if (!avatar) return null;
     input.avatar = avatar;
   }
+  if (record.groups !== undefined) {
+    if (typeof record.groups !== 'boolean') return null;
+    input.groups = record.groups;
+  }
   return input;
 }
 
-/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少改一项 */
+/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }`，至少改一项 */
 export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
-  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar']);
+  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar', 'groups']);
   if (!record || !isValidBotId(record.id)) return null;
   const input: BotUpdateInput = { id: record.id };
   if (record.name !== undefined) {
@@ -149,6 +157,10 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
       if (!avatar) return null;
       input.avatar = avatar;
     }
+  }
+  if (record.groups !== undefined) {
+    if (typeof record.groups !== 'boolean') return null;
+    input.groups = record.groups;
   }
   return Object.keys(input).length > 1 ? input : null;
 }

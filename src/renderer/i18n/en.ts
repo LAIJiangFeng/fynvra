@@ -2176,6 +2176,10 @@ export const en: MessagesShape<typeof zhCN> = {
     openFailed: 'Failed to open session',
     dedicatedWorkspace:
       'Bind the assistant to a dedicated workspace (for example a separate clone): group sessions change files in the workspace directly',
+    groupsMention: 'Allow mentioning by name in Feishu / Telegram groups',
+    groupsMentionHint:
+      'In a group, write the Bot name right after @bot, e.g. "@bot <name> help me…"; allow the group first in the assistant\'s Groups panel',
+    groupsMentionBadge: 'Group mentions',
     form: {
       createTitle: 'New bot',
       editTitle: 'Edit bot',

@@ -1,5 +1,5 @@
 // Bot 服务（ARCHITECTURE §7.17）：自建 Bot 与内置小助理的增删改、群管理、桌面会话，
-// 以及小助理的群消息路由（全局串行队列 → 群会话 → 出站过滤 → bots.reply）。
+// 以及群消息路由（按点名路由到自建 Bot 或回退内置小助理，全局串行队列 → 群会话 → 出站过滤 → bots.reply）。
 import { randomUUID } from 'node:crypto';
 import {
   ASSISTANT_ROLE_ID,
@@ -7,6 +7,7 @@ import {
   type BotAvatar,
   type BotChat,
   type BotsData,
+  DEFAULT_ASSISTANT_NAME,
   defaultAssistantBot,
   isBotAvatarDataUrl,
   MAX_BOT_CANDIDATES,
@@ -118,12 +119,79 @@ interface Job {
   pluginId: string;
   message: BotInboundMessage;
   dataDir: string;
+  /** 点名路由到的自建 Bot（缺省表示交给内置小助理） */
+  targetBot?: { id: string; name: string; text: string };
 }
 
 const sameChat = (a: BotChatRefInput, b: BotChatRefInput) =>
   a.pluginId === b.pluginId && a.chatId === b.chatId;
 
 const fail = (error: string) => ({ ok: false as const, error });
+
+/** 群里点名用的名称键：去首尾空白后转小写 */
+const groupNameKey = (name: string) => name.trim().toLowerCase();
+
+/** 名字后面紧跟的合法分隔符：空白或英文 / 中文冒号、逗号 */
+const MENTION_DELIMITER_RE = /^[\s:：,，]/;
+
+/** 为自建 Bot 的群回复加上【Bot 名】前缀；小助理不加 */
+const withBotPrefix = (botName: string | undefined, text: string) =>
+  botName ? `【${botName}】${text}` : text;
+
+/** 并发写入时发现重名，用于中止 mutate 写盘并返回可读提示 */
+class GroupNameConflictError extends Error {}
+
+/** 判断候选 Bot 是否与内置小助理或其他开启了 groups 的 Bot 重名 */
+function hasGroupNameConflict(
+  data: Readonly<BotsData>,
+  candidate: { id?: string; name: string; builtin: boolean; groups: boolean }
+): boolean {
+  if (!candidate.builtin && !candidate.groups) return false;
+  const key = groupNameKey(candidate.name);
+  const assistant = data.bots.find((bot) => bot.builtin);
+  if (!candidate.builtin && !assistant && key === groupNameKey(DEFAULT_ASSISTANT_NAME)) {
+    return true;
+  }
+  return data.bots.some(
+    (other) =>
+      other.id !== candidate.id &&
+      (other.builtin === true || other.groups === true) &&
+      groupNameKey(other.name) === key
+  );
+}
+
+/** 从 source 开头按不区分大小写匹配 botName，要求后面紧跟结尾、空白或分隔符 */
+function matchBotPrefix(source: string, botName: string): string | null {
+  if (source.length < botName.length) return null;
+  if (source.slice(0, botName.length).toLowerCase() !== botName.toLowerCase()) return null;
+  const rest = source.slice(botName.length);
+  if (rest === '') return '';
+  if (!MENTION_DELIMITER_RE.test(rest)) return null;
+  if (/^[:：,，]/.test(rest)) return rest.slice(1).trimStart();
+  return rest.trimStart();
+}
+
+/** 按名字长度从长到短匹配开启了 groups 的自建 Bot，返回匹配到的 Bot 与去掉名字和分隔符后的消息 */
+function matchGroupBot(bots: readonly Bot[], rawText: string): { bot: Bot; text: string } | null {
+  const trimmedStart = rawText.trimStart();
+  if (!trimmedStart) return null;
+  const candidates = bots
+    .filter((bot) => !bot.builtin && bot.groups === true)
+    .sort((a, b) => b.name.length - a.name.length);
+  const afterMark =
+    trimmedStart.startsWith('@') || trimmedStart.startsWith('/')
+      ? trimmedStart.slice(1)
+      : undefined;
+  for (const bot of candidates) {
+    const direct = matchBotPrefix(trimmedStart, bot.name);
+    if (direct !== null) return { bot, text: direct.trim() };
+    if (afterMark !== undefined) {
+      const prefixed = matchBotPrefix(afterMark, bot.name);
+      if (prefixed !== null) return { bot, text: prefixed.trim() };
+    }
+  }
+  return null;
+}
 
 export function createBotService(deps: BotServiceDeps): BotService {
   const { store, agentHost } = deps;
@@ -153,6 +221,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
         return { ...next, candidates: next.candidates.map(withSeen) };
       });
     } catch (error) {
+      if (error instanceof GroupNameConflictError) {
+        return fail(translate('bots.groupNameConflict'));
+      }
       return fail(translate('bots.saveFailed', { error: errorMessage(error) }));
     }
     seen.clear();
@@ -292,30 +363,84 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   /**
    * 处理一条群消息，返回要回群的文字；群在排队期间被停用或移除时返回 undefined（不回复）。
-   * 流程：核对群与小助理 → 找或建该群的会话 → 拼消息 → 违规预检 → 投递并等这一轮结束 → 出站过滤。
+   * 流程：核对群与目标 Bot → 找或建该群的会话 → 拼消息 → 违规预检 → 投递并等这一轮结束 → 出站过滤。
    */
-  async function processJob({ pluginId, message, dataDir }: Job): Promise<string | undefined> {
+  async function processJob({
+    pluginId,
+    message,
+    dataDir,
+    targetBot,
+  }: Job): Promise<string | undefined> {
     const data = store.data();
     const chat = data.chats.find((item) => sameChat(item, { pluginId, chatId: message.chatId }));
     if (!chat?.active) {
       log(`群 ${message.chatId} 在排队期间被停用或移除，跳过这条消息`);
       return undefined;
     }
-    const assistant = assistantOf(data);
-    if (!assistant) throw new Error('assistant bot is missing');
-    const target = await targetOf(assistant);
-    if (!target.ok) throw new Error(target.error);
 
-    // 1. 找该群的会话，没有（或角色 / 工作区变了）就新建
-    let sessionId = latestSession(assistant.id, target, chat);
+    let bot: Bot;
+    let target: { roleId: string; workspaceId: string };
+    let bodyText: string;
+    let replyPrefix: string | undefined;
+    const items = message.attachments ?? [];
+
+    if (targetBot) {
+      const found = data.bots.find((item) => item.id === targetBot.id);
+      if (!found) {
+        log(`点名的 Bot ${targetBot.id} 在排队期间已被删除，跳过这条消息`);
+        return withBotPrefix(targetBot.name, translate('bots.replyBotRemoved'));
+      }
+      if (!found.groups) {
+        log(`点名的 Bot ${found.id} 已关闭群里点名使用，跳过这条消息`);
+        return withBotPrefix(found.name, translate('bots.replyBotGroupsDisabled'));
+      }
+      bot = found;
+      replyPrefix = bot.name;
+      if (!bot.workspaceId) {
+        const ensured = await ensureStandaloneWorkspace(bot);
+        if (!ensured.ok) {
+          log(`点名的 Bot ${bot.id} 准备私有工作区失败：${ensured.error}`);
+          const reason =
+            ensured.error === translate('bots.roleMissing')
+              ? translate('bots.replyBotRoleMissing')
+              : translate('bots.replyBotNoWorkspace');
+          return withBotPrefix(replyPrefix, reason);
+        }
+        bot = ensured.bot;
+      }
+      const resolvedTarget = await targetOf(bot);
+      if (!resolvedTarget.ok) {
+        log(`点名的 Bot ${bot.id} 缺少可用角色或工作区：${resolvedTarget.error}`);
+        const reason =
+          resolvedTarget.error === translate('bots.roleMissing')
+            ? translate('bots.replyBotRoleMissing')
+            : translate('bots.replyBotNoWorkspace');
+        return withBotPrefix(replyPrefix, reason);
+      }
+      if (!targetBot.text.trim() && items.length === 0) {
+        return withBotPrefix(replyPrefix, translate('bots.replyNeedTask'));
+      }
+      target = resolvedTarget;
+      bodyText = targetBot.text;
+    } else {
+      const assistant = assistantOf(data);
+      if (!assistant) throw new Error('assistant bot is missing');
+      const resolvedTarget = await targetOf(assistant);
+      if (!resolvedTarget.ok) throw new Error(resolvedTarget.error);
+      bot = assistant;
+      target = resolvedTarget;
+      bodyText = message.text;
+    }
+
+    // 1. 找该（Bot，群）的会话，没有（或角色 / 工作区变了）就新建
+    let sessionId = latestSession(bot.id, target, chat);
     if (!sessionId) {
-      const created = await createSession(assistant, target, chat);
+      const created = await createSession(bot, target, chat);
       if (!created.ok) throw new Error(created.error);
       sessionId = created.session.id;
     }
 
     // 2. 拼消息：内容包进 untrusted 标签，附件同渠道规则（图片原样、文档抽文字）
-    const items = message.attachments ?? [];
     const copies = deps.attachments;
     const currentSession = sessionId;
     const { files, images } =
@@ -329,15 +454,15 @@ export function createBotService(deps: BotServiceDeps): BotService {
           )
         : { files: [], images: [] };
     if (items.length > 0 && copies) await copies.prune(currentSession);
-    if (!message.text.trim() && files.length === 0 && images.length === 0) {
+    if (!bodyText.trim() && files.length === 0 && images.length === 0) {
       // 附件全被拒、正文又为空：不给模型发空消息，回一句通用提示
       log(`群 ${message.chatId} 的消息没有可读内容（附件全被拒）`);
-      return translate('bots.replyNoContent');
+      return withBotPrefix(replyPrefix, translate('bots.replyNoContent'));
     }
     // 超长时截断：投递给会话的就是预检看到的那一份，进会话的内容都经过预检
     const text = precheckPrompt(
       withAttachmentBlocks(
-        formatChatMessage(message.chatTitle || chat.title, message.sender.label, message.text),
+        formatChatMessage(message.chatTitle || chat.title, message.sender.label, bodyText),
         files
       )
     );
@@ -346,7 +471,10 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const verdict = await precheck(currentSession, text);
     if (verdict !== 'ok') {
       log(`群 ${message.chatId} 的消息预检结果：${verdict}`);
-      return translate(verdict === 'violation' ? 'bots.replyViolation' : 'bots.replyUnavailable');
+      return withBotPrefix(
+        replyPrefix,
+        translate(verdict === 'violation' ? 'bots.replyViolation' : 'bots.replyUnavailable')
+      );
     }
 
     // 4. 投递并等这一轮结束；会话已归档就先取消归档，让侧栏能看到、不被按归档时间自动删除
@@ -365,7 +493,10 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const reply = await runRound(currentSession, text, images);
 
     // 5. 出站过滤：含密钥不发原文，本机路径替换掉
-    return (await filterOutbound(reply)) ?? translate('bots.replyBlocked');
+    return withBotPrefix(
+      replyPrefix,
+      (await filterOutbound(reply)) ?? translate('bots.replyBlocked')
+    );
   }
 
   /**
@@ -397,14 +528,17 @@ export function createBotService(deps: BotServiceDeps): BotService {
     pumping = true;
     try {
       for (let job = queue.shift(); job; job = queue.shift()) {
-        const { pluginId, message } = job;
+        const { pluginId, message, targetBot } = job;
+        const replyPrefix = targetBot
+          ? (store.data().bots.find((item) => item.id === targetBot.id)?.name ?? targetBot.name)
+          : undefined;
         let text: string | undefined;
         try {
           text = await processJob(job);
         } catch (error) {
           // 回群的只是通用提示，错误细节只进本机日志
           log(`群 ${message.chatId} 的消息处理失败：${errorMessage(error)}`);
-          text = translate('bots.replyFailed');
+          text = withBotPrefix(replyPrefix, translate('bots.replyFailed'));
         }
         if (text !== undefined) {
           deps.emit(pluginId, 'bots.reply', {
@@ -449,6 +583,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
       };
     },
     async create(input) {
+      await store.load();
+      const groups = input.groups === true;
+      if (hasGroupNameConflict(store.data(), { name: input.name, builtin: false, groups })) {
+        return fail(translate('bots.groupNameConflict'));
+      }
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
       let avatar: BotAvatar | undefined;
@@ -473,8 +612,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
         roleId: input.roleId,
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
+        ...(groups ? { groups: true as const } : {}),
       };
-      const saved = await save((data) => ({ ...data, bots: [...data.bots, bot] }));
+      const saved = await save((data) => {
+        if (hasGroupNameConflict(data, { name: bot.name, builtin: false, groups })) {
+          throw new GroupNameConflictError();
+        }
+        return { ...data, bots: [...data.bots, bot] };
+      });
       if (!saved.ok && input.workspaceId === null) {
         await Promise.resolve(deps.workspaces.removeForBot?.(id)).catch(() => undefined);
       }
@@ -487,9 +632,27 @@ export function createBotService(deps: BotServiceDeps): BotService {
       if (current.builtin && input.workspaceId === null) {
         return fail(translate('bots.builtinRequiresWorkspace'));
       }
+      const nextName = input.name ?? current.name;
+      const nextGroups = current.builtin ? false : (input.groups ?? current.groups === true);
+      if (
+        (current.builtin ? input.name !== undefined : nextGroups) &&
+        hasGroupNameConflict(store.data(), {
+          id: current.id,
+          name: nextName,
+          builtin: current.builtin === true,
+          groups: nextGroups,
+        })
+      ) {
+        return fail(translate('bots.groupNameConflict'));
+      }
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
-      const { workspaceId: _oldWorkspaceId, avatar: _oldAvatar, ...rest } = current;
+      const {
+        workspaceId: _oldWorkspaceId,
+        avatar: _oldAvatar,
+        groups: _oldGroups,
+        ...rest
+      } = current;
       let avatar = current.avatar;
       if (input.avatar === null) {
         avatar = undefined;
@@ -515,11 +678,25 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
+        ...(nextGroups ? { groups: true as const } : {}),
       };
-      const saved = await save((data) => ({
-        ...data,
-        bots: data.bots.map((item) => (item.id === bot.id ? bot : item)),
-      }));
+      const saved = await save((data) => {
+        if (
+          (current.builtin ? input.name !== undefined : nextGroups) &&
+          hasGroupNameConflict(data, {
+            id: bot.id,
+            name: bot.name,
+            builtin: current.builtin === true,
+            groups: nextGroups,
+          })
+        ) {
+          throw new GroupNameConflictError();
+        }
+        return {
+          ...data,
+          bots: data.bots.map((item) => (item.id === bot.id ? bot : item)),
+        };
+      });
       return saved.ok ? { ok: true, bot } : saved;
     },
     async remove(id) {
@@ -627,15 +804,25 @@ export function createBotService(deps: BotServiceDeps): BotService {
         return { accepted: false, reason: 'candidate' };
       }
       if (!chat.active) return { accepted: false, reason: 'inactive' };
-      const assistant = assistantOf(data);
-      if (!assistant?.workspaceId || !deps.workspaces.get(assistant.workspaceId)) {
-        return { accepted: false, reason: 'no-workspace' };
+      const matched = matchGroupBot(data.bots, message.text);
+      if (!matched) {
+        const assistant = assistantOf(data);
+        if (!assistant?.workspaceId || !deps.workspaces.get(assistant.workspaceId)) {
+          return { accepted: false, reason: 'no-workspace' };
+        }
       }
       if (queue.length >= MAX_BOT_QUEUE) {
         log(`排队已满（${MAX_BOT_QUEUE} 条），丢弃群 ${message.chatId} 的消息`);
         return { accepted: false, reason: 'queue-full' };
       }
-      queue.push({ pluginId, message, dataDir });
+      queue.push({
+        pluginId,
+        message,
+        dataDir,
+        ...(matched
+          ? { targetBot: { id: matched.bot.id, name: matched.bot.name, text: matched.text } }
+          : {}),
+      });
       void pump();
       return { accepted: true };
     },
