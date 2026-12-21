@@ -30,26 +30,32 @@ export type PickBotKnowledgeDir = (
   sender?: Electron.WebContents
 ) => Promise<string | null>;
 
-const defaultPickKnowledgeDir: PickBotKnowledgeDir = async (defaultPath, sender) => {
-  const options: OpenDialogOptions = {
-    title: translate('bots.pickKnowledgeDir'),
-    buttonLabel: translate('common.choose'),
-    properties: ['openDirectory', 'createDirectory'],
-    defaultPath,
+const defaultPickDir =
+  (titleKey: 'bots.pickKnowledgeDir' | 'bots.pickWorkDir'): PickBotKnowledgeDir =>
+  async (defaultPath, sender) => {
+    const options: OpenDialogOptions = {
+      title: translate(titleKey),
+      buttonLabel: translate('common.choose'),
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath,
+    };
+    const win = sender ? BrowserWindow.fromWebContents(sender) : null;
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    return result.canceled ? null : (result.filePaths[0] ?? null);
   };
-  const win = sender ? BrowserWindow.fromWebContents(sender) : null;
-  const result = win
-    ? await dialog.showOpenDialog(win, options)
-    : await dialog.showOpenDialog(options);
-  return result.canceled ? null : (result.filePaths[0] ?? null);
-};
+
+const defaultPickKnowledgeDir = defaultPickDir('bots.pickKnowledgeDir');
+const defaultPickWorkDir = defaultPickDir('bots.pickWorkDir');
 
 /** handler 表（channel → handler），服务、调度器、打开目录器与目录选择器可注入便于测试 */
 export function createBotHandlers(
   service: () => BotService | undefined = getBotService,
   scheduler: () => BotScheduler | undefined = getBotScheduler,
   openPath: (target: string) => Promise<string> = (target) => shell.openPath(target),
-  pickKnowledgeDir: PickBotKnowledgeDir = defaultPickKnowledgeDir
+  pickKnowledgeDir: PickBotKnowledgeDir = defaultPickKnowledgeDir,
+  pickWorkDir: PickBotKnowledgeDir = defaultPickWorkDir
 ): Record<string, Handler> {
   const invalid = async () => ({ ok: false as const, error: translate('bots.invalid') });
   /** 收窄通过后交给目标服务；服务未接线或抛错时返回可读错误 */
@@ -111,6 +117,12 @@ export function createBotHandlers(
       bots.openSession(id)
     ),
     [IPC_CHANNELS.BOTS_NEW_SESSION]: handle(parseBotIdInput, (bots, { id }) => bots.newSession(id)),
+    [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR]: handle(parseBotIdInput, (bots, { id }, sender) =>
+      bots.chooseWorkDir(id, (defaultPath) => pickWorkDir(defaultPath, sender))
+    ),
+    [IPC_CHANNELS.BOTS_RESET_WORK_DIR]: handle(parseBotIdInput, (bots, { id }) =>
+      bots.resetWorkDir(id)
+    ),
     [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE]: handle(parseBotIdInput, async (bots, { id }) => {
       const prepared = await bots.prepareKnowledgeDir(id);
       if (!prepared.ok) return prepared;

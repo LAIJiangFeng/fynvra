@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isValidBotId } from '@fynvra/core';
 import type { Workspace, WorkspaceAddResult, WorkspaceSummary } from '@shared/types/workspace';
 import { translate } from '../i18n';
@@ -99,19 +99,28 @@ export function createWorkspaceService({
       return settings.read().workspaces.find((workspace) => workspace.botId === botId);
     },
 
+    /** 计算 Bot 默认私有目录路径；未配置 botsDir 或 botId 非法时返回 undefined */
+    defaultBotPath(botId: string): string | undefined {
+      if (!botsDir || !isValidBotId(botId)) return undefined;
+      return join(botsDir, botId);
+    },
+
     /**
      * 为独立 Bot 准备私有目录与隐藏普通工作区（同一个 Bot 复用同一个，按 botId 查找）。
-     * 目录用 mkdir recursive 创建；首次登记时广播工作区变更。
+     * 仅默认路径缺失时用 mkdir recursive 创建，自定义私有路径不存在时不静默建目录；首次登记时广播工作区变更。
      */
     async ensureForBot(botId: string, name: string): Promise<Workspace> {
       if (!isValidBotId(botId)) throw new Error(`invalid bot id: ${botId}`);
       if (!botsDir) throw new Error('botsDir is not configured');
+      const defaultPath = join(botsDir, botId);
       const existing = service.findByBotId(botId);
       if (existing) {
-        await mkdir(existing.repoPath, { recursive: true });
+        if (samePath(resolve(existing.repoPath), resolve(defaultPath), platform)) {
+          await mkdir(existing.repoPath, { recursive: true });
+        }
         return existing;
       }
-      const repoPath = join(botsDir, botId);
+      const repoPath = defaultPath;
       await mkdir(repoPath, { recursive: true });
       const candidate: Workspace = {
         id: newId(),
@@ -135,6 +144,29 @@ export function createWorkspaceService({
       });
       if (created) onChanged?.();
       return resolved ?? candidate;
+    },
+
+    /** 修改 Bot 唯一私有工作区的目录路径（保持工作区 id 不变），有变更时广播工作区变更 */
+    relocateForBot(botId: string, repoPath: string): Workspace | undefined {
+      if (!isValidBotId(botId)) throw new Error(`invalid bot id: ${botId}`);
+      let updated: Workspace | undefined;
+      const { changed } = settings.update((current) => {
+        const existing = current.workspaces.find((workspace) => workspace.botId === botId);
+        if (!existing) return current;
+        if (samePath(resolve(existing.repoPath), resolve(repoPath), platform)) {
+          updated = existing;
+          return current;
+        }
+        updated = { ...existing, repoPath };
+        return {
+          ...current,
+          workspaces: current.workspaces.map((workspace) =>
+            workspace.id === existing.id ? (updated as Workspace) : workspace
+          ),
+        };
+      });
+      if (changed) onChanged?.();
+      return updated;
     },
 
     /**

@@ -1,7 +1,8 @@
 // Bot 服务（ARCHITECTURE §7.17）：Bot 增删改、全局群聊配置（默认 Bot / 允许名单 / 候选群）、桌面会话，
 // 以及群消息路由（按点名路由或交默认 Bot，全局串行队列 → 群会话 → 出站过滤 → bots.reply）。
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { realpath as nodeRealpath } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import {
   type Bot,
   type BotAvatar,
@@ -24,7 +25,9 @@ import type {
   BotKnowledgeDirInfo,
   BotsView,
   BotUpdateInput,
+  BotWorkDirInfo,
   ChooseBotKnowledgeDirResult,
+  ChooseBotWorkDirResult,
 } from '@shared/types/bots';
 import { MAX_BOT_STATUS_ERROR_CHARS } from '@shared/types/bots';
 import type { ChatImage, SessionSummary } from '@shared/types/chat';
@@ -33,16 +36,19 @@ import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
 import { type AgentHostService, groupSensitivePaths } from '../agentHost/agentHost';
 import { loadAttachments } from '../channels/attachments';
+import { samePath } from '../gitRepository';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
 import {
   botKnowledgeDir,
+  botWorkDir,
   ensureBotKnowledgeDir,
   isExistingDirectory,
   type KnowledgeFs,
   type ResolvedBotKnowledgeDir,
   resolveBotKnowledgeDir,
   validateBotKnowledgeDir,
+  validateBotWorkDir,
 } from './knowledge';
 import {
   PRECHECK_MAX_TOKENS,
@@ -62,7 +68,7 @@ const URL_CREDENTIALS = /(\/bot)\d{6,12}:[\w-]{35}|([?&][\w-]+=)[^&\s#]+/g;
 
 type SessionRecord = Pick<
   SessionSummary,
-  'id' | 'workspaceId' | 'roleId' | 'bot' | 'updatedAt' | 'archivedAt' | 'profile'
+  'id' | 'workspaceId' | 'roleId' | 'cwd' | 'bot' | 'updatedAt' | 'archivedAt' | 'profile'
 >;
 
 export interface BotServiceDeps {
@@ -73,16 +79,24 @@ export interface BotServiceDeps {
   agentDir?: string;
   /** 群敏感路径清单（测试可注入）；缺省按 `agentDir` 计算 */
   sensitivePaths?: () => readonly string[];
-  /** 资料文件夹文件系统操作（测试可注入假实现） */
+  /** 资料文件夹与工作文件夹文件系统操作（测试可注入假实现） */
   knowledgeFs?: KnowledgeFs;
   /** 资料文件夹选择器（测试可注入假实现） */
   pickKnowledgeDir?: (defaultPath: string) => Promise<string | null>;
+  /** 工作文件夹选择器（测试可注入假实现） */
+  pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
   workspaces: {
     get(id: string): Workspace | undefined;
+    list?(): readonly Workspace[];
+    findByBotId?(botId: string): Workspace | undefined;
     ensureForBot?(botId: string, name: string): Promise<Workspace>;
+    relocateForBot?(
+      botId: string,
+      repoPath: string
+    ): Promise<Workspace | undefined> | Workspace | undefined;
     removeForBot?(botId: string): Promise<void> | void;
   };
   roles: { get(id: string): Promise<Role | undefined> };
@@ -123,6 +137,13 @@ export interface BotService {
   ): Promise<ChooseBotKnowledgeDirResult>;
   /** 清除自定义资料文件夹，恢复默认位置（不删磁盘目录） */
   resetKnowledgeDir(id: string): Promise<IpcResult>;
+  /** 选目录并校验后更换 Bot 工作文件夹：命中可见项目则改绑，否则就地迁移唯一私有工作区路径 */
+  chooseWorkDir(
+    id: string,
+    pickDir?: (defaultPath: string) => Promise<string | null>
+  ): Promise<ChooseBotWorkDirResult>;
+  /** 将 Bot 的工作文件夹恢复为默认私有目录（不存在时创建），并改绑回该私有工作区 */
+  resetWorkDir(id: string): Promise<IpcResult>;
   create(input: BotCreateInput): Promise<IpcResult<{ bot: Bot }>>;
   update(input: BotUpdateInput): Promise<IpcResult<{ bot: Bot }>>;
   /** 删除 Bot（会话保留；若为默认 Bot 一并清除默认设置） */
@@ -335,13 +356,84 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return { kind: 'image', dataUrl: reencoded, color: parsed.color };
   }
 
-  /** Bot 实际用的角色与工作区：角色被删或工作区不可用时返回对应错误 */
-  async function targetOf(bot: Bot): Promise<IpcResult<{ roleId: string; workspaceId: string }>> {
+  /** 判断是否为Bot 默认私有目录（`<userData>/bots/<botId>`） */
+  const isDefaultWorkDir = (botId: string, repoPath: string): boolean =>
+    Boolean(botsDir && samePath(resolve(repoPath), resolve(botWorkDir(botsDir, botId))));
+
+  /** 判断是否为改过位置的自定义私有工作区 */
+  const isCustomPrivateWorkspace = (botId: string, workspace: Workspace): boolean =>
+    Boolean(
+      workspace.hidden && workspace.botId === botId && !isDefaultWorkDir(botId, workspace.repoPath)
+    );
+
+  /** 解析 Bot 当前生效的工作文件夹展示信息；绑定的可见项目已删除时返回 undefined */
+  function resolveBotWorkDir(
+    bot: Pick<Bot, 'id' | 'workspaceId'>
+  ): { path: string; custom: boolean } | undefined {
+    if (!botsDir) return undefined;
+    if (bot.workspaceId) {
+      const workspace = deps.workspaces.get(bot.workspaceId);
+      if (!workspace) return undefined;
+      const isDefault =
+        workspace.hidden === true &&
+        workspace.botId === bot.id &&
+        isDefaultWorkDir(bot.id, workspace.repoPath);
+      return { path: workspace.repoPath, custom: !isDefault };
+    }
+    const privateWorkspace = deps.workspaces.findByBotId?.(bot.id);
+    if (privateWorkspace) {
+      return {
+        path: privateWorkspace.repoPath,
+        custom: !isDefaultWorkDir(bot.id, privateWorkspace.repoPath),
+      };
+    }
+    return { path: botWorkDir(botsDir, bot.id), custom: false };
+  }
+
+  /** 取选择工作文件夹对话框的默认路径 */
+  function defaultWorkDirDialogPath(bot: Pick<Bot, 'id' | 'workspaceId'>): string {
+    if (bot.workspaceId) {
+      const workspace = deps.workspaces.get(bot.workspaceId);
+      if (workspace) return workspace.repoPath;
+    }
+    const privateWorkspace = deps.workspaces.findByBotId?.(bot.id);
+    if (privateWorkspace) return privateWorkspace.repoPath;
+    return botsDir ? botWorkDir(botsDir, bot.id) : '';
+  }
+
+  /** 判断候选真实路径是否命中已登记的可见项目 */
+  async function findVisibleWorkspaceByPath(
+    targetRealPath: string
+  ): Promise<Workspace | undefined> {
+    const realpathFn = knowledgeFs?.realpath ?? nodeRealpath;
+    for (const workspace of deps.workspaces.list?.() ?? []) {
+      if (workspace.hidden) continue;
+      if (samePath(resolve(workspace.repoPath), targetRealPath)) return workspace;
+      try {
+        const wsReal = await realpathFn(workspace.repoPath);
+        if (samePath(resolve(wsReal), targetRealPath)) return workspace;
+      } catch {
+        // 已登记工作区目录不可访问时忽略 realpath 对比
+      }
+    }
+    return undefined;
+  }
+
+  /** Bot 实际用的角色与工作区：角色被删或工作区不可用（含自定义私有路径在磁盘不存在）时返回对应错误 */
+  async function targetOf(
+    bot: Bot
+  ): Promise<IpcResult<{ roleId: string; workspaceId: string; cwd: string }>> {
     const role = await deps.roles.get(bot.roleId);
     if (!role) return fail(translate('bots.roleMissing'));
     const workspace = bot.workspaceId ? deps.workspaces.get(bot.workspaceId) : undefined;
     if (!workspace) return fail(translate('bots.noWorkspace'));
-    return { ok: true, roleId: role.id, workspaceId: workspace.id };
+    if (
+      isCustomPrivateWorkspace(bot.id, workspace) &&
+      !(await isExistingDirectory(workspace.repoPath, knowledgeFs))
+    ) {
+      return fail(translate('bots.noWorkspace'));
+    }
+    return { ok: true, roleId: role.id, workspaceId: workspace.id, cwd: workspace.repoPath };
   }
 
   /** 为没有 workspaceId 的独立 Bot 懒创建私有工作区并写回 bots.json，避免旧数据报错 */
@@ -368,18 +460,21 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }
 
   /**
-   * 角色与工作区都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话。
+   * 角色、工作区与工作目录都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话。
    * 群会话只认带 group 档位的（早先没有护栏的群会话不再复用）
    */
   function latestSession(
     botId: string,
-    target: { roleId: string; workspaceId: string },
+    target: { roleId: string; workspaceId: string; cwd: string },
     chat?: BotChatRefInput
   ): string | undefined {
     const matches = deps.sessions().filter((session) => {
       const bot = session.bot;
       if (bot?.id !== botId) return false;
       if (session.roleId !== target.roleId || session.workspaceId !== target.workspaceId) {
+        return false;
+      }
+      if (session.cwd !== undefined && !samePath(resolve(session.cwd), resolve(target.cwd))) {
         return false;
       }
       return chat
@@ -712,6 +807,129 @@ export function createBotService(deps: BotServiceDeps): BotService {
         };
       });
     },
+    async chooseWorkDir(id, pickDir = deps.pickWorkDir) {
+      await loadStore();
+      const initialBot = store.data().bots.find((item) => item.id === id);
+      if (!initialBot) return fail(translate('bots.notFound'));
+      if (!botsDir) {
+        return fail(translate('bots.workDirChangeFailed', { error: 'bots directory unavailable' }));
+      }
+      if (!pickDir) return fail(translate('bots.invalid'));
+      const selected = await pickDir(defaultWorkDirDialogPath(initialBot));
+      if (selected === null || selected === undefined) {
+        return { ok: true, canceled: true };
+      }
+      const sensitive = sensitivePathsList();
+      if (!sensitive) {
+        return fail(
+          translate('bots.workDirChangeFailed', { error: 'agent directory unavailable' })
+        );
+      }
+      const validated = await validateBotWorkDir(selected, {
+        sensitivePaths: sensitive,
+        fs: knowledgeFs,
+      });
+      if (!validated.ok) return fail(validated.error);
+
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+
+      // 选中目录恰好是已登记的可见项目：直接把 Bot 改绑到该项目
+      const visibleProject = await findVisibleWorkspaceByPath(validated.path);
+      if (visibleProject) {
+        if (bot.workspaceId !== visibleProject.id) {
+          const saved = await save((data) => {
+            if (!data.bots.some((item) => item.id === id)) {
+              throw new BotNotFoundError();
+            }
+            return {
+              ...data,
+              bots: data.bots.map((item) =>
+                item.id === id ? { ...item, workspaceId: visibleProject.id } : item
+              ),
+            };
+          });
+          if (!saved.ok) return saved;
+        }
+        return { ok: true, path: visibleProject.repoPath };
+      }
+
+      // 否则改写该 Bot 唯一私有 hidden 工作区的路径（没有就先 ensureForBot 再改），不新建第二个
+      if (!deps.workspaces.ensureForBot || !deps.workspaces.relocateForBot) {
+        return fail(translate('bots.invalid'));
+      }
+      try {
+        if (!deps.workspaces.findByBotId?.(bot.id)) {
+          await deps.workspaces.ensureForBot(bot.id, bot.name);
+        }
+      } catch (reason) {
+        return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+      }
+      let relocated: Workspace | undefined;
+      try {
+        relocated = await deps.workspaces.relocateForBot(bot.id, validated.path);
+      } catch (reason) {
+        return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+      }
+      if (!relocated) return fail(translate('bots.noWorkspace'));
+
+      if (bot.workspaceId !== relocated.id) {
+        const saved = await save((data) => {
+          if (!data.bots.some((item) => item.id === id)) {
+            throw new BotNotFoundError();
+          }
+          return {
+            ...data,
+            bots: data.bots.map((item) =>
+              item.id === id ? { ...item, workspaceId: relocated.id } : item
+            ),
+          };
+        });
+        if (!saved.ok) return saved;
+      } else {
+        deps.onChanged();
+      }
+      return { ok: true, path: relocated.repoPath };
+    },
+    async resetWorkDir(id) {
+      await loadStore();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (!botsDir) {
+        return fail(translate('bots.workDirChangeFailed', { error: 'bots directory unavailable' }));
+      }
+      if (!deps.workspaces.ensureForBot || !deps.workspaces.relocateForBot) {
+        return fail(translate('bots.invalid'));
+      }
+      const defaultPath = botWorkDir(botsDir, bot.id);
+      const existingPrivate = deps.workspaces.findByBotId?.(bot.id);
+      const wasDefaultPath =
+        existingPrivate !== undefined && isDefaultWorkDir(bot.id, existingPrivate.repoPath);
+      const existedBefore = await isExistingDirectory(defaultPath, knowledgeFs);
+      let privateWorkspace: Workspace;
+      try {
+        await deps.workspaces.ensureForBot(bot.id, bot.name);
+        await deps.workspaces.relocateForBot(bot.id, defaultPath);
+        privateWorkspace = await deps.workspaces.ensureForBot(bot.id, bot.name);
+      } catch (reason) {
+        return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+      }
+      if (bot.workspaceId !== privateWorkspace.id) {
+        return save((data) => {
+          if (!data.bots.some((item) => item.id === id)) {
+            throw new BotNotFoundError();
+          }
+          return {
+            ...data,
+            bots: data.bots.map((item) =>
+              item.id === id ? { ...item, workspaceId: privateWorkspace.id } : item
+            ),
+          };
+        });
+      }
+      if (!wasDefaultPath || !existedBefore) deps.onChanged();
+      return { ok: true };
+    },
     async view() {
       await loadStore();
       const data = store.data();
@@ -727,15 +945,27 @@ export function createBotService(deps: BotServiceDeps): BotService {
           ? data.defaultBotId
           : undefined;
       let knowledgeDirs: Record<string, BotKnowledgeDirInfo> | undefined;
+      let workDirs: Record<string, BotWorkDirInfo> | undefined;
       if (botsDir) {
-        const entries = await Promise.all(
-          bots.map(async (bot) => {
-            const resolved = resolveBotKnowledgeDir(botsDir, bot);
-            const exists = await isExistingDirectory(resolved.path, knowledgeFs);
-            return [bot.id, { ...resolved, exists }] as const;
-          })
-        );
-        knowledgeDirs = Object.fromEntries(entries);
+        const [knowledgeEntries, workEntries] = await Promise.all([
+          Promise.all(
+            bots.map(async (bot) => {
+              const resolved = resolveBotKnowledgeDir(botsDir, bot);
+              const exists = await isExistingDirectory(resolved.path, knowledgeFs);
+              return [bot.id, { ...resolved, exists }] as const;
+            })
+          ),
+          Promise.all(
+            bots.map(async (bot) => {
+              const resolved = resolveBotWorkDir(bot);
+              if (!resolved) return null;
+              const exists = await isExistingDirectory(resolved.path, knowledgeFs);
+              return [bot.id, { ...resolved, exists }] as const;
+            })
+          ),
+        ]);
+        knowledgeDirs = Object.fromEntries(knowledgeEntries);
+        workDirs = Object.fromEntries(workEntries.filter((entry) => entry !== null));
       }
       return {
         bots,
@@ -751,6 +981,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
             ...(status?.error ? { error: status.error } : {}),
           };
         }),
+        ...(workDirs ? { workDirs } : {}),
         ...(knowledgeDirs ? { knowledgeDirs } : {}),
       };
     },
@@ -1067,9 +1298,16 @@ export function createBotService(deps: BotServiceDeps): BotService {
         });
         return { accepted: true };
       }
-      // 选中的 Bot 绑定了工作区但工作区已失效时直接拦截；没有 workspaceId 的旧独立 Bot 放行到执行阶段懒建
-      if (chosen.workspaceId && !deps.workspaces.get(chosen.workspaceId)) {
-        return { accepted: false, reason: 'no-workspace' };
+      // 选中的 Bot 绑定了工作区但工作区已失效（或自定义私有目录不存在）时直接拦截；没有 workspaceId 的旧独立 Bot 放行到执行阶段懒建
+      if (chosen.workspaceId) {
+        const workspace = deps.workspaces.get(chosen.workspaceId);
+        if (
+          !workspace ||
+          (isCustomPrivateWorkspace(chosen.id, workspace) &&
+            !(await isExistingDirectory(workspace.repoPath, knowledgeFs)))
+        ) {
+          return { accepted: false, reason: 'no-workspace' };
+        }
       }
       if (queue.length >= MAX_BOT_QUEUE) {
         log(`排队已满（${MAX_BOT_QUEUE} 条），丢弃群 ${message.chatId} 的消息`);

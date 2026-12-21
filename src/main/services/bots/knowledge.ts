@@ -36,7 +36,20 @@ export interface ValidateKnowledgeDirOptions {
   platform?: NodeJS.Platform;
 }
 
+export interface ValidateDirMessages {
+  invalidPath: string;
+  notDirectory: string;
+  rootForbidden: string;
+  sensitiveForbidden: string;
+}
+
 export type ValidateKnowledgeDirResult = { ok: true; path: string } | { ok: false; error: string };
+
+/** 构造 Bot 默认私有工作文件夹的绝对路径；非法 botId 直接抛错防路径穿越 */
+export function botWorkDir(botsDir: string, botId: string): string {
+  if (!isValidBotId(botId)) throw new Error(`invalid bot id: ${botId}`);
+  return join(botsDir, botId);
+}
 
 /** 构造 Bot 默认资料文件夹的绝对路径；非法 botId 直接抛错防路径穿越 */
 export function botKnowledgeDir(botsDir: string, botId: string): string {
@@ -112,41 +125,42 @@ async function realpathOfNearest(
 }
 
 /**
- * 校验自定义资料文件夹：
+ * 校验 Bot 自选目录（工作文件夹 / 资料文件夹共用）：
  * 1. 非空、绝对路径、长度不超过 1024；
  * 2. 取 realpath，必须是已存在的目录；
  * 3. 不能是驱动器根目录或 `/`；
  * 4. 不能与任意群敏感路径重叠（相同、上级或下级）。
  */
-export async function validateBotKnowledgeDir(
+async function validateBotDir(
   candidate: string,
-  options: ValidateKnowledgeDirOptions
+  options: ValidateKnowledgeDirOptions,
+  messages: ValidateDirMessages
 ): Promise<ValidateKnowledgeDirResult> {
   const fs = options.fs ?? nodeFs;
   const platform = options.platform ?? process.platform;
   const pathApi = platform === 'win32' ? win32 : posix;
 
   if (!isValidBotKnowledgeDir(candidate) || !pathApi.isAbsolute(candidate)) {
-    return { ok: false, error: translate('bots.knowledgeInvalidPath') };
+    return { ok: false, error: messages.invalidPath };
   }
   if (isRootDirectory(candidate, pathApi)) {
-    return { ok: false, error: translate('bots.knowledgeRootForbidden') };
+    return { ok: false, error: messages.rootForbidden };
   }
 
   let real: string;
   try {
     real = await fs.realpath(candidate);
   } catch {
-    return { ok: false, error: translate('bots.knowledgeNotDirectory') };
+    return { ok: false, error: messages.notDirectory };
   }
   if (!isValidBotKnowledgeDir(real) || !pathApi.isAbsolute(real)) {
-    return { ok: false, error: translate('bots.knowledgeInvalidPath') };
+    return { ok: false, error: messages.invalidPath };
   }
   if (!(await isExistingDirectory(real, fs))) {
-    return { ok: false, error: translate('bots.knowledgeNotDirectory') };
+    return { ok: false, error: messages.notDirectory };
   }
   if (isRootDirectory(real, pathApi)) {
-    return { ok: false, error: translate('bots.knowledgeRootForbidden') };
+    return { ok: false, error: messages.rootForbidden };
   }
 
   const candidateVariants = [pathApi.resolve(candidate), pathApi.resolve(real)];
@@ -158,12 +172,38 @@ export async function validateBotKnowledgeDir(
         pathsOverlap(candidatePath, lexicalSensitive, platform) ||
         pathsOverlap(candidatePath, realSensitive, platform)
       ) {
-        return { ok: false, error: translate('bots.knowledgeSensitiveForbidden') };
+        return { ok: false, error: messages.sensitiveForbidden };
       }
     }
   }
 
   return { ok: true, path: pathApi.resolve(real) };
+}
+
+/** 校验自定义资料文件夹 */
+export async function validateBotKnowledgeDir(
+  candidate: string,
+  options: ValidateKnowledgeDirOptions
+): Promise<ValidateKnowledgeDirResult> {
+  return validateBotDir(candidate, options, {
+    invalidPath: translate('bots.knowledgeInvalidPath'),
+    notDirectory: translate('bots.knowledgeNotDirectory'),
+    rootForbidden: translate('bots.knowledgeRootForbidden'),
+    sensitiveForbidden: translate('bots.knowledgeSensitiveForbidden'),
+  });
+}
+
+/** 校验自定义工作文件夹 */
+export async function validateBotWorkDir(
+  candidate: string,
+  options: ValidateKnowledgeDirOptions
+): Promise<ValidateKnowledgeDirResult> {
+  return validateBotDir(candidate, options, {
+    invalidPath: translate('bots.workDirInvalidPath'),
+    notDirectory: translate('bots.workDirNotDirectory'),
+    rootForbidden: translate('bots.workDirRootForbidden'),
+    sensitiveForbidden: translate('bots.workDirSensitiveForbidden'),
+  });
 }
 
 /** 懒创建 Bot 资料文件夹，并确认目标不是符号链接或非目录 */

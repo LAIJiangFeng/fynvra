@@ -135,10 +135,16 @@ export function settledTaskWitness(
   };
 }
 
-/** 工作区 id → 路径与 vcs；没有时 undefined。 */
+/** 工作区 id → 路径与 vcs；没有时 undefined。Bot 私有工作区固定按默认路径计算记忆标识，避免改目录后丢记忆或与普通工作区串库 */
 function memoryWorkspace(workspaceId: string) {
-  const workspace = getWorkspaceService().get(workspaceId);
-  return workspace ? { path: workspace.repoPath, vcs: workspace.vcs } : undefined;
+  const workspaces = getWorkspaceService();
+  const workspace = workspaces.get(workspaceId);
+  if (!workspace) return undefined;
+  const path =
+    workspace.botId && workspaces.defaultBotPath
+      ? (workspaces.defaultBotPath(workspace.botId) ?? workspace.repoPath)
+      : workspace.repoPath;
+  return { path, vcs: workspace.vcs };
 }
 
 /** Main 唯一的项目记忆服务（库在 `<userData>/memory/memory.db`）；userData 路径在启动早期才确定，所以延迟创建 */

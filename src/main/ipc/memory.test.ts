@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryService } from '../services/memory';
+import { cachedProjectKey } from '../services/memory/projectKey';
 import { loadSqlite } from '../services/providers/import/fixtures';
 
 const mocks = vi.hoisted(() => ({
@@ -52,6 +53,7 @@ vi.mock('./workspaces', () => ({
     get: (id: string) => mocks.workspaces.get(id),
     findByBotId: (botId: string) => [...mocks.workspaces.values()].find((ws) => ws.botId === botId),
     ensureForBot: (botId: string, name?: string) => mocks.ensureForBot(botId, name),
+    defaultBotPath: (botId: string) => join(mocks.userDataDir, 'bots', botId),
   }),
 }));
 vi.mock('../services/bots/instance', () => ({
@@ -477,5 +479,89 @@ describe('noteMemoryUserPrompt 与 recentUserMessages 证据链路', () => {
     expect(hits.map((h) => h.sessionId)).toContain(botSessionId);
     expect(hits.map((h) => h.sessionId)).not.toContain(plainSessionId);
     expect(hits.map((h) => h.sessionId)).not.toContain(groupBotSessionId);
+  });
+
+  it('Bot 私有工作区换到新路径后，读写记忆仍指向同一个工作区 id 与 project_key，原有记忆不丢也不与普通项目串库', async () => {
+    const defaultBotDir = join(mocks.userDataDir, 'bots', 'b-reloc');
+    const relocatedDir = join(tempRoot, 'relocated-bot-work');
+    mkdirSync(defaultBotDir, { recursive: true });
+    mkdirSync(relocatedDir, { recursive: true });
+
+    mocks.bots.set('b-reloc', { id: 'b-reloc', name: 'Reloc' });
+    mocks.workspaces.set('ws-b-reloc', {
+      id: 'ws-b-reloc',
+      repoPath: defaultBotDir,
+      vcs: 'none',
+      hidden: true,
+      botId: 'b-reloc',
+    });
+    // 同路径上挂一个普通项目工作区并写入项目记忆，验证二者不会串库
+    mocks.workspaces.set('w-normal-same-dir', {
+      id: 'w-normal-same-dir',
+      repoPath: relocatedDir,
+      vcs: 'none',
+    });
+
+    const mem = getMemoryService();
+    const db = await mem.database();
+    expect(db).toBeDefined();
+    if (!db) return;
+
+    registerMemoryHandlers(getMemoryService);
+    try {
+      await call(IPC_CHANNELS.MEMORY_CREATE, {
+        workspaceId: 'bot:b-reloc',
+        category: 'rule',
+        content: '迁移前的 Bot 记忆',
+      });
+      await call(IPC_CHANNELS.MEMORY_CREATE, {
+        workspaceId: 'w-normal-same-dir',
+        category: 'rule',
+        content: '普通工作区的记忆',
+      });
+      const keyBefore = cachedProjectKey(db, 'ws-b-reloc');
+      const normalKey = cachedProjectKey(db, 'w-normal-same-dir');
+      expect(keyBefore).toBeTruthy();
+      expect(keyBefore).not.toBe(normalKey);
+
+      // 模拟 relocateForBot：仅修改私有工作区 repoPath，工作区 id 与 botId 不变
+      mocks.workspaces.set('ws-b-reloc', {
+        id: 'ws-b-reloc',
+        repoPath: relocatedDir,
+        vcs: 'none',
+        hidden: true,
+        botId: 'b-reloc',
+      });
+
+      const botListAfter = (await call(IPC_CHANNELS.MEMORY_LIST, {
+        workspaceId: 'bot:b-reloc',
+      })) as { ok: true; memories: Array<{ content: string }>; sharedWithWorkspaceIds: string[] };
+      expect(botListAfter.ok).toBe(true);
+      expect(botListAfter.memories.map((m) => m.content)).toEqual(['迁移前的 Bot 记忆']);
+      expect(botListAfter.sharedWithWorkspaceIds).toEqual([]);
+      expect(cachedProjectKey(db, 'ws-b-reloc')).toBe(keyBefore);
+
+      // 换路径后继续新增记忆，仍落在 Bot 自己的 project_key 下，普通项目不受影响
+      await call(IPC_CHANNELS.MEMORY_CREATE, {
+        workspaceId: 'bot:b-reloc',
+        category: 'profile',
+        content: '迁移后的 Bot 记忆',
+      });
+      const botListUpdated = (await mem.list('ws-b-reloc')) as {
+        ok: true;
+        memories: Array<{ content: string }>;
+      };
+      expect(botListUpdated.memories.map((m) => m.content).sort()).toEqual([
+        '迁移前的 Bot 记忆',
+        '迁移后的 Bot 记忆',
+      ]);
+      const normalList = (await mem.list('w-normal-same-dir')) as {
+        ok: true;
+        memories: Array<{ content: string }>;
+      };
+      expect(normalList.memories.map((m) => m.content)).toEqual(['普通工作区的记忆']);
+    } finally {
+      registerMemoryHandlers(() => service as unknown as MemoryService);
+    }
   });
 });

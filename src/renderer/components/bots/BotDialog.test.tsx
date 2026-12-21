@@ -49,6 +49,7 @@ vi.mock('@/stores/workspaces', () => {
     workspaces: data.workspaces,
     adding: false,
     add: vi.fn(async () => null),
+    refresh: vi.fn(async () => {}),
   };
   const useWorkspacesStore = (select: (value: typeof state) => unknown) => select(state);
   useWorkspacesStore.getState = () => state;
@@ -211,6 +212,90 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
     const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
     expect(assistantHtml).toContain('允许在群聊里使用');
+  });
+
+  it('使用改过位置的私有文件夹时：不改任何东西直接保存不传 workspaceId；切到项目再切回专属文件夹保持原私有工作区', async () => {
+    const { callBots } = await import('@/stores/bots');
+    const mockApi = {
+      create: vi.fn(async () => ({ ok: true })),
+      update: vi.fn(async () => ({ ok: true })),
+    };
+    vi.mocked(callBots).mockImplementation(async (fn) => fn(mockApi as never));
+
+    data.workspaces = [
+      { id: 'ws-1', name: 'Repo A', displayPath: '/repo-a', vcs: 'git' },
+      {
+        id: 'ws-hidden',
+        name: 'PrivateDir',
+        displayPath: '/custom/relocated-bot-dir',
+        vcs: 'none',
+        hidden: true,
+      },
+    ];
+    const relocatedBot: Bot = {
+      id: 'b-reloc',
+      name: 'RelocBot',
+      roleId: 'worker',
+      workspaceId: 'ws-hidden',
+    };
+    const onClose = vi.fn();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    (globalThis as { window?: unknown }).window = window;
+    (globalThis as { document?: unknown }).document = window.document;
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('missing test root container');
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(<BotDialog bot={relocatedBot} onClose={onClose} />);
+      });
+      const form = container.querySelector('form');
+      expect(form).not.toBeNull();
+
+      // 1. 不改动任何字段直接提交：不调用 update（也不会发送 workspaceId），直接关闭
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      expect(mockApi.update).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // 2. 切到可见项目「Repo A」再切回「Bot 专属文件夹」，然后仅修改名称并保存：update 入参不带 workspaceId
+      onClose.mockClear();
+      const buttons = [...container.querySelectorAll('button')];
+      const repoButton = buttons.find((btn) => btn.textContent?.includes('Repo A'));
+      const ownButton = buttons.find((btn) => btn.textContent?.includes('Bot 专属文件夹'));
+      expect(repoButton).toBeDefined();
+      expect(ownButton).toBeDefined();
+      act(() => {
+        repoButton?.click();
+      });
+      act(() => {
+        ownButton?.click();
+      });
+      act(() => {
+        data.onNameChange?.('RelocBot Renamed');
+      });
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      expect(mockApi.update).toHaveBeenCalledTimes(1);
+      expect(mockApi.update).toHaveBeenCalledWith({
+        id: 'b-reloc',
+        name: 'RelocBot Renamed',
+      });
+      expect(mockApi.update.mock.calls[0]?.[0]).not.toHaveProperty('workspaceId');
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      (globalThis as { window?: unknown }).window = previousWindow;
+      (globalThis as { document?: unknown }).document = previousDocument;
+    }
   });
 });
 
