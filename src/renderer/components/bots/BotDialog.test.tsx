@@ -15,6 +15,7 @@ const data = vi.hoisted(() => ({
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 vi.mock('./BotAvatar', () => ({ BotAvatar: () => null }));
+vi.mock('./BotRoleDialog', () => ({ BotRoleDialog: () => null }));
 vi.mock('./avatarImage', () => ({ readBotAvatarFile: vi.fn() }));
 vi.mock('@/stores/bots', () => ({
   callBots: vi.fn(),
@@ -72,6 +73,7 @@ vi.mock('@/components/ui/select', async () => {
     Select: pass,
     SelectContent: pass,
     SelectItem: pass,
+    SelectSeparator: () => null,
     SelectTrigger: pass,
     SelectValue: pass,
   };

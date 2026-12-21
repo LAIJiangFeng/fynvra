@@ -2100,6 +2100,8 @@ export const zhCN = {
       name: '名称',
       nameHint: '1–40 个字符',
       role: '角色',
+      newRoleOption: '＋ 新建角色…',
+      newRoleTitle: '新建角色',
       workspace: '关联到项目',
       workspaceNone: '无（独立）',
       workspacePlaceholder: '选择项目',

@@ -39,6 +39,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import type { MessageId, T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
+import { cn } from '@/lib/utils';
 import { useInstructionsStore } from '@/stores/instructions';
 import { useMcpStore } from '@/stores/mcp';
 import { usePluginsStore } from '@/stores/plugins';
@@ -79,17 +80,20 @@ export function RoleEditor({
   onCopy,
   onRemoved,
   onPublish,
+  onCancel,
 }: {
   initial: Role;
   isNew: boolean;
   /** 已有角色 id（新建时校验重名） */
   takenIds: readonly string[];
-  onDirtyChange: (dirty: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: (role: Role) => void;
-  onCopy: (role: Role) => void;
-  onRemoved: () => void;
+  onCopy?: (role: Role) => void;
+  onRemoved?: () => void;
   /** 打开发布对话框；对话框在 RolesSettings 里，不随编辑器重建而卸载 */
   onPublish?: (roleId: string) => void;
+  /** 弹窗场景传入：在操作栏显示取消按钮 */
+  onCancel?: () => void;
 }) {
   const save = useRolesStore((state) => state.save);
   const remove = useRolesStore((state) => state.remove);
@@ -125,7 +129,7 @@ export function RoleEditor({
   const update = (next: Role) => {
     setDraft(next);
     setError(null);
-    onDirtyChange(isNew || JSON.stringify(next) !== JSON.stringify(initial));
+    onDirtyChange?.(isNew || JSON.stringify(next) !== JSON.stringify(initial));
   };
   const setText = (key: 'description' | 'systemPrompt', value: string) => {
     const { [key]: _omit, ...rest } = draft;
@@ -156,7 +160,7 @@ export function RoleEditor({
 
   const confirmRemove = async () => {
     const result = await remove(initial.id);
-    if (result.ok) onRemoved();
+    if (result.ok) onRemoved?.();
     else {
       setConfirmingRemove(false);
       setError(result.error);
@@ -313,7 +317,17 @@ export function RoleEditor({
 
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
 
-      <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+      <div
+        className={cn(
+          'flex flex-wrap items-center gap-2 border-t pt-4',
+          onCancel && 'sm:justify-end'
+        )}
+      >
+        {onCancel && (
+          <Button type="button" variant="outline" disabled={saving} onClick={onCancel}>
+            {t('common.cancel')}
+          </Button>
+        )}
         <Button type="submit" disabled={saving || !dirty}>
           <Save />
           {t(saving ? 'common.saving' : 'common.save')}
@@ -331,10 +345,12 @@ export function RoleEditor({
         )}
         {!isNew && (
           <>
-            <Button type="button" variant="outline" onClick={() => onCopy(initial)}>
-              <Copy />
-              {t('settings.roles.copyAsNew')}
-            </Button>
+            {onCopy && (
+              <Button type="button" variant="outline" onClick={() => onCopy(initial)}>
+                <Copy />
+                {t('settings.roles.copyAsNew')}
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => downloadRole(initial)}>
               <Download />
               {t('settings.roles.exportJson')}

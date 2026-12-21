@@ -2182,6 +2182,8 @@ export const en: MessagesShape<typeof zhCN> = {
       name: 'Name',
       nameHint: '1-40 characters',
       role: 'Role',
+      newRoleOption: '+ New role…',
+      newRoleTitle: 'New role',
       workspace: 'Linked project',
       workspaceNone: 'None (standalone)',
       workspacePlaceholder: 'Select project',
