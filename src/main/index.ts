@@ -246,6 +246,7 @@ if (!app.requestSingleInstanceLock()) {
       const notifyBotsChanged = () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED);
       const botService = createBotService({
         store: botStore,
+        agentDir: join(app.getPath('userData'), 'agent'),
         agentHost,
         sessions: () => getSessionStore().all(),
         workspaces: {
@@ -270,6 +271,7 @@ if (!app.requestSingleInstanceLock()) {
         normalizeAvatarImage: normalizeBotAvatarImage,
       });
       setBotService(botService);
+      agentHost.setBotKnowledgeDirLookup((botId) => botService.resolveKnowledgeDir(botId));
       const botScheduler = createBotScheduler({
         store: botStore,
         agentHost,

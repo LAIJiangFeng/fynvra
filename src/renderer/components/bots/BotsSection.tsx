@@ -199,7 +199,7 @@ function BotItem({
 
   const remove = () => confirmRemoveBot(bot);
 
-  // 打开当前 Bot 的资料文件夹（不存在时由主进程自动创建）
+  // 打开当前 Bot 生效的资料文件夹（默认位置不存在时由主进程创建，自定义目录不自动创建）
   const openKnowledge = async () => {
     const result = await callBots((api) => api.openKnowledge(bot.id));
     if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);

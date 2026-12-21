@@ -1,13 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { groupSensitivePaths } from '../agentHost/agentHost';
 import {
   botKnowledgeDir,
   ensureBotKnowledgeDir,
+  type KnowledgeFs,
   listBotKnowledgeFiles,
   MAX_KNOWLEDGE_FILES,
   readBotKnowledgePrompt,
+  resolveBotKnowledgeDir,
+  validateBotKnowledgeDir,
 } from './knowledge';
 
 const dirs: string[] = [];
@@ -90,5 +94,88 @@ describe('Bot 资料文件夹（knowledge）', () => {
     expect(listing.truncated).toBe(true);
     const prompt = await readBotKnowledgePrompt(dir);
     expect(prompt).toContain(`showing first ${MAX_KNOWLEDGE_FILES} files`);
+  });
+
+  it('resolveBotKnowledgeDir：设了自定义目录优先返回它，否则回退默认目录', () => {
+    const botsDir = join('/data', 'bots');
+    expect(resolveBotKnowledgeDir(botsDir, { id: 'b1' })).toEqual({
+      path: botKnowledgeDir(botsDir, 'b1'),
+      custom: false,
+    });
+    expect(resolveBotKnowledgeDir(botsDir, { id: 'b1', knowledgeDir: '/projects/docs' })).toEqual({
+      path: '/projects/docs',
+      custom: true,
+    });
+  });
+
+  it('validateBotKnowledgeDir：拒绝驱动器根、/、家目录、userData 与 ~/.ssh，允许普通项目子目录', async () => {
+    const root = makeBotsDir();
+    const fakeHome = join(root, 'home');
+    const sshDir = join(fakeHome, '.ssh');
+    const userData = join(root, 'userData');
+    const agentDir = join(userData, 'agent');
+    const projectDocs = join(root, 'workspace', 'docs');
+    const fileInsteadOfDir = join(root, 'workspace', 'readme.md');
+
+    mkdirSync(sshDir, { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(projectDocs, { recursive: true });
+    writeFileSync(fileInsteadOfDir, 'hi');
+
+    const sensitivePaths = groupSensitivePaths(agentDir, { home: fakeHome, env: {} });
+
+    // 1. 驱动器根目录与 POSIX `/` 被拒（用假 fs 验证跨平台根判定）
+    const fakeRootFs: KnowledgeFs = {
+      realpath: async (p) => p,
+      stat: async () => ({ isDirectory: () => true }),
+    };
+    expect(
+      await validateBotKnowledgeDir('C:\\', {
+        sensitivePaths,
+        fs: fakeRootFs,
+        platform: 'win32',
+      })
+    ).toMatchObject({ ok: false, error: expect.stringContaining('根目录') });
+    expect(
+      await validateBotKnowledgeDir('/', {
+        sensitivePaths,
+        fs: fakeRootFs,
+        platform: 'linux',
+      })
+    ).toMatchObject({ ok: false, error: expect.stringContaining('根目录') });
+
+    // 2. 家目录本身被拒（它是 ~/.ssh 的上级）
+    expect(await validateBotKnowledgeDir(fakeHome, { sensitivePaths })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('家目录'),
+    });
+
+    // 3. userData 及其子目录、agentDir 被拒
+    expect(await validateBotKnowledgeDir(userData, { sensitivePaths })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Fynvra 数据目录'),
+    });
+    expect(await validateBotKnowledgeDir(agentDir, { sensitivePaths })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Fynvra 数据目录'),
+    });
+
+    // 4. ~/.ssh 被拒
+    expect(await validateBotKnowledgeDir(sshDir, { sensitivePaths })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('凭据目录'),
+    });
+
+    // 5. 不存在的路径与非目录文件被拒
+    expect(await validateBotKnowledgeDir(join(root, 'missing'), { sensitivePaths })).toMatchObject({
+      ok: false,
+    });
+    expect(await validateBotKnowledgeDir(fileInsteadOfDir, { sensitivePaths })).toMatchObject({
+      ok: false,
+    });
+
+    // 6. 普通项目下的子目录通过，并返回 realpath
+    const ok = await validateBotKnowledgeDir(projectDocs, { sensitivePaths });
+    expect(ok).toEqual({ ok: true, path: realpathSync(projectDocs) });
   });
 });

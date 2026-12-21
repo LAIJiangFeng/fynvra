@@ -31,6 +31,8 @@ export const MAX_BOT_NAME_CHARS = 40;
 export const MAX_BOT_REF_CHARS = 200;
 /** 候选最多保留条数，超出丢最久没出现的。 */
 export const MAX_BOT_CANDIDATES = 200;
+/** 自定义资料文件夹路径长度上限。 */
+export const MAX_BOT_KNOWLEDGE_DIR_CHARS = 1024;
 /** 定时任务提示词长度上限。 */
 export const MAX_BOT_SCHEDULE_PROMPT_CHARS = 8_000;
 /** 定时任务间隔模式分钟数下限与上限。 */
@@ -119,6 +121,16 @@ export function isBotChatType(value: unknown): value is BotChatType {
 /** 外部 id：非空且不超过 200 字符。 */
 export function isBotRef(value: unknown): value is string {
   return isText(value) && value.length <= MAX_BOT_REF_CHARS;
+}
+
+/** 资料文件夹路径：形如绝对路径、不含控制字符且不超过 1024 字符（core 不引用 node:path）。 */
+export function isValidBotKnowledgeDir(value: unknown): value is string {
+  return (
+    isText(value) &&
+    value.length <= MAX_BOT_KNOWLEDGE_DIR_CHARS &&
+    !/[\0\r\n]/.test(value) &&
+    /^(?:[\\/]|[A-Za-z]:[\\/])/.test(value)
+  );
 }
 
 /** 定时任务提示词：非全空白且不超过 8000 字。 */
@@ -286,8 +298,11 @@ function parseBot(raw: unknown): Bot | null {
   if (!name) return null;
   const { workspaceId } = record;
   if (workspaceId !== undefined && !isBotRef(workspaceId)) return null;
-  // avatar 不合法时只丢掉这个字段，Bot 本身保留
+  // avatar / knowledgeDir 不合法时只丢掉对应字段，Bot 本身保留
   const avatar = record.avatar !== undefined ? parseBotAvatar(record.avatar) : null;
+  const knowledgeDir = isValidBotKnowledgeDir(record.knowledgeDir)
+    ? record.knowledgeDir
+    : undefined;
   const isBuiltin = record.id === ASSISTANT_BOT_ID;
   return {
     id: record.id,
@@ -298,6 +313,7 @@ function parseBot(raw: unknown): Bot | null {
     // 内置身份按 id 判定，不信任文件里的标记；内置小助理不使用 groups 字段
     ...(isBuiltin ? { builtin: true as const } : {}),
     ...(!isBuiltin && record.groups === true ? { groups: true as const } : {}),
+    ...(knowledgeDir !== undefined ? { knowledgeDir } : {}),
   };
 }
 

@@ -2,9 +2,11 @@ import type { Bot } from '@fynvra/core';
 import { botMemoryScopeId } from '@shared/types/memory';
 import {
   Bot as BotIcon,
+  Folder,
   FolderOpen,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   TriangleAlert,
   Users,
@@ -69,15 +71,45 @@ export function BotsSettings() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
 
   const bots = useMemo(() => sortBots(view?.bots ?? []), [view?.bots]);
   const selectedBot =
     (selectedId ? bots.find((bot) => bot.id === selectedId) : undefined) ?? bots[0];
+  const knowledgeInfo = selectedBot ? view?.knowledgeDirs?.[selectedBot.id] : undefined;
 
-  const openKnowledge = async (botId: string) => {
-    const result = await callBots((api) => api.openKnowledge(botId));
-    if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
+  const runKnowledgeAction = async (
+    action: (
+      api: typeof window.fynvra.bots
+    ) => Promise<{ ok: true } | { ok: false; error: string }>,
+    onError?: () => void
+  ) => {
+    setKnowledgeBusy(true);
+    try {
+      const result = await callBots(action);
+      if (!result.ok) {
+        notifyBot('error', t('bots.actionFailed'), result.error);
+        onError?.();
+      }
+    } finally {
+      setKnowledgeBusy(false);
+    }
   };
+
+  const openKnowledge = (botId: string) =>
+    runKnowledgeAction(
+      (api) => api.openKnowledge(botId),
+      () => {
+        const store = useBotsStore.getState();
+        if (typeof store.refresh === 'function') void store.refresh();
+      }
+    );
+
+  const chooseKnowledgeDir = (botId: string) =>
+    runKnowledgeAction((api) => api.chooseKnowledgeDir(botId));
+
+  const resetKnowledgeDir = (botId: string) =>
+    runKnowledgeAction((api) => api.resetKnowledgeDir(botId));
 
   const handleRemove = async (bot: Bot) => {
     const removed = await confirmRemoveBot(bot);
@@ -241,19 +273,66 @@ export function BotsSettings() {
 
           <SettingsSection title={t('bots.settings.knowledgeTitle')}>
             <SettingsCard>
-              <div className="flex items-center justify-between gap-6 px-4 py-3.5">
-                <p className="min-w-0 text-muted-foreground text-xs leading-relaxed">
+              <div className="grid gap-3 px-4 py-3.5">
+                <p className="text-muted-foreground text-xs leading-relaxed">
                   {t('bots.settings.knowledgeHint')}
                 </p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => void openKnowledge(selectedBot.id)}
-                >
-                  <FolderOpen />
-                  {t('bots.settings.openFolder')}
-                </Button>
+                {knowledgeInfo && (
+                  <div className="grid gap-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="min-w-0 truncate font-mono text-xs"
+                        title={knowledgeInfo.path}
+                      >
+                        {knowledgeInfo.path}
+                      </span>
+                      <Badge variant="outline" className="shrink-0 font-normal text-[11px]">
+                        {t(
+                          knowledgeInfo.custom
+                            ? 'bots.settings.knowledgeCustom'
+                            : 'bots.settings.knowledgeDefault'
+                        )}
+                      </Badge>
+                    </div>
+                    {!knowledgeInfo.exists && (
+                      <p className="flex items-center gap-1 text-amber-600 text-xs dark:text-amber-400">
+                        <TriangleAlert className="size-3.5 shrink-0" />
+                        {t('bots.settings.knowledgeMissing')}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={knowledgeBusy}
+                    onClick={() => void openKnowledge(selectedBot.id)}
+                  >
+                    <FolderOpen />
+                    {t('bots.settings.openFolder')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={knowledgeBusy}
+                    onClick={() => void chooseKnowledgeDir(selectedBot.id)}
+                  >
+                    <Folder />
+                    {t('bots.settings.changeLocation')}
+                  </Button>
+                  {knowledgeInfo?.custom && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={knowledgeBusy}
+                      onClick={() => void resetKnowledgeDir(selectedBot.id)}
+                    >
+                      <RotateCcw />
+                      {t('bots.settings.resetDefault')}
+                    </Button>
+                  )}
+                </div>
               </div>
             </SettingsCard>
           </SettingsSection>

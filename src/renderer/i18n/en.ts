@@ -2304,8 +2304,13 @@ export const en: MessagesShape<typeof zhCN> = {
       schedulesTitle: 'Schedules',
       knowledgeTitle: 'Knowledge folder',
       knowledgeHint:
-        'Files you put here yourself, such as templates, guidelines, and past reports. The bot sees the file list in every conversation and reads them when needed; in groups it can read them too, but cannot edit them',
+        'Add reference files (templates, guidelines, past reports, etc.). The bot sees the file list in every chat and reads them as needed; read-only in group chats',
+      knowledgeDefault: 'Default',
+      knowledgeCustom: 'Custom',
+      knowledgeMissing: 'Knowledge folder does not exist',
       openFolder: 'Open folder',
+      changeLocation: 'Change location…',
+      resetDefault: 'Restore default',
       memoryTitle: 'Memory',
       memoryHint:
         'Preferences and conventions the bot remembers on its own in desktop chats, separate from workspace project memory; group chats neither read nor write this memory',

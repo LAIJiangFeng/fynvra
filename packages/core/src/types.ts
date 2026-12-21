@@ -122,6 +122,8 @@ export interface Bot {
   builtin?: true;
   /** 允许在飞书 / Telegram 群里按名字点名使用（内置小助理不用该字段）。 */
   groups?: true;
+  /** 自定义资料文件夹绝对路径（不超过 1024 字符）；缺省时使用默认位置。 */
+  knowledgeDir?: string;
 }
 
 /** 群聊类型：群或私聊。 */
