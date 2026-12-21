@@ -984,6 +984,7 @@ export const en: MessagesShape<typeof zhCN> = {
       notifications: 'Notifications',
       providers: 'Providers',
       roles: 'Roles',
+      bots: 'Bots',
       workflows: 'Workflows',
       instructions: 'Instruction files',
       skills: 'Skills',
@@ -2299,6 +2300,25 @@ export const en: MessagesShape<typeof zhCN> = {
         create: 'Create',
         save: 'Save',
       },
+    },
+    settings: {
+      emptyHint: 'Create a bot to work in a project or standalone',
+      basicTitle: 'Basic info',
+      groupsMentionLabel: 'Group mentions',
+      enabled: 'Enabled',
+      disabled: 'Disabled',
+      groupsTitle: 'Group chats',
+      groupsHint:
+        'Manage connectors and choose which groups or direct chats the assistant can reply in',
+      manageGroups: 'Manage groups',
+      schedulesTitle: 'Schedules',
+      knowledgeTitle: 'Knowledge folder',
+      knowledgeHint:
+        'Files you put here yourself, such as templates, guidelines, and past reports. The bot sees the file list in every conversation and reads them when needed; in groups it can read them too, but cannot edit them',
+      openFolder: 'Open folder',
+      memoryTitle: 'Memory',
+      memoryHint:
+        'Preferences and conventions the bot remembers on its own in desktop chats, separate from workspace project memory; group chats neither read nor write this memory',
     },
   },
 };

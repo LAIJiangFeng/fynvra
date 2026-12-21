@@ -1,9 +1,9 @@
-import type { BotSchedule } from '@fynvra/core';
+import type { Bot, BotSchedule } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import type { BotsView } from '@shared/types/bots';
 import { create } from 'zustand';
 import { translate } from '../i18n';
-import { messageBox } from '../lib/appDialog';
+import { confirmDialog, messageBox } from '../lib/appDialog';
 import { useSessionsStore } from './sessions';
 import { useWorkspacesStore } from './workspaces';
 
@@ -96,6 +96,35 @@ export const useBotsStore = create<BotsState>()((set) => ({
     }));
   },
 }));
+
+/** 弹窗确认后删除指定 Bot；取消或失败时返回 false，失败时弹窗提示 */
+export async function confirmRemoveBot(
+  bot: Pick<Bot, 'id' | 'name' | 'workspaceId'>
+): Promise<boolean> {
+  const workspace = bot.workspaceId
+    ? useWorkspacesStore.getState().workspaces.find((item) => item.id === bot.workspaceId)
+    : undefined;
+  const confirmed = await confirmDialog({
+    message: translate('bots.removeConfirm', { name: bot.name }),
+    detail: workspace?.hidden
+      ? translate('bots.removeStandaloneDetail')
+      : translate('bots.removeDetail'),
+    confirmLabel: translate('bots.remove'),
+    destructive: true,
+  });
+  if (!confirmed) return false;
+  const result = await callBots((botsApi) => botsApi.remove(bot.id));
+  if (!result.ok) {
+    void messageBox({
+      type: 'error',
+      title: translate('bots.actionFailed'),
+      message: result.error,
+      buttons: [translate('common.close')],
+    });
+  }
+  void useBotsStore.getState().refresh();
+  return result.ok;
+}
 
 /** 打开或新建 Bot 桌面会话：展开 Bot、必要时刷新隐藏工作区列表并选中会话 */
 export async function startBotSession(

@@ -51,6 +51,7 @@ vi.mock('@/stores/bots', () => {
     useBotsStore,
     callBots: (call: (api: { openKnowledge: typeof data.openKnowledge }) => Promise<unknown>) =>
       call({ openKnowledge: data.openKnowledge }),
+    confirmRemoveBot: vi.fn(async () => false),
     startBotSession: vi.fn(async () => true),
   };
 });

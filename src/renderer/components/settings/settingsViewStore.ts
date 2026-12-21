@@ -9,6 +9,7 @@ export const SETTINGS_SECTIONS = [
   'usage',
   'providers',
   'roles',
+  'bots',
   'workflows',
   'instructions',
   'skills',
