@@ -238,7 +238,7 @@ if (!app.requestSingleInstanceLock()) {
           workspaces: listWorkspaces(),
           worktreesRoot,
         });
-      // Bot：自建 Bot 的桌面会话，以及连接器插件交来的群消息（只由内置小助理处理）
+      // Bot：桌面会话，以及连接器插件交来的群消息（按点名或默认 Bot 路由）
       const botStore = createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') });
       const workspaceService = getWorkspaceService();
       const emitToPlugin = (pluginId: string, event: string, payload: unknown) =>

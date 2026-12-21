@@ -27,7 +27,7 @@ export interface BotAvatarProps {
   /** 直接传入头像配置（优先于 bot） */
   avatar?: BotAvatarValue;
   /** 所属 Bot；未传 avatar 且未保存头像时用 defaultBotAvatar */
-  bot?: Pick<Bot, 'id' | 'builtin' | 'avatar'>;
+  bot?: Pick<Bot, 'id' | 'avatar'>;
   className?: string;
   imageClassName?: string;
   alt?: string;
@@ -35,8 +35,7 @@ export interface BotAvatarProps {
 
 /** Bot 头像：圆角方块背景、居中留边，按 kind 显示预设小精灵或上传图 */
 export function BotAvatar({ avatar, bot, className, imageClassName, alt = '' }: BotAvatarProps) {
-  const resolved =
-    avatar ?? (bot ? resolveBotAvatar(bot) : defaultBotAvatar({ id: 'assistant', builtin: true }));
+  const resolved = avatar ?? (bot ? resolveBotAvatar(bot) : defaultBotAvatar({ id: 'assistant' }));
   const src = resolved.kind === 'preset' ? BOT_AVATAR_IMAGES[resolved.id] : resolved.dataUrl;
 
   return (

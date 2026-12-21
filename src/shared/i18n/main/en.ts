@@ -516,13 +516,12 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
   bots: {
     invalid: 'Invalid Bot arguments',
     notFound: 'Bot not found',
-    builtinUndeletable: "The built-in assistant can't be deleted",
-    builtinRequiresWorkspace: 'The built-in assistant must be bound to a workspace',
+    defaultRequiresGroups: 'Only a Bot allowed in group chats can be set as default',
     noWorkspace: 'Choose a workspace for this Bot first',
     roleMissing: "This Bot's role was deleted; choose a role again",
     chatNotFound: 'Chat not found',
     groupSessionReadOnly:
-      "This is the assistant's group chat session; it only takes chat messages and can't be sent to from the desktop",
+      "This is a Bot group chat session; it only takes chat messages and can't be sent to from the desktop",
     saveFailed: 'Failed to save Bot data: {error}',
     invalidAvatar: 'Invalid avatar image or image dimensions exceed the limit',
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',
@@ -543,12 +542,15 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     scheduleAlreadyRunning: 'This schedule is already running',
     scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',
     groupNameConflict:
-      'Another Bot enabled for group mentions is also named "{name}"; rename it before saving',
+      'Another Bot enabled for group chats is also named "{name}"; rename it before saving',
     replyNeedTask: 'Please write what you want the Bot to do after its name',
     replyBotRemoved: 'This Bot has been deleted and cannot handle this message',
     replyBotGroupsDisabled:
-      'Group mentions are turned off for this Bot, so it cannot handle this message',
+      'Group chats are turned off for this Bot, so it cannot handle this message',
     replyBotNoWorkspace: 'This Bot currently has no available workspace; choose one for it first',
     replyBotRoleMissing: "This Bot's role was deleted; choose a role again",
+    replySelectBot: 'Please put a Bot name after @bot. Available: {names}',
+    replyNoGroupBots: 'No Bot is enabled for group chats yet. Enable one in Fynvra Settings → Bots',
+    nameListSeparator: ', ',
   },
 };

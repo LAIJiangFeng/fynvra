@@ -7,13 +7,7 @@ import { findSession } from '../../stores/sessions/selectors';
 import { isGroupSession, knownBotIds, sessionsOfBot, workspaceSessions } from './botView';
 
 const WS = 'ws';
-const assistant: Bot = {
-  id: 'assistant',
-  name: '小助理',
-  roleId: 'general',
-  workspaceId: WS,
-  builtin: true,
-};
+const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general' };
 const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'reviewer', workspaceId: WS };
 const bots = [assistant, custom];
 const botIds = knownBotIds(bots);
@@ -79,7 +73,7 @@ function findable(state: SessionsState, sessionId: string): boolean {
 }
 
 describe('归档后的 Bot 会话仍能在侧栏找到', () => {
-  it('在工作区会话列表点「归档闲置会话」后，Bot 的会话（含小助理的群会话）不会从侧栏消失', async () => {
+  it('在工作区会话列表点「归档闲置会话」后，Bot 的会话（含群会话）不会从侧栏消失', async () => {
     const { store } = setup([
       session('plain'),
       session('mine', { bot: { id: custom.id } }),

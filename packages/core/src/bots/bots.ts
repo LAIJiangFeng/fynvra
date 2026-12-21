@@ -1,4 +1,3 @@
-import { ASSISTANT_ROLE_ID } from '../roles/builtin';
 import { isValidRoleId } from '../roles/parseRole';
 import type {
   Bot,
@@ -21,10 +20,8 @@ function asRecordOrNull(value: unknown): Record<string, unknown> | null {
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
-/** 内置小助理的固定 id。 */
+/** 历史内置助手的固定 id（保留用于兼容旧数据默认头像与迁移）。 */
 export const ASSISTANT_BOT_ID = 'assistant';
-/** 小助理的默认名称。 */
-export const DEFAULT_ASSISTANT_NAME = '小助理';
 /** Bot 名称长度上限（去掉首尾空白后 1–40 字符）。 */
 export const MAX_BOT_NAME_CHARS = 40;
 /** 外部 id（插件 id、群 id）与群名的长度上限。 */
@@ -73,34 +70,26 @@ export const BOT_AVATAR_COLORS = [
 export const BOT_AVATAR_DATA_URL_PREFIX = 'data:image/png;base64,';
 /** 上传头像 data URL 的总字符上限。 */
 export const MAX_BOT_AVATAR_DATA_URL_CHARS = 400_000;
-/** 内置小助理的默认头像背景色。 */
+/** 原内置助手（id 为 assistant）的默认头像背景色。 */
 export const DEFAULT_ASSISTANT_AVATAR_COLOR = BOT_AVATAR_COLORS[0];
 
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BOT_AVATAR_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
-/** `userData/bots.json` 的内容。chats / candidates 只属于内置小助理；schedules 为各 Bot 的定时任务。 */
+/** `userData/bots.json` 的内容。chats / candidates 与 defaultBotId 为全局群聊配置；schedules 为各 Bot 的定时任务。 */
 export interface BotsData {
   version: 1;
   bots: Bot[];
   chats: BotChat[];
   candidates: BotCandidate[];
   schedules?: BotSchedule[];
+  /** 默认群聊 Bot 的 id（须存在且开启了 groups）；缺省表示未设置。 */
+  defaultBotId?: string;
 }
 
 /** 空数据（文件不存在时）。 */
 export function emptyBotsData(): BotsData {
   return { version: 1, bots: [], chats: [], candidates: [] };
-}
-
-/** 新建的内置小助理：默认名称、内置 assistant 角色、不设工作区。 */
-export function defaultAssistantBot(): Bot {
-  return {
-    id: ASSISTANT_BOT_ID,
-    name: DEFAULT_ASSISTANT_NAME,
-    roleId: ASSISTANT_ROLE_ID,
-    builtin: true,
-  };
 }
 
 export function isValidBotId(value: unknown): value is string {
@@ -257,13 +246,11 @@ function hashBotId(id: string): number {
 }
 
 /**
- * 计算 Bot 的默认预设头像：内置小助理固定为 `assistant` 配默认色，
+ * 计算 Bot 的默认预设头像：id 为 `assistant` 的 Bot 固定为 `assistant` 配默认色，
  * 其他 Bot 按 id 哈希固定分配一个预设和颜色。
  */
-export function defaultBotAvatar(
-  bot: Pick<Bot, 'id' | 'builtin'>
-): Extract<BotAvatar, { kind: 'preset' }> {
-  if (bot.builtin || bot.id === ASSISTANT_BOT_ID) {
+export function defaultBotAvatar(bot: Pick<Bot, 'id'>): Extract<BotAvatar, { kind: 'preset' }> {
+  if (bot.id === ASSISTANT_BOT_ID) {
     return { kind: 'preset', id: 'assistant', color: DEFAULT_ASSISTANT_AVATAR_COLOR };
   }
   const hash = hashBotId(bot.id);
@@ -279,7 +266,7 @@ export function defaultBotAvatar(
 }
 
 /** 取 Bot 实际展示的头像：已保存则原样返回，缺省则回退默认头像。 */
-export function resolveBotAvatar(bot: Pick<Bot, 'id' | 'builtin' | 'avatar'>): BotAvatar {
+export function resolveBotAvatar(bot: Pick<Bot, 'id' | 'avatar'>): BotAvatar {
   return bot.avatar ?? defaultBotAvatar(bot);
 }
 
@@ -298,21 +285,18 @@ function parseBot(raw: unknown): Bot | null {
   if (!name) return null;
   const { workspaceId } = record;
   if (workspaceId !== undefined && !isBotRef(workspaceId)) return null;
-  // avatar / knowledgeDir 不合法时只丢掉对应字段，Bot 本身保留
+  // avatar / knowledgeDir 不合法时只丢掉对应字段，Bot 本身保留；旧文件里的 builtin 忽略
   const avatar = record.avatar !== undefined ? parseBotAvatar(record.avatar) : null;
   const knowledgeDir = isValidBotKnowledgeDir(record.knowledgeDir)
     ? record.knowledgeDir
     : undefined;
-  const isBuiltin = record.id === ASSISTANT_BOT_ID;
   return {
     id: record.id,
     name,
     roleId: record.roleId,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(avatar ? { avatar } : {}),
-    // 内置身份按 id 判定，不信任文件里的标记；内置小助理不使用 groups 字段
-    ...(isBuiltin ? { builtin: true as const } : {}),
-    ...(!isBuiltin && record.groups === true ? { groups: true as const } : {}),
+    ...(record.groups === true ? { groups: true as const } : {}),
     ...(knowledgeDir !== undefined ? { knowledgeDir } : {}),
   };
 }
@@ -385,9 +369,13 @@ const chatKey = (item: { pluginId: string; chatId: string }) =>
 
 /**
  * 收窄 bots.json：顶层形状不对（不是 version 1 或缺数组）返回 null，调用方按损坏处理；
- * 坏的单条丢弃，重复的 id / 群只留第一条，已允许的群不再留在候选里。永不抛异常。
+ * 坏的单条丢弃，重复的 id / 群只留第一条，已允许的群不再留在候选里；
+ * 旧内置记录未设默认 Bot 时迁移为默认 Bot 并开启 groups（重名时放弃开启和设为默认并记日志）。永不抛异常。
  */
-export function parseBotsData(raw: unknown): BotsData | null {
+export function parseBotsData(
+  raw: unknown,
+  options?: { onLog?: (message: string) => void }
+): BotsData | null {
   const record = asRecordOrNull(raw);
   if (
     record?.version !== 1 ||
@@ -397,11 +385,46 @@ export function parseBotsData(raw: unknown): BotsData | null {
   ) {
     return null;
   }
-  const bots: Bot[] = [];
+  const rawBots: Array<{ bot: Bot; raw: Record<string, unknown> }> = [];
   for (const item of record.bots) {
     const bot = parseBot(item);
-    if (bot && !bots.some((other) => other.id === bot.id)) bots.push(bot);
+    if (!bot || rawBots.some((other) => other.bot.id === bot.id)) continue;
+    rawBots.push({ bot, raw: item as Record<string, unknown> });
   }
+  const bots = rawBots.map((entry) => entry.bot);
+
+  let defaultBotId: string | undefined;
+  if (record.defaultBotId === undefined) {
+    // 只迁移原始记录里带 builtin: true 的那一条，避免后续用户关掉 groups 后再次被默认开启
+    const legacyEntry = rawBots.find(({ raw: rawBot }) => rawBot.builtin === true);
+    if (legacyEntry) {
+      const target = legacyEntry.bot;
+      const targetKey = target.name.trim().toLowerCase();
+      const conflict = bots.find(
+        (other) =>
+          other.id !== target.id &&
+          other.groups === true &&
+          other.name.trim().toLowerCase() === targetKey
+      );
+      if (conflict) {
+        options?.onLog?.(
+          `旧内置 Bot「${target.name}」(${target.id}) 开启群聊会与「${conflict.name}」(${conflict.id}) 重名，已保留 Bot 但未开启群聊和设为默认`
+        );
+      } else {
+        const index = bots.indexOf(target);
+        if (index >= 0) {
+          bots[index] = { ...target, groups: true };
+          defaultBotId = target.id;
+        }
+      }
+    }
+  } else if (
+    isValidBotId(record.defaultBotId) &&
+    bots.some((bot) => bot.id === record.defaultBotId && bot.groups === true)
+  ) {
+    defaultBotId = record.defaultBotId;
+  }
+
   const seen = new Set<string>();
   const chats: BotChat[] = [];
   for (const item of record.chats) {
@@ -434,5 +457,6 @@ export function parseBotsData(raw: unknown): BotsData | null {
     chats,
     candidates: candidates.slice(-MAX_BOT_CANDIDATES),
     ...(schedules !== undefined ? { schedules } : {}),
+    ...(defaultBotId !== undefined ? { defaultBotId } : {}),
   };
 }

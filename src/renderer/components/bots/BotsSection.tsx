@@ -8,12 +8,9 @@ import {
   Pencil,
   Plus,
   Trash2,
-  TriangleAlert,
-  Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BulkRemoveDialog, SessionRow } from '@/components/chat/SessionList';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -31,29 +28,21 @@ import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { BotAvatar } from './BotAvatar';
 import { BotDialog } from './BotDialog';
-import { BotGroupsDialog } from './BotGroupsDialog';
 import { BotSchedulesDialog } from './BotSchedulesDialog';
-import {
-  canRemoveBot,
-  groupChatTitle,
-  ownedByBot,
-  sessionsOfBot,
-  unloadedWorkspaceIds,
-} from './botView';
+import { groupChatTitle, ownedByBot, sessionsOfBot, unloadedWorkspaceIds } from './botView';
 import { notifyBot } from './notify';
 import { useBotIds } from './useBotIds';
 
 /** 各工作区的会话列表是否已为 Bot 分区补加载过（整个应用只做一次） */
 let loadedAllWorkspaces = false;
 
-/** 左栏顶部的「Bot」分区：新建 / 编辑 / 删除 Bot，展开看会话，小助理管理群 */
+/** 左栏顶部的「Bot」分区：新建 / 编辑 / 删除 Bot，展开看会话 */
 export function BotsSection() {
   const view = useBotsStore((state) => state.view);
   const error = useBotsStore((state) => state.error);
   const sectionOpen = useBotsStore((state) => state.sectionOpen);
   const toggleSection = useBotsStore((state) => state.toggleSection);
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
-  const [groupsOpen, setGroupsOpen] = useState(false);
   const [schedulesBot, setSchedulesBot] = useState<Bot | null>(null);
   const t = useT();
   const anyExpanded = useBotsStore((state) => Object.values(state.expanded).some(Boolean));
@@ -129,14 +118,12 @@ export function BotsSection() {
                 chats={view.chats}
                 onEdit={() => setDialog({ bot })}
                 onSchedules={() => setSchedulesBot(bot)}
-                onGroups={() => setGroupsOpen(true)}
               />
             ))}
           </ul>
         </>
       )}
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
-      {groupsOpen && <BotGroupsDialog onClose={() => setGroupsOpen(false)} />}
       {schedulesBot && (
         <BotSchedulesDialog bot={schedulesBot} onClose={() => setSchedulesBot(null)} />
       )}
@@ -150,13 +137,11 @@ function BotItem({
   chats,
   onEdit,
   onSchedules,
-  onGroups,
 }: {
   bot: Bot;
   chats: BotChat[];
   onEdit: () => void;
   onSchedules: () => void;
-  onGroups: () => void;
 }) {
   const t = useT();
   const expanded = useBotsStore((state) => state.expanded[bot.id] === true);
@@ -172,7 +157,7 @@ function BotItem({
     ? workspace.hidden
       ? t('bots.standalone')
       : workspace.name
-    : !bot.builtin && !bot.workspaceId
+    : !bot.workspaceId
       ? t('bots.standalone')
       : undefined;
   const lists = useSessionsStore((state) => state.sessionsByWorkspace);
@@ -208,7 +193,7 @@ function BotItem({
   const subtitle = [
     roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
     workspaceLabel,
-    !bot.builtin && bot.groups ? t('bots.groupsMentionBadge') : undefined,
+    bot.groups ? t('bots.groupsMentionBadge') : undefined,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -238,23 +223,10 @@ function BotItem({
         >
           <BotAvatar bot={bot} className="size-8 rounded-lg" />
           <span className="min-w-0 flex-1 pr-6">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate font-medium">{bot.name}</span>
-              {bot.builtin && (
-                <Badge variant="outline" className="px-1 py-0 font-normal text-[10px] leading-4">
-                  {t('bots.builtin')}
-                </Badge>
-              )}
-            </span>
+            <span className="block truncate font-medium">{bot.name}</span>
             <span className="block truncate text-muted-foreground text-xs" title={subtitle}>
               {subtitle}
             </span>
-            {bot.builtin && !bot.workspaceId && (
-              <span className="flex items-center gap-1 text-amber-600 text-xs dark:text-amber-400">
-                <TriangleAlert className="size-3 shrink-0" />
-                <span className="truncate">{t('bots.noWorkspace')}</span>
-              </span>
-            )}
           </span>
         </button>
         <DropdownMenu>
@@ -283,19 +255,8 @@ function BotItem({
               <Clock />
               {t('bots.schedules.menu')}
             </DropdownMenuItem>
-            {bot.builtin && (
-              <DropdownMenuItem onClick={onGroups}>
-                <Users />
-                {t('bots.groups')}
-              </DropdownMenuItem>
-            )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              disabled={!canRemoveBot(bot)}
-              title={canRemoveBot(bot) ? undefined : t('bots.removeBuiltin')}
-              onClick={() => void remove()}
-            >
+            <DropdownMenuItem variant="destructive" onClick={() => void remove()}>
               <Trash2 />
               {t('bots.remove')}
             </DropdownMenuItem>

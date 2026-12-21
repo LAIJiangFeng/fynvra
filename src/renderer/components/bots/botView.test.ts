@@ -7,7 +7,6 @@ import {
   botIdOfSession,
   botIdsOf,
   botUpdateInput,
-  canRemoveBot,
   filterVisibleWorkspaces,
   groupChatTitle,
   initialBotWorkspaceId,
@@ -34,7 +33,7 @@ function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummar
   } as SessionSummary;
 }
 
-const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general', builtin: true };
+const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general' };
 const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws' };
 
 describe('会话按 Bot 分组与过滤', () => {
@@ -117,26 +116,19 @@ describe('会话按 Bot 分组与过滤', () => {
 });
 
 describe('按钮与表单', () => {
-  it('小助理不能删，自建 Bot 能删', () => {
-    expect(canRemoveBot(assistant)).toBe(false);
-    expect(canRemoveBot(custom)).toBe(true);
-  });
-
   it('botIdsOf：从 store 视图提取 Bot id；未加载返回 null，加载失败返回空集', () => {
     expect(botIdsOf({ view: null })).toBeNull();
     expect(botIdsOf({ view: null, error: 'boom' })).toEqual(new Set());
     expect(botIdsOf({ view: { bots: [assistant, custom] } })).toEqual(new Set(['assistant', 'b1']));
   });
 
-  it('自建 Bot 与新建默认允许不绑真实工作区；内置小助理必须选真实工作区', () => {
+  it('所有 Bot 表单均允许不绑真实工作区（无真实工作区视为独立 Bot）', () => {
     const form = { name: ' 小助理 ', roleId: 'general', workspaceId: 'ws' };
-    expect(botFormValid(form, false)).toBe(true);
-    expect(botFormValid({ ...form, workspaceId: '' }, false)).toBe(true);
-    expect(botFormValid({ ...form, workspaceId: '' }, true)).toBe(false);
-    expect(botFormValid(form, true)).toBe(true);
-    expect(botFormValid({ ...form, name: '   ' }, false)).toBe(false);
-    expect(botFormValid({ ...form, name: 'x'.repeat(41) }, false)).toBe(false);
-    expect(botFormValid({ ...form, roleId: '' }, false)).toBe(false);
+    expect(botFormValid(form)).toBe(true);
+    expect(botFormValid({ ...form, workspaceId: '' })).toBe(true);
+    expect(botFormValid({ ...form, name: '   ' })).toBe(false);
+    expect(botFormValid({ ...form, name: 'x'.repeat(41) })).toBe(false);
+    expect(botFormValid({ ...form, roleId: '' })).toBe(false);
   });
 
   it('过滤可见工作区：排除 hidden，支持按名称与路径不区分大小写搜索', () => {
@@ -191,11 +183,11 @@ describe('按钮与表单', () => {
 
   it('名称按去掉首尾空白后的长度算：1 和 40 个字符可以，0 和 41 个不行', () => {
     const form = { name: '', roleId: 'general', workspaceId: 'ws' };
-    expect(botFormValid({ ...form, name: 'a' }, true)).toBe(true);
-    expect(botFormValid({ ...form, name: '名'.repeat(40) }, true)).toBe(true);
-    expect(botFormValid({ ...form, name: `  ${'x'.repeat(40)}  ` }, true)).toBe(true);
-    expect(botFormValid(form, true)).toBe(false);
-    expect(botFormValid({ ...form, name: 'x'.repeat(41) }, true)).toBe(false);
+    expect(botFormValid({ ...form, name: 'a' })).toBe(true);
+    expect(botFormValid({ ...form, name: '名'.repeat(40) })).toBe(true);
+    expect(botFormValid({ ...form, name: `  ${'x'.repeat(40)}  ` })).toBe(true);
+    expect(botFormValid(form)).toBe(false);
+    expect(botFormValid({ ...form, name: 'x'.repeat(41) })).toBe(false);
   });
 
   it('编辑只带改了的字段，清空工作区传 null，没改时为 null', () => {
@@ -251,7 +243,7 @@ describe('按钮与表单', () => {
     expect(parseBotUpdateInput(changed)).toEqual(changed);
   });
 
-  it('群里点名开关的提交增量：只有非内置 Bot 变化时才带 groups', () => {
+  it('群聊开关的提交增量：任意 Bot 在开关变化时都带 groups', () => {
     const base = { name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws', groups: false };
     expect(botUpdateInput(custom, base)).toBeNull();
     const enabled = botUpdateInput(custom, { ...base, groups: true });
@@ -264,13 +256,13 @@ describe('按钮与表单', () => {
     expect(disabled).toEqual({ id: 'b1', groups: false });
     expect(parseBotUpdateInput(disabled)).toEqual(disabled);
 
-    expect(
-      botUpdateInput(assistant, {
-        name: '小助理',
-        roleId: 'general',
-        workspaceId: '',
-        groups: true,
-      })
-    ).toBeNull();
+    const assistantEnabled = botUpdateInput(assistant, {
+      name: '小助理',
+      roleId: 'general',
+      workspaceId: '',
+      groups: true,
+    });
+    expect(assistantEnabled).toEqual({ id: 'assistant', groups: true });
+    expect(parseBotUpdateInput(assistantEnabled)).toEqual(assistantEnabled);
   });
 });

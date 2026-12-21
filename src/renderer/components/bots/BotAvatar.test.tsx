@@ -12,9 +12,9 @@ import { BOT_AVATAR_IMAGES, BotAvatar } from './BotAvatar';
 describe('BotAvatar', () => {
   it('按 kind 渲染预设或上传图片，未存 avatar 时使用 defaultBotAvatar', () => {
     const fallbackHtml = renderToStaticMarkup(
-      <BotAvatar bot={{ id: 'assistant', builtin: true }} className="size-8" />
+      <BotAvatar bot={{ id: 'assistant' }} className="size-8" />
     );
-    const expectedDefault = defaultBotAvatar({ id: 'assistant', builtin: true });
+    const expectedDefault = defaultBotAvatar({ id: 'assistant' });
     expect(fallbackHtml).toContain(`background-color:${expectedDefault.color}`);
     expect(fallbackHtml).toContain(BOT_AVATAR_IMAGES.assistant);
 
