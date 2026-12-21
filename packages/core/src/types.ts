@@ -89,7 +89,7 @@ export interface SessionRef {
   bot?: SessionBotRef;
 }
 
-/** 会话的 Bot 归属：`chat` 只有内置小助理的群会话才有（每个群 / 私聊一个会话）。 */
+/** 会话的 Bot 归属：`chat` 只有群会话才有（每个群 / 私聊一个会话）。 */
 export interface SessionBotRef {
   id: string;
   chat?: { pluginId: string; chatId: string };
@@ -109,18 +109,17 @@ export type BotAvatar =
   | { kind: 'preset'; id: BotAvatarPresetId; color: string }
   | { kind: 'image'; dataUrl: string; color: string };
 
-/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`builtin` 只有内置小助理有；`groups` 表示允许在群里点名使用。 */
+/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`groups` 表示允许在群聊里使用。 */
 export interface Bot {
   id: string;
   /** 显示名，1–40 字符（只在 Fynvra 里显示）。 */
   name: string;
   roleId: string;
-  /** 没有工作区时不能开会话（小助理不接群消息）。 */
+  /** 关联的工作区；缺省时在打开或新建会话前懒建私有工作区。 */
   workspaceId?: string;
   /** 头像；缺省时由 `defaultBotAvatar` 按 Bot 推导。 */
   avatar?: BotAvatar;
-  builtin?: true;
-  /** 允许在飞书 / Telegram 群里按名字点名使用（内置小助理不用该字段）。 */
+  /** 允许在飞书 / Telegram 群聊里使用（点名或作为默认 Bot）。 */
   groups?: true;
   /** 自定义资料文件夹绝对路径（不超过 1024 字符）；缺省时使用默认位置。 */
   knowledgeDir?: string;
@@ -129,7 +128,7 @@ export interface Bot {
 /** 群聊类型：群或私聊。 */
 export type BotChatType = 'group' | 'p2p';
 
-/** 小助理已允许的群 / 私聊；停用（active: false）时不处理消息。 */
+/** 已允许的群 / 私聊；停用（active: false）时不处理消息。 */
 export interface BotChat {
   pluginId: string;
   chatId: string;
@@ -179,7 +178,7 @@ export interface BotSchedule {
 
 /**
  * 会话档位（只由 Main 写入）：triage / restricted 是已停用的旧渠道档位，只用来标识旧会话（只读，不能继续对话）；
- * group 是小助理的群会话与它派出的 worker：照常用角色能力，加安全提示词与执行兜底，审批档位取角色自己的。
+ * group 是 Bot 群会话与它派出的 worker：照常用角色能力，加安全提示词与执行兜底，审批档位取角色自己的。
  */
 export type SessionProfile = 'triage' | 'restricted' | 'group';
 

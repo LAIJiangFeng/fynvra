@@ -79,40 +79,35 @@ vi.mock('@/components/ui/select', async () => {
   };
 });
 
-describe('BotDialog 关联项目选择器', () => {
-  it('自建 Bot 只有「无（独立）」、可见真实项目与「添加项目…」，不含隐藏工作区或「不选工作区」', () => {
+describe('BotDialog 关联项目选择器与群聊开关', () => {
+  it('所有 Bot 都包含「无（独立）」、可见真实项目与「添加项目…」，不含隐藏工作区', () => {
     const html = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
     expect(html).toContain('无（独立）');
     expect(html).toContain('Repo A');
     expect(html).toContain('添加项目…');
     expect(html).not.toContain('PrivateDir');
     expect(html).not.toContain('不选工作区');
+
+    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
+    const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
+    expect(assistantHtml).toContain('无（独立）');
+    expect(assistantHtml).toContain('Repo A');
+    expect(assistantHtml).toContain('添加项目…');
+    expect(assistantHtml).not.toContain('PrivateDir');
   });
 
-  it('内置小助理不包含「无（独立）」或任何空选项，只展示可见真实项目与「添加项目…」', () => {
-    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true };
-    const html = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
-    expect(html).not.toContain('无（独立）');
-    expect(html).not.toContain('不选工作区');
-    expect(html).toContain('选择项目');
-    expect(html).toContain('Repo A');
-    expect(html).toContain('添加项目…');
-    expect(html).not.toContain('PrivateDir');
-  });
-
-  it('自建 Bot 显示「允许在群聊里点名使用」开关且不显示说明文字；内置小助理不显示', () => {
+  it('所有 Bot 都显示「允许在群聊里使用」开关，不显示说明文字', () => {
     const custom: Bot = { id: 'b1', name: 'Docs', roleId: 'worker', groups: true };
     const createHtml = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
-    expect(createHtml).toContain('允许在群聊里点名使用');
-    expect(createHtml).not.toContain('在接入了连接器插件的群里');
+    expect(createHtml).toContain('允许在群聊里使用');
+    expect(createHtml).not.toContain('专用工作区');
 
     const editHtml = renderToStaticMarkup(<BotDialog bot={custom} onClose={() => {}} />);
-    expect(editHtml).toContain('允许在群聊里点名使用');
+    expect(editHtml).toContain('允许在群聊里使用');
     expect(editHtml).toContain('aria-checked="true"');
 
-    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true };
+    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
-    expect(assistantHtml).not.toContain('允许在群聊里点名使用');
-    expect(assistantHtml).not.toContain('在接入了连接器插件的群里');
+    expect(assistantHtml).toContain('允许在群聊里使用');
   });
 });

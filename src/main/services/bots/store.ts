@@ -13,6 +13,8 @@ export interface BotStore {
   data(): Readonly<BotsData>;
   /** 串行改写：change 拿到副本，返回新数据；写盘成功后才生效 */
   mutate(change: (current: BotsData) => BotsData): Promise<BotsData>;
+  /** 取出读盘期间产生的提示日志（如有），供上层写入 logger */
+  drainLogs?(): string[];
 }
 
 export function createBotStore(deps: { filePath: string; now?: () => number }): BotStore {
@@ -20,6 +22,7 @@ export function createBotStore(deps: { filePath: string; now?: () => number }): 
   let current: BotsData = emptyBotsData();
   let loaded: Promise<void> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
+  const pendingLogs: string[] = [];
 
   async function read(): Promise<void> {
     let text: string;
@@ -31,7 +34,9 @@ export function createBotStore(deps: { filePath: string; now?: () => number }): 
     }
     let parsed: BotsData | null = null;
     try {
-      parsed = parseBotsData(JSON.parse(text));
+      parsed = parseBotsData(JSON.parse(text), {
+        onLog: (message) => pendingLogs.push(message),
+      });
     } catch {
       parsed = null;
     }
@@ -52,6 +57,7 @@ export function createBotStore(deps: { filePath: string; now?: () => number }): 
     filePath,
     load,
     data: () => current,
+    drainLogs: () => pendingLogs.splice(0),
     mutate(change) {
       const run = queue.then(async () => {
         await load();

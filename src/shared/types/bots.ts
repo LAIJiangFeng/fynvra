@@ -42,9 +42,10 @@ export type ChooseBotKnowledgeDirResult =
   | { ok: true; canceled?: false; path: string }
   | { ok: false; error: string };
 
-/** `bots:list` 的结果：全部 Bot（小助理在前）、小助理的群与候选、各连接器状态与资料文件夹状态 */
+/** `bots:list` 的结果：全部 Bot、默认群聊 Bot id、群与候选、各连接器状态与资料文件夹状态 */
 export interface BotsView {
   bots: Bot[];
+  defaultBotId?: string;
   chats: BotChat[];
   candidates: BotCandidate[];
   connectors: BotConnectorView[];
@@ -58,18 +59,18 @@ export interface BotCreateInput {
   /** null 表示独立 Bot（由 Main 创建私有目录工作区） */
   workspaceId?: string | null;
   avatar?: BotAvatar;
-  /** 允许在飞书 / Telegram 群里按名字点名使用 */
+  /** 允许在飞书 / Telegram 群聊里使用 */
   groups?: boolean;
 }
 
-/** workspaceId 为 null 时切回独立模式（内置小助理不允许传 null）；avatar 为 null 时恢复默认头像；不带的字段不改 */
+/** workspaceId 为 null 时切回独立模式；avatar 为 null 时恢复默认头像；不带的字段不改 */
 export interface BotUpdateInput {
   id: string;
   name?: string;
   roleId?: string;
   workspaceId?: string | null;
   avatar?: BotAvatar | null;
-  /** 允许或关闭在群里按名字点名使用 */
+  /** 允许或关闭在群聊里使用 */
   groups?: boolean;
 }
 
@@ -184,6 +185,14 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
 export function parseBotIdInput(raw: unknown): { id: string } | null {
   const record = strict(raw, ['id']);
   return record && isValidBotId(record.id) ? { id: record.id } : null;
+}
+
+/** `{ id: string | null }`（设置或清除默认群聊 Bot） */
+export function parseBotDefaultInput(raw: unknown): { id: string | null } | null {
+  const record = strict(raw, ['id']);
+  if (!record) return null;
+  if (record.id === null) return { id: null };
+  return isValidBotId(record.id) ? { id: record.id } : null;
 }
 
 /** `{ pluginId, chatId }` */

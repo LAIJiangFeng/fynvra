@@ -69,7 +69,7 @@ export function unloadedWorkspaceIds(
   return workspaceIds.filter((id) => !(id in lists));
 }
 
-/** 小助理的群会话：桌面端只读 */
+/** Bot 的群会话：桌面端只读 */
 export function isGroupSession(session: Pick<SessionSummary, 'bot'> | undefined): boolean {
   return session?.bot?.chat !== undefined;
 }
@@ -83,11 +83,6 @@ export function groupChatTitle(
   if (!chat) return undefined;
   return chats.find((item) => item.pluginId === chat.pluginId && item.chatId === chat.chatId)
     ?.title;
-}
-
-/** 内置小助理不能删 */
-export function canRemoveBot(bot: Pick<Bot, 'builtin'>): boolean {
-  return bot.builtin !== true;
 }
 
 /** 新建 / 编辑表单；workspaceId 空字符串表示没选 */
@@ -116,13 +111,9 @@ export function botIdOfSession(
   return botId;
 }
 
-/** 表单能否提交：名称 1–40 字符、选了角色；内置小助理必须绑定真实工作区 */
-export function botFormValid(form: BotForm, requiresWorkspace = false): boolean {
-  return (
-    normalizeBotName(form.name) !== null &&
-    form.roleId !== '' &&
-    (!requiresWorkspace || form.workspaceId !== '')
-  );
+/** 表单能否提交：名称 1–40 字符、选了角色 */
+export function botFormValid(form: BotForm): boolean {
+  return normalizeBotName(form.name) !== null && form.roleId !== '';
 }
 
 /** 过滤供用户挑选的可见项目：排除独立 Bot 的 hidden 工作区，并按关键词筛选名称或路径 */
@@ -168,7 +159,7 @@ export function botUpdateInput(
   } else if (form.avatar !== undefined && !sameBotAvatar(form.avatar, resolveBotAvatar(bot))) {
     input.avatar = form.avatar;
   }
-  if (!bot.builtin && form.groups !== undefined && form.groups !== Boolean(bot.groups)) {
+  if (form.groups !== undefined && form.groups !== Boolean(bot.groups)) {
     input.groups = form.groups;
   }
   return Object.keys(input).length > 1 ? input : null;

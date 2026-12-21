@@ -4509,11 +4509,11 @@ describe('项目记忆桥与 completeText', () => {
 // Bot 服务接在真实 agentHost 上：验证群消息一轮的结算与等待空闲依赖的是 agentHost 实际发出的事件顺序
 describe('Bot 群消息经真实 agentHost', () => {
   const PLUGIN = 'com.example.feishu';
-  const FAILED = '抱歉，这条消息处理失败了，请稍后再试。';
+  const FAILED = '【小助理】抱歉，这条消息处理失败了，请稍后再试。';
   type Env = ReturnType<typeof setup>;
   type Identity = { sessionId: string; generation: number };
 
-  /** 小助理就绪：工作区 ws-1，PLUGIN 的 g1 已允许 */
+  /** 默认 Bot 就绪：工作区 ws-1，允许在群聊使用并设为默认，PLUGIN 的 g1 已允许 */
   async function groupBot(env: Env) {
     const emit = vi.fn();
     const bots = createBotService({
@@ -4533,8 +4533,15 @@ describe('Bot 群消息经真实 agentHost', () => {
       onChanged: () => {},
       log: () => {},
     });
-    await bots.pluginStarted(PLUGIN, ['bot']);
-    await bots.update({ id: 'assistant', workspaceId: 'ws-1' });
+    const created = await bots.create({
+      name: '小助理',
+      roleId: 'assistant',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    if (!created.ok) throw new Error(created.error);
+    const assigned = await bots.setDefault(created.bot.id);
+    if (!assigned.ok) throw new Error(assigned.error);
     const send = (messageId: string) =>
       bots.inbound(
         PLUGIN,
@@ -4592,7 +4599,7 @@ describe('Bot 群消息经真实 agentHost', () => {
       approvalMode: getBuiltinRole('assistant')?.approvalMode,
     });
     finishRound(env, identity, 1, '好了');
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了']));
 
     expect(await env.host.compact(identity.sessionId)).toEqual({ ok: true });
     await vi.waitFor(() => expect(env.sent('compact')).toHaveLength(1));
@@ -4609,7 +4616,7 @@ describe('Bot 群消息经真实 agentHost', () => {
     });
     await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
     finishRound(env, promptIdentity(env, 1), 3, 'ok');
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', 'ok']));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了', '【小助理】ok']));
   });
 
   it('等待空闲期间群会话被删除：这一条回失败提示，下一条新建会话照常处理', async () => {
@@ -4619,20 +4626,20 @@ describe('Bot 群消息经真实 agentHost', () => {
     await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(1));
     const identity = promptIdentity(env, 0);
     finishRound(env, identity, 1, '好了');
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了']));
 
     expect(await env.host.compact(identity.sessionId)).toEqual({ ok: true });
     await t.send('m2');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await env.host.remove(identity.sessionId)).toEqual({ ok: true });
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', FAILED]));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了', FAILED]));
 
     await t.send('m3');
     await vi.waitFor(() => expect(env.sent('prompt')).toHaveLength(2));
     const next = promptIdentity(env, 1);
     expect(next.sessionId).not.toBe(identity.sessionId);
     finishRound(env, next, 1, 'ok');
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了', FAILED, 'ok']));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了', FAILED, '【小助理】ok']));
   });
 
   it.each([
@@ -4682,7 +4689,7 @@ describe('Bot 群消息经真实 agentHost', () => {
       const next = promptIdentity(env, 1);
       // 会话启动失败后下一条会重新 spawn（generation +1，seq 从 1 开始）
       finishRound(env, next, next.generation === 1 ? 2 : 1, 'ok');
-      await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+      await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, '【小助理】ok']));
     }
   );
 
@@ -4702,7 +4709,7 @@ describe('Bot 群消息经真实 agentHost', () => {
     const next = promptIdentity(env, 1);
     expect(next.sessionId).not.toBe(identity.sessionId);
     finishRound(env, next, 1, 'ok');
-    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, '【小助理】ok']));
   });
 
   it('桌面端中止这一轮：立即回通用失败提示；worker 收尾回到 idle 后下一条才投递，迟到的 aborted 结算不再回复', async () => {
@@ -4746,7 +4753,7 @@ describe('Bot 群消息经真实 agentHost', () => {
     const next = promptIdentity(env, 1);
     expect(next.sessionId).toBe(identity.sessionId);
     finishRound(env, next, 3, 'ok');
-    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, '【小助理】ok']));
   });
 
   it('投递后 worker 先报 running、再回到 idle，没有 agent_settled：回通用失败提示，下一条照常处理', async () => {
@@ -4764,7 +4771,7 @@ describe('Bot 群消息经真实 agentHost', () => {
     const next = promptIdentity(env, 1);
     expect(next.sessionId).toBe(identity.sessionId);
     finishRound(env, next, 1, 'ok');
-    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, 'ok']));
+    await vi.waitFor(() => expect(t.replies()).toEqual([FAILED, '【小助理】ok']));
   });
 
   it('正常一轮不误判：忙（running / waiting-approval）跨过 1 秒兜底重查，agent_settled 先到、idle 后到，按成功回复', async () => {
@@ -4779,9 +4786,9 @@ describe('Bot 群消息经真实 agentHost', () => {
     env.worker().emit({ type: 'session-status', identity, status: 'running' });
     expect(t.replies()).toEqual([]);
     finishRound(env, identity, 1, '好了');
-    await vi.waitFor(() => expect(t.replies()).toEqual(['好了']));
+    await vi.waitFor(() => expect(t.replies()).toEqual(['【小助理】好了']));
     await new Promise((resolve) => setTimeout(resolve, 1_100));
-    expect(t.replies()).toEqual(['好了']);
+    expect(t.replies()).toEqual(['【小助理】好了']);
   });
 });
 

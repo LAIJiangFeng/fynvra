@@ -74,7 +74,7 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
 /** 角色下拉末尾「＋ 新建角色…」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
 const NEW_ROLE_OPTION = ':new';
 
-/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、关联项目。新建默认「无（独立）」，内置小助理须绑定真实工作区 */
+/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、关联项目。新建默认「无（独立）」 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
   const roles = useRolesStore((state) => state.roles);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -82,7 +82,6 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   const t = useT();
   const id = useId();
   const creating = bot === null;
-  const requiresWorkspace = bot?.builtin === true;
   const initialAvatar = bot ? resolveBotAvatar(bot) : DEFAULT_CREATE_AVATAR;
   const initialPresetIndex =
     initialAvatar.kind === 'preset' ? BOT_AVATAR_PRESETS.indexOf(initialAvatar.id) : 0;
@@ -173,7 +172,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const name = normalizeBotName(form.name);
-    if (busy || addingWorkspace || !name || !botFormValid(form, requiresWorkspace)) return;
+    if (busy || addingWorkspace || !name || !botFormValid(form)) return;
     let result: { ok: boolean; error?: string };
     if (bot) {
       const input = botUpdateInput(bot, form, workspaces);
@@ -391,16 +390,11 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
               </SelectContent>
             </Select>
           </Field>
-          <Field
-            label={t('bots.form.workspace')}
-            htmlFor={`${id}-workspace`}
-            hint={bot?.builtin ? t('bots.dedicatedWorkspace') : undefined}
-          >
+          <Field label={t('bots.form.workspace')} htmlFor={`${id}-workspace`}>
             <BotWorkspacePicker
               id={`${id}-workspace`}
               workspaces={workspaces}
               value={form.workspaceId}
-              builtin={requiresWorkspace}
               disabled={busy}
               adding={addingWorkspace}
               onChange={(workspaceId) => setForm((prev) => ({ ...prev, workspaceId }))}
@@ -411,19 +405,17 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
               }}
             />
           </Field>
-          {!bot?.builtin && (
-            <div className="flex items-center justify-between gap-3">
-              <label htmlFor={`${id}-groups`} className="font-medium text-sm">
-                {t('bots.groupsMention')}
-              </label>
-              <Switch
-                id={`${id}-groups`}
-                checked={form.groups === true}
-                disabled={busy}
-                onCheckedChange={(groups) => setForm((prev) => ({ ...prev, groups }))}
-              />
-            </div>
-          )}
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor={`${id}-groups`} className="font-medium text-sm">
+              {t('bots.groupsMention')}
+            </label>
+            <Switch
+              id={`${id}-groups`}
+              checked={form.groups === true}
+              disabled={busy}
+              onCheckedChange={(groups) => setForm((prev) => ({ ...prev, groups }))}
+            />
+          </div>
           {error && (
             <InlineMessage tone="error" className="break-all">
               {error}
@@ -439,7 +431,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
             <Button
               size="sm"
               type="submit"
-              disabled={busy || addingWorkspace || !botFormValid(form, requiresWorkspace)}
+              disabled={busy || addingWorkspace || !botFormValid(form)}
             >
               {t(creating ? 'bots.form.create' : 'bots.form.save')}
             </Button>
@@ -458,12 +450,11 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   );
 }
 
-/** 关联项目的可搜索下拉：自建 Bot 第一项为「无（独立）」，底部固定「添加项目…」 */
+/** 关联项目的可搜索下拉：第一项为「无（独立）」，底部固定「添加项目…」 */
 function BotWorkspacePicker({
   id,
   workspaces,
   value,
-  builtin,
   disabled,
   adding,
   onChange,
@@ -472,7 +463,6 @@ function BotWorkspacePicker({
   id: string;
   workspaces: readonly WorkspaceSummary[];
   value: string;
-  builtin: boolean;
   disabled: boolean;
   adding: boolean;
   onChange: (workspaceId: string) => void;
@@ -488,7 +478,7 @@ function BotWorkspacePicker({
   const missing = value !== '' && !selected;
   const needle = query.trim().toLowerCase();
   const standaloneLabel = t('bots.form.workspaceNone');
-  const showStandalone = !builtin && (!needle || standaloneLabel.toLowerCase().includes(needle));
+  const showStandalone = !needle || standaloneLabel.toLowerCase().includes(needle);
   const showMissing = missing && (!needle || value.toLowerCase().includes(needle));
 
   const pick = (next: string) => {
@@ -515,17 +505,11 @@ function BotWorkspacePicker({
         }
       >
         <span className="min-w-0 truncate text-left">
-          {value === '' ? (
-            builtin ? (
-              <span className="text-muted-foreground">{t('bots.form.workspacePlaceholder')}</span>
-            ) : (
-              standaloneLabel
-            )
-          ) : selected ? (
-            selected.name
-          ) : (
-            t('bots.form.missing', { id: value })
-          )}
+          {value === ''
+            ? standaloneLabel
+            : selected
+              ? selected.name
+              : t('bots.form.missing', { id: value })}
         </span>
         <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </PopoverTrigger>

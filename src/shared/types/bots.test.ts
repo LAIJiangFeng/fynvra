@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseBotCreateInput,
+  parseBotDefaultInput,
   parseBotScheduleIdInput,
   parseBotScheduleSaveInput,
   parseBotSchedulesListInput,
@@ -130,5 +131,23 @@ describe('bots create/update IPC parsers', () => {
         knowledgeDir: null,
       })
     ).toBeNull();
+  });
+
+  it('parseBotDefaultInput 收窄合法 botId 或 null，拒绝缺键、多余键与非法值', () => {
+    expect(parseBotDefaultInput({ id: 'bot-1' })).toEqual({ id: 'bot-1' });
+    expect(parseBotDefaultInput({ id: null })).toEqual({ id: null });
+    for (const raw of [
+      undefined,
+      null,
+      {},
+      'bot-1',
+      { id: '' },
+      { id: '../bad' },
+      { id: 123 },
+      { id: 'bot-1', extra: 1 },
+      { id: null, extra: 1 },
+    ]) {
+      expect(parseBotDefaultInput(raw)).toBeNull();
+    }
   });
 });

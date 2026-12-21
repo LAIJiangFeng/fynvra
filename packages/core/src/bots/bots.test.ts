@@ -1,9 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ASSISTANT_BOT_ID,
   BOT_AVATAR_COLORS,
   BOT_AVATAR_PRESETS,
-  defaultAssistantBot,
   defaultBotAvatar,
   MAX_BOT_AVATAR_DATA_URL_CHARS,
   MAX_BOT_CANDIDATES,
@@ -26,12 +25,12 @@ describe('parseBotsData', () => {
     }
   });
 
-  it('坏条目丢弃、重复只留第一条，内置身份按 id 判定，已允许的群不留在候选里', () => {
+  it('坏条目丢弃、重复只留第一条，忽略旧 builtin 字段，已允许的群不留在候选里', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'assistant', name: ' 小助理 ', roleId: 'assistant' },
-        { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1', builtin: true },
+        { id: 'b0', name: ' 助手 ', roleId: 'assistant', groups: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1', builtin: false },
         { id: 'b1', name: 'dup', roleId: 'worker' },
         { id: 'bad id', name: 'x', roleId: 'worker' },
         { id: 'b2', name: '', roleId: 'worker' },
@@ -54,12 +53,131 @@ describe('parseBotsData', () => {
     expect(parsed).toEqual({
       version: 1,
       bots: [
-        { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
+        { id: 'b0', name: '助手', roleId: 'assistant', groups: true },
         { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1' },
       ],
       chats: [{ pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', active: true }],
       candidates: [{ pluginId: 'p', chatId: 'c9', type: 'p2p', title: 'Ann', lastSeenAt: 2 }],
     });
+  });
+
+  it('旧内置记录迁移：未设 defaultBotId 时自动开启 groups 并设为默认，重名时不开也不设默认并记日志', () => {
+    const migrated = parseBotsData({
+      version: 1,
+      bots: [
+        {
+          id: 'assistant',
+          name: '小助理',
+          roleId: 'assistant',
+          workspaceId: 'ws-1',
+          builtin: true,
+        },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+      ],
+      chats: [],
+      candidates: [],
+    });
+    expect(migrated).toEqual({
+      version: 1,
+      bots: [
+        { id: 'assistant', name: '小助理', roleId: 'assistant', workspaceId: 'ws-1', groups: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+      ],
+      chats: [],
+      candidates: [],
+      defaultBotId: 'assistant',
+    });
+
+    // 无 builtin 字段但 id 为 assistant 且未开启 groups 的旧数据同样迁移
+    const legacyById = parseBotsData({
+      version: 1,
+      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant' }],
+      chats: [],
+      candidates: [],
+    });
+    expect(legacyById?.defaultBotId).toBe('assistant');
+    expect(legacyById?.bots[0]?.groups).toBe(true);
+
+    // 非 assistant id 但带 builtin: true 的旧记录同样迁移，并忽略 builtin 字段
+    const legacyByFlag = parseBotsData({
+      version: 1,
+      bots: [{ id: 'duty-1', name: '值班员', roleId: 'assistant', builtin: true }],
+      chats: [],
+      candidates: [],
+    });
+    expect(legacyByFlag?.defaultBotId).toBe('duty-1');
+    expect(legacyByFlag?.bots[0]).toEqual({
+      id: 'duty-1',
+      name: '值班员',
+      roleId: 'assistant',
+      groups: true,
+    });
+
+    // 迁移后用户清空 defaultBotId 重新读盘时，不会再次自动设为默认
+    const cleared = parseBotsData({
+      version: 1,
+      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant', groups: true }],
+      chats: [],
+      candidates: [],
+    });
+    expect(cleared?.defaultBotId).toBeUndefined();
+
+    // 已有 defaultBotId 时不覆盖、也不给旧内置强开 groups
+    const presetDefault = parseBotsData({
+      version: 1,
+      defaultBotId: 'b1',
+      bots: [
+        { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+      ],
+      chats: [],
+      candidates: [],
+    });
+    expect(presetDefault?.defaultBotId).toBe('b1');
+    expect(presetDefault?.bots[0]).toEqual({
+      id: 'assistant',
+      name: '小助理',
+      roleId: 'assistant',
+    });
+
+    // 开启 groups 会与已有开启群聊的 Bot 重名（忽略首尾空白与大小写）：不开也不设默认，记日志
+    const onLog = vi.fn();
+    const conflicted = parseBotsData(
+      {
+        version: 1,
+        bots: [
+          {
+            id: 'assistant',
+            name: 'Docs',
+            roleId: 'assistant',
+            workspaceId: 'ws-1',
+            builtin: true,
+          },
+          { id: 'b1', name: ' docs ', roleId: 'worker', groups: true },
+        ],
+        chats: [],
+        candidates: [],
+      },
+      { onLog }
+    );
+    expect(conflicted?.defaultBotId).toBeUndefined();
+    expect(conflicted?.bots[0]).toEqual({
+      id: 'assistant',
+      name: 'Docs',
+      roleId: 'assistant',
+      workspaceId: 'ws-1',
+    });
+    expect(onLog).toHaveBeenCalledTimes(1);
+
+    // defaultBotId 指向不存在或未开群聊的 Bot 时忽略
+    const badDefault = parseBotsData({
+      version: 1,
+      defaultBotId: 'b1',
+      bots: [{ id: 'b1', name: 'Docs', roleId: 'worker' }],
+      chats: [],
+      candidates: [],
+    });
+    expect(badDefault?.defaultBotId).toBeUndefined();
   });
 
   it('候选最多保留最近的 200 条', () => {
@@ -75,13 +193,7 @@ describe('parseBotsData', () => {
     expect(parsed?.candidates[0]?.chatId).toBe('c5');
   });
 
-  it('默认小助理与名称规则', () => {
-    expect(defaultAssistantBot()).toEqual({
-      id: ASSISTANT_BOT_ID,
-      name: '小助理',
-      roleId: 'assistant',
-      builtin: true,
-    });
+  it('名称规则', () => {
     expect(normalizeBotName('  a  ')).toBe('a');
     expect(normalizeBotName('   ')).toBeNull();
     expect(normalizeBotName('x'.repeat(40))).toHaveLength(40);
@@ -158,7 +270,7 @@ describe('parseBotsData', () => {
     ]);
   });
 
-  it('defaultBotAvatar：小助理固定为 assistant 配默认色，其余按 id 哈希结果固定', () => {
+  it('defaultBotAvatar：id 为 assistant 固定为 assistant 配默认色，其余按 id 哈希结果固定', () => {
     expect(BOT_AVATAR_PRESETS).toEqual([
       'assistant',
       'conductor',
@@ -168,11 +280,6 @@ describe('parseBotsData', () => {
       'guardian',
     ]);
     expect(BOT_AVATAR_COLORS).toContain('#26262E');
-    expect(defaultBotAvatar({ id: ASSISTANT_BOT_ID, builtin: true })).toEqual({
-      kind: 'preset',
-      id: 'assistant',
-      color: BOT_AVATAR_COLORS[0],
-    });
     expect(defaultBotAvatar({ id: ASSISTANT_BOT_ID })).toEqual({
       kind: 'preset',
       id: 'assistant',
@@ -331,7 +438,7 @@ describe('parseBotsData', () => {
     ]);
   });
 
-  it('groups 只保留自建 Bot 的 true；内置小助理和非法值不保留', () => {
+  it('groups 只在值为 true 时保留（含 id 为 assistant 的 Bot），非法值不保留', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
@@ -344,7 +451,7 @@ describe('parseBotsData', () => {
       candidates: [],
     });
     expect(parsed?.bots).toEqual([
-      { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
+      { id: 'assistant', name: '小助理', roleId: 'assistant', groups: true },
       { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
       { id: 'b2', name: 'Off', roleId: 'worker' },
       { id: 'b3', name: 'Bad', roleId: 'worker' },

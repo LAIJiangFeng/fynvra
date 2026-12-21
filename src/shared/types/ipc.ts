@@ -385,14 +385,16 @@ export const IPC_CHANNELS = {
   BROWSER_CAPTURE_SHORTCUT: 'browser:capture-shortcut',
 
   // --- bots ---
-  /** 无参 / `{}` → `{ view: BotsView }`（Bot、小助理的群与候选、连接器状态） */
+  /** 无参 / `{}` → `{ view: BotsView }`（全部 Bot、默认 Bot id、群与候选、连接器状态） */
   BOTS_LIST: 'bots:list',
-  /** `{ name, roleId, workspaceId? }` → `{ bot }` */
+  /** `{ name, roleId, workspaceId?, avatar?, groups? }` → `{ bot }` */
   BOTS_CREATE: 'bots:create',
-  /** `{ id, name?, roleId?, workspaceId?: string | null }` → `{ bot }`；内置小助理也可改 */
+  /** `{ id, name?, roleId?, workspaceId?: string | null, avatar?, groups? }` → `{ bot }` */
   BOTS_UPDATE: 'bots:update',
-  /** `{ id }`；内置小助理拒绝，会话保留 */
+  /** `{ id }`；会话保留，若为默认 Bot 一并清除默认设置 */
   BOTS_REMOVE: 'bots:remove',
+  /** `{ id: string | null }`：设置或清除全局默认群聊 Bot */
+  BOTS_SET_DEFAULT: 'bots:set-default',
   /** `{ pluginId, chatId }`：候选 → 已允许 */
   BOTS_ALLOW_CANDIDATE: 'bots:allow-candidate',
   /** `{ pluginId, chatId }`：从候选移除 */

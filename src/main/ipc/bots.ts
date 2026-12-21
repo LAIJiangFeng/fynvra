@@ -8,6 +8,7 @@ import {
   parseBotChatActiveInput,
   parseBotChatRefInput,
   parseBotCreateInput,
+  parseBotDefaultInput,
   parseBotIdInput,
   parseBotScheduleIdInput,
   parseBotScheduleSaveInput,
@@ -90,6 +91,9 @@ export function createBotHandlers(
     [IPC_CHANNELS.BOTS_CREATE]: handle(parseBotCreateInput, (bots, input) => bots.create(input)),
     [IPC_CHANNELS.BOTS_UPDATE]: handle(parseBotUpdateInput, (bots, input) => bots.update(input)),
     [IPC_CHANNELS.BOTS_REMOVE]: handle(parseBotIdInput, (bots, { id }) => bots.remove(id)),
+    [IPC_CHANNELS.BOTS_SET_DEFAULT]: handle(parseBotDefaultInput, (bots, { id }) =>
+      bots.setDefault(id)
+    ),
     [IPC_CHANNELS.BOTS_ALLOW_CANDIDATE]: handle(parseBotChatRefInput, (bots, ref) =>
       bots.allowCandidate(ref)
     ),

@@ -17,14 +17,16 @@ export type BotSchedulesResult = IpcResult<{ schedules: BotSchedule[] }>;
 export type BotScheduleResult = IpcResult<{ schedule: BotSchedule }>;
 
 export interface BotsApi {
-  /** Bot（小助理在前）、小助理的群与候选、各连接器的连接状态 */
+  /** 全部 Bot、默认群聊 Bot id、全局群与候选、各连接器的连接状态 */
   list(): Promise<BotsListResult>;
   /** workspaceId 为 null 时创建独立 Bot */
   create(input: BotCreateInput): Promise<BotResult>;
-  /** workspaceId 为 null 时切回独立模式（内置小助理不允许），avatar 为 null 时恢复默认；内置小助理也可改 */
+  /** workspaceId 为 null 时切回独立模式，avatar 为 null 时恢复默认 */
   update(input: BotUpdateInput): Promise<BotResult>;
-  /** 删自建 Bot（会话保留）；内置小助理拒绝 */
+  /** 删除 Bot（会话保留；若为默认 Bot 一并清除默认设置） */
   remove(id: string): Promise<IpcResult>;
+  /** 设置或清除全局默认群聊 Bot */
+  setDefault(id: string | null): Promise<IpcResult>;
   allowCandidate(ref: BotChatRefInput): Promise<IpcResult>;
   ignoreCandidate(ref: BotChatRefInput): Promise<IpcResult>;
   setChatActive(input: BotChatRefInput & { active: boolean }): Promise<IpcResult>;
@@ -59,6 +61,7 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     create: (input) => ipc.invoke(IPC_CHANNELS.BOTS_CREATE, input),
     update: (input) => ipc.invoke(IPC_CHANNELS.BOTS_UPDATE, input),
     remove: (id) => ipc.invoke(IPC_CHANNELS.BOTS_REMOVE, { id }),
+    setDefault: (id) => ipc.invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id }),
     allowCandidate: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, ref),
     ignoreCandidate: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, ref),
     setChatActive: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, input),

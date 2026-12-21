@@ -113,11 +113,9 @@ vi.mock('@/components/chat/SessionList', () => ({
 }));
 vi.mock('./useBotIds', () => ({ useBotIds: () => data.botIds }));
 vi.mock('./BotDialog', () => ({ BotDialog: () => null }));
-vi.mock('./BotGroupsDialog', () => ({ BotGroupsDialog: () => null }));
 vi.mock('./BotSchedulesDialog', () => ({ BotSchedulesDialog: () => null }));
 
-const HINT = translatorOf('zh-CN')('bots.noWorkspace');
-const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general', builtin: true };
+const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general' };
 const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'general' };
 
 function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
@@ -153,19 +151,18 @@ function render(bots: Bot[], chats: BotChat[] = [], Section = BotsSection): stri
   return renderToStaticMarkup(<Section />);
 }
 
-describe('Bot 分区：小助理没选工作区的提示', () => {
-  it('小助理没有工作区时只在它的行上提示；自建 Bot 没有工作区不提示', () => {
+describe('Bot 分区：统一显示与菜单', () => {
+  it('不显示「内置」或「未选工作区」提示，更多菜单不含「群」入口', () => {
     const html = render([assistant, custom]);
-    expect(html.split(HINT)).toHaveLength(2);
-    expect(html.indexOf(HINT)).toBeGreaterThan(html.indexOf('小助理'));
-    expect(html.indexOf(HINT)).toBeLessThan(html.indexOf('Reviewer'));
+    expect(html).not.toContain(translatorOf('zh-CN')('bots.builtin'));
+    expect(html).not.toContain('未选工作区');
+    expect(
+      data.menuHandlers.some((item) => item.label === translatorOf('zh-CN')('bots.edit'))
+    ).toBe(true);
+    expect(data.menuHandlers.some((item) => item.label === '群')).toBe(false);
   });
 
-  it('小助理选了工作区后不再提示', () => {
-    expect(render([{ ...assistant, workspaceId: 'ws' }, custom])).not.toContain(HINT);
-  });
-
-  it('独立 Bot（hidden 工作区或尚无 workspaceId 的旧自建 Bot）副标题显示「独立」，不显示私有目录名', () => {
+  it('独立 Bot（hidden 工作区或尚无 workspaceId）副标题显示「独立」，不显示私有目录名', () => {
     expect(render([custom])).toContain('通用 · 独立');
     data.workspaces = [
       { id: 'ws', name: 'repo' },
@@ -187,15 +184,16 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
     expect(html).toContain('定时任务…');
   });
 
-  it('开启群里点名后自建 Bot 副标题显示「可在群里点名」，未开启与小助理不显示', () => {
+  it('开启「允许在群聊里使用」后任意 Bot 副标题显示「可用于群聊」，未开启不显示', () => {
     const normalHtml = render([assistant, custom]);
-    expect(normalHtml).not.toContain('可在群里点名');
+    expect(normalHtml).not.toContain('可用于群聊');
 
     const enabledHtml = render([
-      { ...assistant, workspaceId: 'ws' },
+      { ...assistant, workspaceId: 'ws', groups: true },
       { ...custom, groups: true },
     ]);
-    expect(enabledHtml).toContain('通用 · 独立 · 可在群里点名');
+    expect(enabledHtml).toContain('通用 · repo · 可用于群聊');
+    expect(enabledHtml).toContain('通用 · 独立 · 可用于群聊');
   });
 
   it('每个 Bot 的更多菜单都包含「资料文件夹」并触发 openKnowledge(botId)', () => {

@@ -25,6 +25,7 @@ function fakeService() {
     create: vi.fn(async () => ({ ok: true })),
     update: vi.fn(async () => ({ ok: true })),
     remove: vi.fn(async () => ({ ok: true })),
+    setDefault: vi.fn(async () => ({ ok: true })),
     allowCandidate: vi.fn(async () => ({ ok: true })),
     ignoreCandidate: vi.fn(async () => ({ ok: true })),
     setChatActive: vi.fn(async () => ({ ok: true })),
@@ -133,6 +134,10 @@ describe('bots IPC', () => {
     });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
+    await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1' });
+    expect(service.setDefault).toHaveBeenCalledWith('bot-1');
+    await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: null });
+    expect(service.setDefault).toHaveBeenCalledWith(null);
     await invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g', active: false });
     expect(service.setChatActive).toHaveBeenCalledWith({
       pluginId: 'p',
@@ -280,6 +285,15 @@ describe('bots IPC', () => {
       ],
       [IPC_CHANNELS.BOTS_REMOVE, 'bot-1'],
       [IPC_CHANNELS.BOTS_REMOVE, { id: 'a/b' }],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, undefined],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, null],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, {}],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, 'bot-1'],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: '' }],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: '../bad' }],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 123 }],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1', extra: 1 }],
+      [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: null, extra: 1 }],
       [IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g' }],
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
