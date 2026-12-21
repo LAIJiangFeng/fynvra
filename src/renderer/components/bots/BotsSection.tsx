@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Clock,
   Ellipsis,
+  FolderOpen,
   MessageSquarePlus,
   Pencil,
   Plus,
@@ -210,6 +211,12 @@ function BotItem({
     void useBotsStore.getState().refresh();
   };
 
+  // 打开当前 Bot 的资料文件夹（不存在时由主进程自动创建）
+  const openKnowledge = async () => {
+    const result = await callBots((api) => api.openKnowledge(bot.id));
+    if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
+  };
+
   const subtitle = [
     roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
     workspaceLabel,
@@ -279,6 +286,10 @@ function BotItem({
             <DropdownMenuItem onClick={onEdit}>
               <Pencil />
               {t('bots.edit')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void openKnowledge()}>
+              <FolderOpen />
+              {t('bots.knowledgeFolder')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onSchedules}>
               <Clock />

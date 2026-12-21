@@ -1614,6 +1614,13 @@ describe('独立 Bot（私有工作区）', () => {
       ok: true,
       session: { workspaceId: legacyWs?.id },
     });
+
+    // 6. prepareKnowledgeDir：确认 Bot 存在并懒创建资料文件夹，不存在时报错
+    const knownDir = await botService.prepareKnowledgeDir('assistant');
+    expect(knownDir).toEqual({ ok: true, path: join(botsDir, 'assistant', 'knowledge') });
+    expect(existsSync(join(botsDir, 'assistant', 'knowledge'))).toBe(true);
+    expect(await botService.prepareKnowledgeDir('nonexistent')).toMatchObject({ ok: false });
+
     settings.flush();
   });
 

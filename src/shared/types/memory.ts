@@ -1,3 +1,4 @@
+import { isValidBotId } from '@fynvra/core';
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
 
@@ -101,9 +102,30 @@ function strictRecord(raw: unknown, allowed: readonly string[]): Record<string, 
   return Object.keys(record).every((key) => allowed.includes(key)) ? record : null;
 }
 
+/** 记忆作用域 prefix：指向指定 Bot 的私有工作区 */
+export const BOT_MEMORY_SCOPE_PREFIX = 'bot:';
+
+export function botMemoryScopeId(botId: string): string {
+  return `${BOT_MEMORY_SCOPE_PREFIX}${botId}`;
+}
+
+export function parseBotMemoryScopeId(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.startsWith(BOT_MEMORY_SCOPE_PREFIX)) return null;
+  const botId = raw.slice(BOT_MEMORY_SCOPE_PREFIX.length);
+  return isValidBotId(botId) ? botId : null;
+}
+
+/** 记忆 IPC 的作用域标识：普通工作区 id，或 `bot:<botId>` */
+export function parseMemoryScopeId(raw: unknown): string | null {
+  const workspaceId = parseWorkspaceId(raw);
+  if (workspaceId) return workspaceId;
+  const botId = parseBotMemoryScopeId(raw);
+  return botId ? botMemoryScopeId(botId) : null;
+}
+
 export function parseMemoryListInput(raw: unknown): MemoryListInput | null {
   const record = strictRecord(raw, ['workspaceId']);
-  const workspaceId = parseWorkspaceId(record?.workspaceId);
+  const workspaceId = parseMemoryScopeId(record?.workspaceId);
   return workspaceId ? { workspaceId } : null;
 }
 
@@ -114,7 +136,7 @@ export function parseMemoryClearInput(raw: unknown): MemoryClearInput | null {
 export function parseMemoryCreateInput(raw: unknown): MemoryCreateInput | null {
   const record = strictRecord(raw, ['workspaceId', 'category', 'content']);
   if (!record) return null;
-  const workspaceId = parseWorkspaceId(record.workspaceId);
+  const workspaceId = parseMemoryScopeId(record.workspaceId);
   const content = parseMemoryContent(record.content);
   if (!workspaceId || !content || !isMemoryCategory(record.category)) return null;
   return { workspaceId, category: record.category, content };
@@ -131,7 +153,7 @@ export function parseMemoryUpdateInput(raw: unknown): MemoryUpdateInput | null {
     'status',
   ]);
   if (!record) return null;
-  const workspaceId = parseWorkspaceId(record.workspaceId);
+  const workspaceId = parseMemoryScopeId(record.workspaceId);
   if (!workspaceId || !isMemoryId(record.id)) return null;
   const input: MemoryUpdateInput = { workspaceId, id: record.id };
   if (record.content !== undefined) {
@@ -156,7 +178,7 @@ export function parseMemoryUpdateInput(raw: unknown): MemoryUpdateInput | null {
 
 export function parseMemoryRemoveInput(raw: unknown): MemoryRemoveInput | null {
   const record = strictRecord(raw, ['workspaceId', 'id']);
-  const workspaceId = parseWorkspaceId(record?.workspaceId);
+  const workspaceId = parseMemoryScopeId(record?.workspaceId);
   if (!workspaceId || !isMemoryId(record?.id)) return null;
   return { workspaceId, id: record.id as number };
 }

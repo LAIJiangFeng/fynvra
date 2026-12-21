@@ -1,6 +1,7 @@
 // Bot 服务（ARCHITECTURE §7.17）：自建 Bot 与内置小助理的增删改、群管理、桌面会话，
 // 以及群消息路由（按点名路由到自建 Bot 或回退内置小助理，全局串行队列 → 群会话 → 出站过滤 → bots.reply）。
 import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import {
   ASSISTANT_ROLE_ID,
   type Bot,
@@ -28,6 +29,7 @@ import type { AgentHostService } from '../agentHost/agentHost';
 import { loadAttachments } from '../channels/attachments';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
+import { ensureBotKnowledgeDir } from './knowledge';
 import {
   PRECHECK_MAX_TOKENS,
   PRECHECK_SYSTEM_PROMPT,
@@ -51,6 +53,8 @@ type SessionRecord = Pick<
 
 export interface BotServiceDeps {
   store: BotStore;
+  /** `<userData>/bots` 根目录；缺省时由 `store.filePath` 推导 */
+  botsDir?: string;
   agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
@@ -84,7 +88,10 @@ export interface BotServiceDeps {
 
 export interface BotService {
   load(): Promise<void>;
+  get(id: string): Promise<Bot | undefined>;
   view(): Promise<BotsView>;
+  /** 确认 Bot 存在并创建其资料文件夹，返回文件夹绝对路径 */
+  prepareKnowledgeDir(id: string): Promise<IpcResult<{ path: string }>>;
   create(input: BotCreateInput): Promise<IpcResult<{ bot: Bot }>>;
   /** 内置小助理也能改名称、角色、工作区 */
   update(input: BotUpdateInput): Promise<IpcResult<{ bot: Bot }>>;
@@ -195,6 +202,8 @@ function matchGroupBot(bots: readonly Bot[], rawText: string): { bot: Bot; text:
 
 export function createBotService(deps: BotServiceDeps): BotService {
   const { store, agentHost } = deps;
+  const botsDir =
+    deps.botsDir ?? (store.filePath ? join(dirname(store.filePath), 'bots') : undefined);
   const log = deps.log ?? ((message: string) => console.warn(`[bots] ${message}`));
   const newId = deps.newId ?? (() => `bot-${randomUUID()}`);
   const now = deps.now ?? Date.now;
@@ -555,6 +564,22 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   return {
     load: () => store.load(),
+    async get(id) {
+      await store.load();
+      return store.data().bots.find((bot) => bot.id === id);
+    },
+    async prepareKnowledgeDir(id) {
+      await store.load();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (!botsDir)
+        return fail(translate('bots.knowledgeOpenFailed', { error: 'bots directory unavailable' }));
+      try {
+        return { ok: true, path: await ensureBotKnowledgeDir(botsDir, bot.id) };
+      } catch (reason) {
+        return fail(translate('bots.knowledgeOpenFailed', { error: errorMessage(reason) }));
+      }
+    },
     async view() {
       await store.load();
       const data = store.data();

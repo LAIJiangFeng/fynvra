@@ -405,6 +405,8 @@ export const IPC_CHANNELS = {
   BOTS_OPEN_SESSION: 'bots:open-session',
   /** `{ id }` → `{ session }`：新建桌面会话 */
   BOTS_NEW_SESSION: 'bots:new-session',
+  /** `{ id }`：确保 Bot 的资料文件夹存在并用系统文件管理器打开 */
+  BOTS_OPEN_KNOWLEDGE: 'bots:open-knowledge',
   /** `{ botId? }` → `{ schedules }`：列出指定 Bot 或全部定时任务 */
   BOTS_SCHEDULES_LIST: 'bots:schedules-list',
   /** `{ id?, botId, name, prompt, when, deliver, enabled }` → `{ schedule }`：新建或修改定时任务 */

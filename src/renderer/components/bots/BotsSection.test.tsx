@@ -1,6 +1,7 @@
 import type { Bot, BotChat } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translatorOf } from '../../i18n';
@@ -17,8 +18,10 @@ const data = vi.hoisted(() => ({
   lists: {} as Record<string, SessionSummary[]>,
   botIds: null as ReadonlySet<string> | null,
   loadSessions: vi.fn(async (_workspaceId: string) => {}),
+  openKnowledge: vi.fn(async (_id: string) => ({ ok: true as const })),
   rows: [] as Row[],
   owns: null as ((sessionId: string) => boolean) | null,
+  menuHandlers: [] as Array<{ label: string; onClick?: () => void }>,
 }));
 // 服务端渲染不跑 effect：改成渲染时就地执行，用来验证展开 Bot 时的补加载
 vi.mock('react', async (importOriginal) => {
@@ -44,7 +47,32 @@ vi.mock('@/stores/bots', () => {
   });
   const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
   useBotsStore.getState = state;
-  return { useBotsStore, callBots: vi.fn(), startBotSession: vi.fn(async () => true) };
+  return {
+    useBotsStore,
+    callBots: (call: (api: { openKnowledge: typeof data.openKnowledge }) => Promise<unknown>) =>
+      call({ openKnowledge: data.openKnowledge }),
+    startBotSession: vi.fn(async () => true),
+  };
+});
+vi.mock('@/components/ui/dropdown-menu', async () => {
+  const { createElement } = await import('react');
+  type Props = { children?: ReactNode; onClick?: () => void };
+  return {
+    DropdownMenu: ({ children }: Props) => createElement('div', null, children),
+    DropdownMenuTrigger: ({ children }: Props) =>
+      createElement('button', { type: 'button' }, children),
+    DropdownMenuContent: ({ children }: Props) => createElement('ul', null, children),
+    DropdownMenuItem: ({ children, onClick }: Props) => {
+      const label = Array.isArray(children)
+        ? children.filter((item) => typeof item === 'string').join('')
+        : typeof children === 'string'
+          ? children
+          : '';
+      data.menuHandlers.push({ label, onClick });
+      return createElement('li', { role: 'menuitem' }, children);
+    },
+    DropdownMenuSeparator: () => null,
+  };
 });
 vi.mock('@/stores/roles', () => {
   const state = { roles: [{ id: 'general', name: '通用' }], loaded: true };
@@ -71,19 +99,6 @@ vi.mock('@/stores/sessions', () => {
     select(state());
   useSessionsStore.getState = state;
   return { useSessionsStore, selectStatusOf: () => () => 'idle' };
-});
-vi.mock('@/components/ui/dropdown-menu', async () => {
-  const { createElement } = await import('react');
-  const pass = ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children);
-  return {
-    DropdownMenu: pass,
-    DropdownMenuTrigger: pass,
-    DropdownMenuContent: pass,
-    DropdownMenuItem: ({ children }: { children?: React.ReactNode }) =>
-      createElement('div', { role: 'menuitem' }, children),
-    DropdownMenuSeparator: () => null,
-  };
 });
 vi.mock('@/components/chat/SessionList', () => ({
   SessionRow: (props: Row) => {
@@ -126,8 +141,10 @@ beforeEach(() => {
   data.lists = {};
   data.botIds = null;
   data.loadSessions.mockClear();
+  data.openKnowledge.mockClear();
   data.rows = [];
   data.owns = null;
+  data.menuHandlers = [];
 });
 
 function render(bots: Bot[], chats: BotChat[] = [], Section = BotsSection): string {
@@ -178,6 +195,17 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
       { ...custom, groups: true },
     ]);
     expect(enabledHtml).toContain('通用 · 独立 · 可在群里点名');
+  });
+
+  it('每个 Bot 的更多菜单都包含「资料文件夹」并触发 openKnowledge(botId)', () => {
+    const label = translatorOf('zh-CN')('bots.knowledgeFolder');
+    const html = render([assistant, custom]);
+    expect(html.split(label)).toHaveLength(3);
+    const items = data.menuHandlers.filter((item) => item.label === label);
+    expect(items).toHaveLength(2);
+    items[0]?.onClick?.();
+    items[1]?.onClick?.();
+    expect(data.openKnowledge.mock.calls).toEqual([['assistant'], ['b1']]);
   });
 });
 

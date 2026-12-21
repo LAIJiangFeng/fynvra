@@ -1,6 +1,7 @@
 import { errorMessage } from '@shared/guards';
 import type { IpcResult } from '@shared/types/ipc';
 import {
+  botMemoryScopeId,
   isMemoryCategory,
   MEMORY_CATEGORIES,
   MEMORY_CONTENT_MAX,
@@ -9,6 +10,7 @@ import {
   type MemoryCategory,
   type MemoryListView,
   type MemoryView,
+  parseBotMemoryScopeId,
 } from '@shared/types/memory';
 import type { MemoryPreferences } from '@shared/types/settings';
 import {
@@ -48,6 +50,7 @@ import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
+import { useBotsStore } from '@/stores/bots';
 import { useGeneralPreferencesStore } from '@/stores/settings';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import {
@@ -182,12 +185,15 @@ const MEMORY_PAGE_SIZE = 10;
 
 type Editing = { kind: 'add' } | { kind: 'edit'; memory: MemoryView } | null;
 
+const EMPTY_BOTS: readonly { id: string; name: string }[] = [];
+
 function ListSection() {
   const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
   const workspaces = useMemo(
     () => allWorkspaces.filter((workspace) => !workspace.hidden),
     [allWorkspaces]
   );
+  const bots = useBotsStore((state) => state.view?.bots) ?? EMPTY_BOTS;
   const selectedId = useWorkspacesStore((state) => state.selectedId);
   const enabled = useGeneralPreferencesStore((state) => state.memory.enabled);
   const t = useT();
@@ -199,17 +205,34 @@ function ListSection() {
   const [editing, setEditing] = useState<Editing>(null);
   const activeWorkspace = useRef<string | null>(null);
   const request = useRef(0);
-  // 默认选当前可见工作区；选过的工作区被移除或当前为独立 Bot 隐藏工作区时退回
+  const scopeItems = useMemo(
+    () => [
+      ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+      ...bots.map((bot) => ({
+        value: botMemoryScopeId(bot.id),
+        label: t('settings.memory.botScope', { name: bot.name }),
+      })),
+    ],
+    [workspaces, bots, t]
+  );
+  // 默认选当前可见工作区；选过的作用域被移除或当前为独立 Bot 隐藏工作区时退回
   const workspaceId =
-    (picked && workspaces.some((workspace) => workspace.id === picked) ? picked : null) ??
+    (picked && scopeItems.some((item) => item.value === picked) ? picked : null) ??
     (selectedId && workspaces.some((workspace) => workspace.id === selectedId)
       ? selectedId
       : null) ??
-    workspaces[0]?.id ??
+    scopeItems[0]?.value ??
     null;
   const nameOf = useCallback(
-    (wid: string) => allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
-    [allWorkspaces]
+    (wid: string) => {
+      const botId = parseBotMemoryScopeId(wid);
+      if (botId) {
+        const bot = bots.find((item) => item.id === botId);
+        return bot ? t('settings.memory.botScope', { name: bot.name }) : wid;
+      }
+      return allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid;
+    },
+    [allWorkspaces, bots, t]
   );
 
   const load = useCallback(async (wid: string) => {
@@ -281,10 +304,6 @@ function ListSection() {
     if (ok) await run(() => memoryApi.remove({ workspaceId, id: memory.id }));
   };
 
-  const workspaceItems = workspaces.map((workspace) => ({
-    value: workspace.id,
-    label: workspace.name,
-  }));
   const ordered = groupMemories(list?.memories ?? []).flatMap(({ items }) => items);
   const pages = Math.max(1, Math.ceil(ordered.length / MEMORY_PAGE_SIZE));
   const currentPage = Math.min(page, pages);
@@ -299,7 +318,7 @@ function ListSection() {
       actions={
         <>
           <Select
-            items={workspaceItems}
+            items={scopeItems}
             value={workspaceId}
             onValueChange={(next) => {
               if (typeof next === 'string') setPicked(next);
@@ -307,14 +326,14 @@ function ListSection() {
           >
             <SelectTrigger
               id={`${id}-workspace`}
-              aria-label={t('settings.memory.workspace')}
+              aria-label={t('settings.memory.scope')}
               size="sm"
               className="w-48"
             >
               <SelectValue placeholder={t('settings.memory.noWorkspace')} />
             </SelectTrigger>
             <SelectContent>
-              {workspaceItems.map((item) => (
+              {scopeItems.map((item) => (
                 <SelectItem key={item.value} value={item.value}>
                   {item.label}
                 </SelectItem>

@@ -1,10 +1,14 @@
 import { MAX_BOT_AVATAR_DATA_URL_CHARS } from '@fynvra/core';
+import type { IpcResult } from '@shared/types/ipc';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
 import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn() },
+  shell: { openPath: vi.fn(async () => '') },
+}));
 
 const { createBotHandlers } = await import('./bots');
 
@@ -20,6 +24,12 @@ function fakeService() {
     removeChat: vi.fn(async () => ({ ok: true })),
     openSession: vi.fn(async () => ({ ok: true })),
     newSession: vi.fn(async () => ({ ok: true })),
+    prepareKnowledgeDir: vi.fn(
+      async (): Promise<IpcResult<{ path: string }>> => ({
+        ok: true,
+        path: '/userData/bots/assistant/knowledge',
+      })
+    ),
   };
 }
 
@@ -32,16 +42,18 @@ function fakeScheduler() {
   };
 }
 
-function setup() {
+function setup(openPath: (target: string) => Promise<string> = vi.fn(async () => '')) {
   const service = fakeService();
   const scheduler = fakeScheduler();
   const handlers = createBotHandlers(
     () => service as unknown as BotService,
-    () => scheduler as unknown as BotScheduler
+    () => scheduler as unknown as BotScheduler,
+    openPath
   );
   return {
     service,
     scheduler,
+    openPath,
     invoke: (channel: string, raw?: unknown) => handlers[channel]?.(raw),
   };
 }
@@ -115,6 +127,9 @@ describe('bots IPC', () => {
     expect(service.allowCandidate).toHaveBeenCalledWith({ pluginId: 'p', chatId: 'g' });
     await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
     expect(service.openSession).toHaveBeenCalledWith('assistant');
+    const openKnowledge = await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant' });
+    expect(openKnowledge).toEqual({ ok: true });
+    expect(service.prepareKnowledgeDir).toHaveBeenCalledWith('assistant');
 
     expect(await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST)).toEqual({ ok: true, schedules: [] });
     expect(scheduler.list).toHaveBeenLastCalledWith(undefined);
@@ -141,6 +156,27 @@ describe('bots IPC', () => {
     expect(scheduler.remove).toHaveBeenCalledWith('sched-1');
     await invoke(IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id: 'sched-1' });
     expect(scheduler.runNow).toHaveBeenCalledWith('sched-1');
+  });
+
+  it('open-knowledge：校验失败/Bot 不存在/文件管理器失败时返回错误', async () => {
+    const openPath = vi.fn(async () => '');
+    const { service, invoke } = setup(openPath);
+    service.prepareKnowledgeDir.mockResolvedValueOnce({
+      ok: false as never,
+      error: 'Bot 不存在',
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'missing' })).toEqual({
+      ok: false,
+      error: 'Bot 不存在',
+    });
+    expect(openPath).not.toHaveBeenCalled();
+
+    openPath.mockResolvedValueOnce('Access denied');
+    expect(await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Access denied'),
+    });
+    expect(openPath).toHaveBeenCalledWith('/userData/bots/assistant/knowledge');
   });
 
   it('拒绝多余键、非法值与空改动，不调服务', async () => {
@@ -207,6 +243,9 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
       [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
+      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, 'assistant'],
+      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: '../evil' }],
+      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant', extra: 1 }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'a/b' }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1', extra: 1 }],
       [

@@ -237,6 +237,92 @@ describe('approval gate: group profile', () => {
     );
   });
 
+  it('Bot 资料文件夹在 userData 下：群会话只可读该目录，不能写入，也不能读 userData 的其他路径', async () => {
+    const knowledgeDir = path.join(userData, 'bots', 'b1', 'knowledge');
+    const otherKnowledgeDir = path.join(userData, 'bots', 'b2', 'knowledge');
+    fs.mkdirSync(knowledgeDir, { recursive: true });
+    fs.mkdirSync(otherKnowledgeDir, { recursive: true });
+    fs.writeFileSync(path.join(knowledgeDir, 'guide.md'), '# guide');
+    fs.writeFileSync(path.join(otherKnowledgeDir, 'other.md'), '# b2 secret');
+    fs.writeFileSync(path.join(userData, 'settings.json'), '{"secret":1}');
+    fs.writeFileSync(path.join(userData, 'bots.json'), '{"bots":[]}');
+
+    for (const sessionCwd of [cwd, path.join(userData, 'bots', 'b1')]) {
+      const request = vi.fn<ApprovalRequestFn>(async () => 'allow');
+      const gate = createApprovalGate({
+        mode: 'full',
+        request,
+        confirmProtected: () => false,
+        profile: () => 'group',
+        cwd: sessionCwd,
+        group: {
+          sensitivePaths: [userData, agentDir, sshDir()],
+          readableRoots: [skillDir, attachments, knowledgeDir],
+        },
+      });
+      const check = (toolName: string, input: unknown) =>
+        gate.check({ toolCallId: 'c', toolName, input });
+
+      // 1. 允许读取、列目录、搜索资料文件夹
+      expect(await check('read', { path: path.join(knowledgeDir, 'guide.md') })).toBeUndefined();
+      expect(await check('ls', { path: knowledgeDir })).toBeUndefined();
+      expect(await check('grep', { path: knowledgeDir, pattern: 'guide' })).toBeUndefined();
+      expect(
+        await check('bash', {
+          command: `cat "${path.join(knowledgeDir, 'guide.md').replace(/\\/g, '/')}"`,
+        })
+      ).toBeUndefined();
+
+      // 2. 禁止写入或修改资料文件夹
+      expect(
+        (await check('write', { path: path.join(knowledgeDir, 'guide.md'), content: 'x' }))?.reason
+      ).toBeDefined();
+      expect(
+        (
+          await check('edit', {
+            path: path.join(knowledgeDir, 'guide.md'),
+            oldText: '# guide',
+            newText: 'x',
+          })
+        )?.reason
+      ).toBeDefined();
+      expect(
+        (
+          await check('bash', {
+            command: `echo x > "${path.join(knowledgeDir, 'new.md').replace(/\\/g, '/')}"`,
+          })
+        )?.reason
+      ).toBeDefined();
+
+      // 独立 Bot 自己的私有目录（knowledge 之外）仍可正常写入
+      if (sessionCwd !== cwd) {
+        expect(await check('write', { path: 'note.txt', content: 'ok' })).toBeUndefined();
+      }
+
+      // 3. 禁止读取 userData 下的其他文件（含其他 Bot 的资料目录）或借助 .. 逃逸
+      expect(
+        (await check('read', { path: path.join(otherKnowledgeDir, 'other.md') }))?.reason
+      ).toContain('sensitive');
+      expect(
+        (await check('read', { path: path.join(userData, 'settings.json') }))?.reason
+      ).toContain('sensitive');
+      expect((await check('read', { path: path.join(userData, 'bots.json') }))?.reason).toContain(
+        'sensitive'
+      );
+      expect(
+        (await check('read', { path: path.join(knowledgeDir, '..', '..', '..', 'settings.json') }))
+          ?.reason
+      ).toContain('sensitive');
+      expect(
+        (
+          await check('bash', {
+            command: `cat "${path.join(userData, 'settings.json').replace(/\\/g, '/')}"`,
+          })
+        )?.reason
+      ).toContain('credentials');
+    }
+  });
+
   it('没有护栏参数时一律拒绝（fail-closed）', async () => {
     const env = setup('full', false, false);
     expect((await env.check(...bash('pnpm test')))?.reason).toContain('not configured');
