@@ -536,7 +536,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     scheduleAlreadyRunning: 'This schedule is already running',
     scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',
     groupNameConflict:
-      'This name conflicts with the built-in assistant or another bot enabled for groups; rename it first',
+      'Another Bot enabled for group mentions is also named "{name}"; rename it before saving',
     replyNeedTask: 'Please write what you want the Bot to do after its name',
     replyBotRemoved: 'This Bot has been deleted and cannot handle this message',
     replyBotGroupsDisabled:

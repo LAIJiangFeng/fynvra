@@ -8,7 +8,6 @@ import {
   type BotAvatar,
   type BotChat,
   type BotsData,
-  DEFAULT_ASSISTANT_NAME,
   defaultAssistantBot,
   isBotAvatarDataUrl,
   MAX_BOT_CANDIDATES,
@@ -146,23 +145,24 @@ const withBotPrefix = (botName: string | undefined, text: string) =>
   botName ? `【${botName}】${text}` : text;
 
 /** 并发写入时发现重名，用于中止 mutate 写盘并返回可读提示 */
-class GroupNameConflictError extends Error {}
+class GroupNameConflictError extends Error {
+  constructor(readonly conflictName: string) {
+    super(conflictName);
+  }
+}
 
-/** 判断候选 Bot 是否与内置小助理或其他开启了 groups 的 Bot 重名 */
-function hasGroupNameConflict(
+/** 查找与候选 Bot 重名的其他开启了 groups 的自建 Bot；内置小助理或未开启 groups 时不参与检查 */
+function findGroupNameConflict(
   data: Readonly<BotsData>,
   candidate: { id?: string; name: string; builtin: boolean; groups: boolean }
-): boolean {
-  if (!candidate.builtin && !candidate.groups) return false;
+): Bot | undefined {
+  if (candidate.builtin || !candidate.groups) return undefined;
   const key = groupNameKey(candidate.name);
-  const assistant = data.bots.find((bot) => bot.builtin);
-  if (!candidate.builtin && !assistant && key === groupNameKey(DEFAULT_ASSISTANT_NAME)) {
-    return true;
-  }
-  return data.bots.some(
+  return data.bots.find(
     (other) =>
       other.id !== candidate.id &&
-      (other.builtin === true || other.groups === true) &&
+      !other.builtin &&
+      other.groups === true &&
       groupNameKey(other.name) === key
   );
 }
@@ -231,7 +231,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       });
     } catch (error) {
       if (error instanceof GroupNameConflictError) {
-        return fail(translate('bots.groupNameConflict'));
+        return fail(translate('bots.groupNameConflict', { name: error.conflictName }));
       }
       return fail(translate('bots.saveFailed', { error: errorMessage(error) }));
     }
@@ -610,8 +610,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
     async create(input) {
       await store.load();
       const groups = input.groups === true;
-      if (hasGroupNameConflict(store.data(), { name: input.name, builtin: false, groups })) {
-        return fail(translate('bots.groupNameConflict'));
+      const conflict = findGroupNameConflict(store.data(), {
+        name: input.name,
+        builtin: false,
+        groups,
+      });
+      if (conflict) {
+        return fail(translate('bots.groupNameConflict', { name: conflict.name }));
       }
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
@@ -640,8 +645,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(groups ? { groups: true as const } : {}),
       };
       const saved = await save((data) => {
-        if (hasGroupNameConflict(data, { name: bot.name, builtin: false, groups })) {
-          throw new GroupNameConflictError();
+        const latestConflict = findGroupNameConflict(data, {
+          name: bot.name,
+          builtin: false,
+          groups,
+        });
+        if (latestConflict) {
+          throw new GroupNameConflictError(latestConflict.name);
         }
         return { ...data, bots: [...data.bots, bot] };
       });
@@ -659,16 +669,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
       }
       const nextName = input.name ?? current.name;
       const nextGroups = current.builtin ? false : (input.groups ?? current.groups === true);
-      if (
-        (current.builtin ? input.name !== undefined : nextGroups) &&
-        hasGroupNameConflict(store.data(), {
-          id: current.id,
-          name: nextName,
-          builtin: current.builtin === true,
-          groups: nextGroups,
-        })
-      ) {
-        return fail(translate('bots.groupNameConflict'));
+      const conflict = findGroupNameConflict(store.data(), {
+        id: current.id,
+        name: nextName,
+        builtin: current.builtin === true,
+        groups: nextGroups,
+      });
+      if (conflict) {
+        return fail(translate('bots.groupNameConflict', { name: conflict.name }));
       }
       const error = await checkRefs(input.roleId, input.workspaceId);
       if (error) return fail(error);
@@ -706,16 +714,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(nextGroups ? { groups: true as const } : {}),
       };
       const saved = await save((data) => {
-        if (
-          (current.builtin ? input.name !== undefined : nextGroups) &&
-          hasGroupNameConflict(data, {
-            id: bot.id,
-            name: bot.name,
-            builtin: current.builtin === true,
-            groups: nextGroups,
-          })
-        ) {
-          throw new GroupNameConflictError();
+        const latestConflict = findGroupNameConflict(data, {
+          id: bot.id,
+          name: bot.name,
+          builtin: current.builtin === true,
+          groups: nextGroups,
+        });
+        if (latestConflict) {
+          throw new GroupNameConflictError(latestConflict.name);
         }
         return {
           ...data,
