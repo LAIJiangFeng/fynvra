@@ -1,5 +1,5 @@
 import { sidebarOpenOf } from '@shared/types/settings';
-import { botIdOfSession } from '@/components/bots/botView';
+import { botIdOfSession, botIdsOf, workspaceSessions } from '@/components/bots/botView';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { startBotSession, useBotsStore } from '@/stores/bots';
 import { findSession, useSessionsStore } from '@/stores/sessions';
@@ -24,8 +24,9 @@ function cycleSession(direction: 1 | -1): void {
   const { workspaceId, sessionsByWorkspace, activeSessionId, selectSession } =
     useSessionsStore.getState();
   if (!workspaceId) return;
+  const botIds = botIdsOf(useBotsStore.getState());
   const shown = filterSessionsByTitle(
-    sessionsByWorkspace[workspaceId] ?? [],
+    workspaceSessions(sessionsByWorkspace[workspaceId] ?? [], botIds),
     searchOf(useSessionSearchStore.getState(), workspaceId).query
   );
   const next = cycleSessionId(

@@ -1065,8 +1065,7 @@ export const en: MessagesShape<typeof zhCN> = {
       listTitle: 'Memories',
       scope: 'Scope',
       workspace: 'Workspace',
-      botScope: 'Bot: {name}',
-      noWorkspace: 'No workspaces or bots yet',
+      noWorkspace: 'No workspaces yet',
       clear: 'Clear',
       sharedWith: 'Shared with {names}',
       namesSeparator: ', ',
@@ -2180,8 +2179,6 @@ export const en: MessagesShape<typeof zhCN> = {
     dedicatedWorkspace:
       'Bind the assistant to a dedicated workspace (for example a separate clone): group sessions change files in the workspace directly',
     groupsMention: 'Allow mentioning by name in group chats',
-    groupsMentionHint:
-      'In a group connected via a connector plugin, write the Bot name right after @bot, e.g. "@bot <name> help me…"; allow the group first in the assistant\'s Groups panel',
     groupsMentionBadge: 'Group mentions',
     form: {
       createTitle: 'New bot',
@@ -2232,13 +2229,6 @@ export const en: MessagesShape<typeof zhCN> = {
       typeGroup: 'Group',
       typeP2p: 'Direct chat',
       lastSeen: 'Last seen: {time}',
-    },
-    useFor: {
-      button: 'Use for bot',
-      noBots: 'No bots yet',
-      current: 'Current',
-      done: '"{bot}" now uses role "{role}"',
-      failed: 'Failed to set the bot role',
     },
     schedules: {
       menu: 'Schedules…',

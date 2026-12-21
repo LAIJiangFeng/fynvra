@@ -20,6 +20,18 @@ export function knownBotIds(bots: readonly Bot[] | null): ReadonlySet<string> | 
   return bots ? new Set(bots.map((bot) => bot.id)) : null;
 }
 
+/** 从 Bots store 状态推导仍存在的 Bot id；未加载为 null，加载失败按空集处理 */
+export function botIdsOf(state: {
+  view: { bots: readonly Pick<Bot, 'id'>[] } | null;
+  error?: string | null;
+}): ReadonlySet<string> | null {
+  return state.view
+    ? new Set(state.view.bots.map((bot) => bot.id))
+    : state.error
+      ? new Set()
+      : null;
+}
+
 /** 会话归 Bot 分区显示：带 bot，且该 Bot 还在（Bot 已删的会话回到工作区列表） */
 export function ownedByBot(
   session: Pick<SessionSummary, 'bot'>,
@@ -76,11 +88,6 @@ export function groupChatTitle(
 /** 内置小助理不能删 */
 export function canRemoveBot(bot: Pick<Bot, 'builtin'>): boolean {
   return bot.builtin !== true;
-}
-
-/** 「用于 Bot」：已经用着这个角色的 Bot 不用再设 */
-export function canApplyRole(bot: Pick<Bot, 'roleId'>, roleId: string): boolean {
-  return bot.roleId !== roleId;
 }
 
 /** 新建 / 编辑表单；workspaceId 空字符串表示没选 */

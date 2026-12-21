@@ -1,5 +1,3 @@
-import type { Bot } from '@fynvra/core';
-import type { BotsView } from '@shared/types/bots';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +17,6 @@ const data = vi.hoisted(() => {
   return {
     workspaces: [] as Array<{ id: string; name: string; hidden?: true }>,
     selectedId: null as string | null,
-    view: null as BotsView | null,
     selectProps: null as {
       value: string | null;
       items: Array<{ value: string; label: string }>;
@@ -46,12 +43,6 @@ vi.mock('@/stores/workspaces', () => {
     select(state());
   useWorkspacesStore.getState = state;
   return { useWorkspacesStore };
-});
-vi.mock('@/stores/bots', () => {
-  const state = () => ({ view: data.view });
-  const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
-  useBotsStore.getState = state;
-  return { useBotsStore };
 });
 vi.mock('@/components/ui/select', async () => {
   const { createElement } = await import('react');
@@ -83,56 +74,40 @@ vi.mock('@/components/ui/select', async () => {
 
 const { MemorySettings } = await import('./MemorySettings');
 
-const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general', builtin: true };
-const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'general' };
-
 beforeEach(() => {
   data.workspaces = [];
   data.selectedId = null;
-  data.view = null;
   data.selectProps = null;
 });
 
-describe('MemorySettings：Bot 专属记忆作用域', () => {
-  it('范围列表展示可见工作区与各个「Bot：<名字>」，仍过滤 hidden 工作区', () => {
+describe('MemorySettings：记忆作用域与过滤', () => {
+  it('范围列表只展示可见工作区，过滤 hidden 工作区且不列 Bot', () => {
     data.workspaces = [
       { id: 'ws-1', name: 'repo' },
       { id: 'ws-priv', name: 'secret-private-ws', hidden: true },
     ];
     data.selectedId = 'ws-1';
-    data.view = { bots: [assistant, custom], chats: [], candidates: [], connectors: [] };
 
     const html = renderToStaticMarkup(<MemorySettings />);
     expect(data.selectProps?.value).toBe('ws-1');
-    expect(data.selectProps?.items).toEqual([
-      { value: 'ws-1', label: 'repo' },
-      { value: 'bot:assistant', label: 'Bot：小助理' },
-      { value: 'bot:b1', label: 'Bot：Reviewer' },
-    ]);
+    expect(data.selectProps?.items).toEqual([{ value: 'ws-1', label: 'repo' }]);
     expect(html).not.toContain('secret-private-ws');
-    expect(html).toContain('data-scope="bot:assistant"');
-    expect(html).toContain('Bot：Reviewer');
+    expect(html).not.toContain('data-scope="bot:');
   });
 
-  it('没有可见工作区（或当前选中了隐藏工作区）时，默认选中第一个 Bot，无作用域时才显示空提示', () => {
+  it('没有可见工作区（或当前选中了隐藏工作区）时，选中 null 并显示空提示', () => {
     data.workspaces = [{ id: 'ws-priv', name: 'secret-private-ws', hidden: true }];
     data.selectedId = 'ws-priv';
-    data.view = { bots: [assistant, custom], chats: [], candidates: [], connectors: [] };
 
     const html = renderToStaticMarkup(<MemorySettings />);
-    expect(data.selectProps?.value).toBe('bot:assistant');
-    expect(html).not.toContain('data-scope="ws-priv"');
-
-    // 既没有可见工作区也没有 Bot 时才选中 null
-    data.view = { bots: [], chats: [], candidates: [], connectors: [] };
-    renderToStaticMarkup(<MemorySettings />);
     expect(data.selectProps?.value).toBeNull();
+    expect(html).not.toContain('data-scope="ws-priv"');
+    expect(html).toContain('还没有工作区');
   });
 
   it('传入固定范围时，只显示该范围的记忆列表，不显示范围选择与全局设置', () => {
     data.workspaces = [{ id: 'ws-1', name: 'repo' }];
     data.selectedId = 'ws-1';
-    data.view = { bots: [assistant, custom], chats: [], candidates: [], connectors: [] };
 
     const html = renderToStaticMarkup(<MemorySettings scopeId="bot:b1" />);
     expect(data.selectProps).toBeNull();

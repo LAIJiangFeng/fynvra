@@ -412,19 +412,16 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
             />
           </Field>
           {!bot?.builtin && (
-            <div className="grid gap-1.5">
-              <div className="flex items-center justify-between gap-3">
-                <label htmlFor={`${id}-groups`} className="font-medium text-sm">
-                  {t('bots.groupsMention')}
-                </label>
-                <Switch
-                  id={`${id}-groups`}
-                  checked={form.groups === true}
-                  disabled={busy}
-                  onCheckedChange={(groups) => setForm((prev) => ({ ...prev, groups }))}
-                />
-              </div>
-              <p className="text-muted-foreground text-xs">{t('bots.groupsMentionHint')}</p>
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor={`${id}-groups`} className="font-medium text-sm">
+                {t('bots.groupsMention')}
+              </label>
+              <Switch
+                id={`${id}-groups`}
+                checked={form.groups === true}
+                disabled={busy}
+                onCheckedChange={(groups) => setForm((prev) => ({ ...prev, groups }))}
+              />
             </div>
           )}
           {error && (

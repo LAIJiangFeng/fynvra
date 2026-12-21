@@ -1027,8 +1027,7 @@ export const zhCN = {
       listTitle: '记忆列表',
       scope: '范围',
       workspace: '工作区',
-      botScope: 'Bot：{name}',
-      noWorkspace: '还没有工作区或 Bot',
+      noWorkspace: '还没有工作区',
       clear: '清空',
       sharedWith: '与 {names} 共用同一份记忆',
       namesSeparator: '、',
@@ -2098,8 +2097,6 @@ export const zhCN = {
     dedicatedWorkspace:
       '建议给小助理绑定一个专用工作区（例如单独 clone 一份），群会话会直接改动工作区里的文件',
     groupsMention: '允许在群聊里点名使用',
-    groupsMentionHint:
-      '在接入了连接器插件的群里 @机器人 后先写 Bot 名字，例如「@机器人 <名字> 帮我…」；群要先在小助理的「群」页允许',
     groupsMentionBadge: '可在群里点名',
     form: {
       createTitle: '新建 Bot',
@@ -2150,13 +2147,6 @@ export const zhCN = {
       typeGroup: '群聊',
       typeP2p: '私聊',
       lastSeen: '最近出现：{time}',
-    },
-    useFor: {
-      button: '用于 Bot',
-      noBots: '还没有 Bot',
-      current: '当前',
-      done: '「{bot}」已改用角色「{role}」',
-      failed: '设置 Bot 角色失败',
     },
     schedules: {
       menu: '定时任务…',

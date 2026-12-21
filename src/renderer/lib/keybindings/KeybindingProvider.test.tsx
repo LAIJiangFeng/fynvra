@@ -17,6 +17,7 @@ const data = vi.hoisted(() => ({
   bots: [{ id: 'b1', name: 'Reviewer', roleId: 'worker', workspaceId: 'ws-1' }] as Bot[],
   openSidebar: vi.fn(),
   expandSessions: vi.fn(),
+  selectSession: vi.fn(),
   startBotSession: vi.fn(async () => true),
   registered: [] as Array<{ action: string; handler: () => void; enabled: boolean }>,
 }));
@@ -30,8 +31,10 @@ vi.mock('./handlers', async (importOriginal) => ({
 }));
 vi.mock('@/stores/bots', () => {
   const state = () => ({ view: { bots: data.bots, chats: [], candidates: [], connectors: [] } });
+  const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
+  useBotsStore.getState = state;
   return {
-    useBotsStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+    useBotsStore,
     startBotSession: data.startBotSession,
   };
 });
@@ -71,7 +74,7 @@ vi.mock('@/stores/sessions', async () => {
     activeSessionId: data.activeSessionId,
     sessionsByWorkspace: data.sessionsByWorkspace,
     archivedByWorkspace: {},
-    selectSession: vi.fn(),
+    selectSession: data.selectSession,
   });
   const useSessionsStore = (select: (value: ReturnType<typeof state>) => unknown) =>
     select(state());
@@ -107,6 +110,7 @@ beforeEach(() => {
   };
   data.openSidebar.mockClear();
   data.expandSessions.mockClear();
+  data.selectSession.mockClear();
   data.startBotSession.mockClear();
   data.registered = [];
 });
@@ -134,5 +138,23 @@ describe('KeybindingProvider new-session 快捷键', () => {
     expect(data.startBotSession).not.toHaveBeenCalled();
     expect(data.openSidebar).toHaveBeenCalledOnce();
     expect(data.expandSessions).toHaveBeenCalledOnce();
+  });
+
+  it('prev-session / next-session 只在工作区可见会话间切换，跳过 Bot 会话', () => {
+    data.sessionsByWorkspace = {
+      'ws-1': [session('s-1'), session('s-bot', { id: 'b1' }), session('s-2')],
+    };
+    data.activeSessionId = 's-1';
+    renderToStaticMarkup(<KeybindingProvider />);
+    const next = data.registered.find((item) => item.action === 'next-session' && item.enabled);
+    next?.handler();
+    expect(data.selectSession).toHaveBeenCalledWith('s-2');
+
+    data.selectSession.mockClear();
+    data.activeSessionId = 's-2';
+    renderToStaticMarkup(<KeybindingProvider />);
+    const prev = data.registered.find((item) => item.action === 'prev-session' && item.enabled);
+    prev?.handler();
+    expect(data.selectSession).toHaveBeenCalledWith('s-1');
   });
 });

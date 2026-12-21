@@ -26,7 +26,7 @@ import { filesStoreFor, ROOT_DIRECTORY_ID } from '@/stores/files';
 import { runsOf, selectRun, useOrchestrationStore } from '@/stores/orchestration';
 import { loadSourceDiff, useSourceDiff } from '@/stores/sessionChanges';
 import { useSessionsStore } from '@/stores/sessions';
-import { useWorkspacesStore } from '@/stores/workspaces';
+import { selectSelectedWorkspace, useWorkspacesStore } from '@/stores/workspaces';
 import { ChangesView } from './ChangesView';
 import { PanelMessage } from './common';
 import { TaskDrawer } from './TaskDrawer';
@@ -42,7 +42,10 @@ type PanelTab = 'files' | 'tasks' | 'changes';
 /** 右侧面板：文件目录、任务看板与改动 diff，文件内容在中央标签打开。 */
 export function OrchestrationPanel() {
   const selectedId = useWorkspacesStore((state) => state.selectedId);
-  const workspaceId = selectedId ?? (USING_MOCK ? DEMO_WORKSPACE_ID : null);
+  const selectedWorkspace = useWorkspacesStore(selectSelectedWorkspace);
+  const hasActiveSession = useSessionsStore((state) => state.activeSessionId !== null);
+  const visibleSelectedId = selectedWorkspace?.hidden && !hasActiveSession ? null : selectedId;
+  const workspaceId = visibleSelectedId ?? (USING_MOCK ? DEMO_WORKSPACE_ID : null);
   const t = useT();
   if (workspaceId === null) {
     return (

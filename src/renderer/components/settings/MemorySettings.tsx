@@ -1,7 +1,6 @@
 import { errorMessage } from '@shared/guards';
 import type { IpcResult } from '@shared/types/ipc';
 import {
-  botMemoryScopeId,
   isMemoryCategory,
   MEMORY_CATEGORIES,
   MEMORY_CONTENT_MAX,
@@ -10,7 +9,6 @@ import {
   type MemoryCategory,
   type MemoryListView,
   type MemoryView,
-  parseBotMemoryScopeId,
 } from '@shared/types/memory';
 import type { MemoryPreferences } from '@shared/types/settings';
 import {
@@ -50,7 +48,6 @@ import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
-import { useBotsStore } from '@/stores/bots';
 import { useGeneralPreferencesStore } from '@/stores/settings';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import {
@@ -185,15 +182,12 @@ const MEMORY_PAGE_SIZE = 10;
 
 type Editing = { kind: 'add' } | { kind: 'edit'; memory: MemoryView } | null;
 
-const EMPTY_BOTS: readonly { id: string; name: string }[] = [];
-
 function ListSection({ scopeId }: { scopeId?: string }) {
   const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
   const workspaces = useMemo(
     () => allWorkspaces.filter((workspace) => !workspace.hidden),
     [allWorkspaces]
   );
-  const bots = useBotsStore((state) => state.view?.bots) ?? EMPTY_BOTS;
   const selectedId = useWorkspacesStore((state) => state.selectedId);
   const enabled = useGeneralPreferencesStore((state) => state.memory.enabled);
   const t = useT();
@@ -206,16 +200,10 @@ function ListSection({ scopeId }: { scopeId?: string }) {
   const activeWorkspace = useRef<string | null>(null);
   const request = useRef(0);
   const scopeItems = useMemo(
-    () => [
-      ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
-      ...bots.map((bot) => ({
-        value: botMemoryScopeId(bot.id),
-        label: t('settings.memory.botScope', { name: bot.name }),
-      })),
-    ],
-    [workspaces, bots, t]
+    () => workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+    [workspaces]
   );
-  // 传入固定作用域时直接使用；否则默认选当前可见工作区，再退回首个作用域
+  // 传入固定作用域时直接使用；否则默认选当前可见工作区，再退回首个可见工作区
   const workspaceId =
     scopeId ??
     (picked && scopeItems.some((item) => item.value === picked) ? picked : null) ??
@@ -225,15 +213,8 @@ function ListSection({ scopeId }: { scopeId?: string }) {
     scopeItems[0]?.value ??
     null;
   const nameOf = useCallback(
-    (wid: string) => {
-      const botId = parseBotMemoryScopeId(wid);
-      if (botId) {
-        const bot = bots.find((item) => item.id === botId);
-        return bot ? t('settings.memory.botScope', { name: bot.name }) : wid;
-      }
-      return allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid;
-    },
-    [allWorkspaces, bots, t]
+    (wid: string) => allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
+    [allWorkspaces]
   );
 
   const load = useCallback(async (wid: string) => {
