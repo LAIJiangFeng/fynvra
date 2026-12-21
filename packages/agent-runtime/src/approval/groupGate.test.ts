@@ -239,8 +239,11 @@ describe('approval gate: group profile', () => {
 
   it('Bot 资料文件夹在 userData 下：群会话只可读该目录，不能写入，也不能读 userData 的其他路径', async () => {
     const knowledgeDir = path.join(userData, 'bots', 'b1', 'knowledge');
+    const otherKnowledgeDir = path.join(userData, 'bots', 'b2', 'knowledge');
     fs.mkdirSync(knowledgeDir, { recursive: true });
+    fs.mkdirSync(otherKnowledgeDir, { recursive: true });
     fs.writeFileSync(path.join(knowledgeDir, 'guide.md'), '# guide');
+    fs.writeFileSync(path.join(otherKnowledgeDir, 'other.md'), '# b2 secret');
     fs.writeFileSync(path.join(userData, 'settings.json'), '{"secret":1}');
     fs.writeFileSync(path.join(userData, 'bots.json'), '{"bots":[]}');
 
@@ -291,7 +294,15 @@ describe('approval gate: group profile', () => {
         )?.reason
       ).toBeDefined();
 
-      // 3. 禁止读取 userData 下的其他文件或借助 .. 逃逸
+      // 独立 Bot 自己的私有目录（knowledge 之外）仍可正常写入
+      if (sessionCwd !== cwd) {
+        expect(await check('write', { path: 'note.txt', content: 'ok' })).toBeUndefined();
+      }
+
+      // 3. 禁止读取 userData 下的其他文件（含其他 Bot 的资料目录）或借助 .. 逃逸
+      expect(
+        (await check('read', { path: path.join(otherKnowledgeDir, 'other.md') }))?.reason
+      ).toContain('sensitive');
       expect(
         (await check('read', { path: path.join(userData, 'settings.json') }))?.reason
       ).toContain('sensitive');

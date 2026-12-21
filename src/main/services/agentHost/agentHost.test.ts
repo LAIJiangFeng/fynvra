@@ -4968,7 +4968,11 @@ describe('Bot 专属记忆与资料文件夹', () => {
     expect(customRole.systemPrompt).toBe('Base bot instructions.');
     expect(originalWorker.systemPrompt ?? '').toBe(originalPrompt);
 
-    // 群 Bot 会话既带资料清单，又将资料目录放进 groupReadableRoots
+    // 群 Bot 会话按 session.bot.id 取各自资料目录并放进 groupReadableRoots（小助理与被点名自建 Bot 各自隔离）
+    const assistantKnowledgeDir = join(env.dir, 'bots', 'assistant', 'knowledge');
+    mkdirSync(assistantKnowledgeDir, { recursive: true });
+    writeFileSync(join(assistantKnowledgeDir, 'assist.md'), 'assistant guide');
+
     const groupSession = await env.host.create({
       workspaceId: 'ws-1',
       roleId: customRole.id,
@@ -4980,8 +4984,29 @@ describe('Bot 专属记忆与资料文件夹', () => {
     expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
       `Folder: ${knowledgeDir}`
     );
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).not.toContain(
+      'assist.md'
+    );
     expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
       knowledgeDir,
+    ]);
+
+    const assistantGroup = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'assistant',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g2' } },
+    });
+    if (!assistantGroup.ok) throw new Error(assistantGroup.error);
+    await env.host.prompt(assistantGroup.session.id, 'hi');
+    spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
+      `Folder: ${assistantKnowledgeDir}`
+    );
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
+      '- assist.md'
+    );
+    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
+      assistantKnowledgeDir,
     ]);
   });
 });
