@@ -2201,8 +2201,6 @@ export const zhCN = {
       setDefault: '设为默认',
       unsetDefault: '取消默认',
       defaultRequiresGroupsHint: '先开启允许在群聊里使用',
-      groupsEnableHint: '开启后才会在群里回复',
-      groupsEnable: '开启',
       connectorsNone: '未安装连接器',
       connectorsEmptyDesc: '连接器插件把聊天应用接进 Fynvra',
       goToPluginMarket: '去插件市场',

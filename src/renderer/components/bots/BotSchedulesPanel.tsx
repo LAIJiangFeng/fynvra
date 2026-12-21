@@ -316,6 +316,7 @@ export function BotSchedulesPanel({
           )}
           <ScheduleForm
             botId={currentBot.id}
+            groupsEnabled={currentBot.groups === true}
             editing={mode.editing}
             embedded={embedded}
             chats={chats}
@@ -334,6 +335,7 @@ export function BotSchedulesPanel({
 
 export function ScheduleForm({
   botId,
+  groupsEnabled = false,
   editing,
   embedded,
   chats,
@@ -342,6 +344,7 @@ export function ScheduleForm({
   onSaved,
 }: {
   botId: string;
+  groupsEnabled?: boolean;
   editing: BotSchedule | null;
   embedded: boolean;
   chats: readonly BotChat[];
@@ -385,15 +388,17 @@ export function ScheduleForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !payload) return;
-    // 只保留仍存在的群引用，避免已删群占配额
+    // 只保留仍存在的群引用，避免已删群占配额；未开启群聊时不展示群选项且保留已有群推送目标
     const validKeys = new Set(chats.map(chatKey));
     const filtered = {
       ...payload,
       deliver: {
         ...payload.deliver,
-        chats: payload.deliver.chats
-          .filter((item) => validKeys.has(chatKey(item)))
-          .slice(0, MAX_BOT_SCHEDULE_CHATS),
+        chats: groupsEnabled
+          ? payload.deliver.chats
+              .filter((item) => validKeys.has(chatKey(item)))
+              .slice(0, MAX_BOT_SCHEDULE_CHATS)
+          : (editing?.deliver.chats ?? []),
       },
     };
     setBusy(true);
@@ -541,47 +546,49 @@ export function ScheduleForm({
             <span>{t('bots.schedules.form.deliverDesktop')}</span>
           </label>
 
-          <div className="grid gap-1.5 rounded-md border p-2.5">
-            <span className="font-medium text-muted-foreground text-xs">
-              {t('bots.schedules.form.deliverChats')}
-            </span>
-            {chats.length === 0 ? (
-              <p className="text-muted-foreground text-xs">
-                {t('bots.schedules.form.noAllowedChats')}
-              </p>
-            ) : (
-              <div className="grid max-h-32 gap-1.5 overflow-y-auto">
-                {chats.map((chat, index) => {
-                  const key = chatKey(chat);
-                  const chatInputId = `${id}-chat-${index}`;
-                  const checked = selectedChatKeys.has(key);
-                  return (
-                    <label
-                      key={key}
-                      htmlFor={chatInputId}
-                      className="flex cursor-pointer items-center gap-2 text-sm"
-                    >
-                      <Checkbox
-                        id={chatInputId}
-                        checked={checked}
-                        disabled={busy}
-                        onCheckedChange={(value) =>
-                          toggleChat(
-                            { pluginId: chat.pluginId, chatId: chat.chatId },
-                            value === true
-                          )
-                        }
-                      />
-                      <span className="min-w-0 flex-1 truncate">{chat.title}</span>
-                      <span className="shrink-0 text-muted-foreground text-xs">
-                        {pluginName(chat.pluginId)}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {groupsEnabled && (
+            <div className="grid gap-1.5 rounded-md border p-2.5">
+              <span className="font-medium text-muted-foreground text-xs">
+                {t('bots.schedules.form.deliverChats')}
+              </span>
+              {chats.length === 0 ? (
+                <p className="text-muted-foreground text-xs">
+                  {t('bots.schedules.form.noAllowedChats')}
+                </p>
+              ) : (
+                <div className="grid max-h-32 gap-1.5 overflow-y-auto">
+                  {chats.map((chat, index) => {
+                    const key = chatKey(chat);
+                    const chatInputId = `${id}-chat-${index}`;
+                    const checked = selectedChatKeys.has(key);
+                    return (
+                      <label
+                        key={key}
+                        htmlFor={chatInputId}
+                        className="flex cursor-pointer items-center gap-2 text-sm"
+                      >
+                        <Checkbox
+                          id={chatInputId}
+                          checked={checked}
+                          disabled={busy}
+                          onCheckedChange={(value) =>
+                            toggleChat(
+                              { pluginId: chat.pluginId, chatId: chat.chatId },
+                              value === true
+                            )
+                          }
+                        />
+                        <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+                        <span className="shrink-0 text-muted-foreground text-xs">
+                          {pluginName(chat.pluginId)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </fieldset>
 

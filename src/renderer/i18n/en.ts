@@ -2285,8 +2285,6 @@ export const en: MessagesShape<typeof zhCN> = {
       setDefault: 'Set as default',
       unsetDefault: 'Remove default',
       defaultRequiresGroupsHint: 'Enable "Allow in group chats" first',
-      groupsEnableHint: 'Enable this so the bot replies in group chats',
-      groupsEnable: 'Enable',
       connectorsNone: 'No connector installed',
       connectorsEmptyDesc: 'Connector plugins bring messaging apps into Fynvra',
       goToPluginMarket: 'Browse plugin market',

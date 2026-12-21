@@ -12,7 +12,7 @@ import {
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { BotAvatar } from '@/components/bots/BotAvatar';
 import { BotDialog } from '@/components/bots/BotDialog';
 import { BotGroupsPanel, ConnectorStatusButton } from '@/components/bots/BotGroupsPanel';
@@ -79,8 +79,15 @@ export function BotsSettings() {
   const bots = view?.bots ?? [];
   const selectedBot =
     (selectedId ? bots.find((bot) => bot.id === selectedId) : undefined) ?? bots[0];
+  const hasGroupsTab = selectedBot?.groups === true;
+  const activeTab: BotTab = tab === 'groups' && !hasGroupsTab ? 'basic' : tab;
   const workDirInfo = selectedBot ? view?.workDirs?.[selectedBot.id] : undefined;
   const knowledgeInfo = selectedBot ? view?.knowledgeDirs?.[selectedBot.id] : undefined;
+
+  // 停在「群聊」页签时若关闭群聊开关或切到未开群聊的 Bot，自动退回「基本」页签
+  useEffect(() => {
+    if (tab === 'groups' && !hasGroupsTab) setTab('basic');
+  }, [tab, hasGroupsTab]);
 
   const runFolderAction = async (
     setBusy: (busy: boolean) => void,
@@ -253,11 +260,11 @@ export function BotsSettings() {
               </div>
 
               <Tabs
-                value={tab}
+                value={activeTab}
                 onValueChange={(value) => {
                   if (
                     value === 'basic' ||
-                    value === 'groups' ||
+                    (value === 'groups' && hasGroupsTab) ||
                     value === 'schedules' ||
                     value === 'memory'
                   ) {
@@ -270,9 +277,11 @@ export function BotsSettings() {
                   <TabsTrigger value="basic" className="px-3">
                     {t('bots.settings.tabs.basic')}
                   </TabsTrigger>
-                  <TabsTrigger value="groups" className="px-3">
-                    {t('bots.settings.tabs.groups')}
-                  </TabsTrigger>
+                  {hasGroupsTab && (
+                    <TabsTrigger value="groups" className="px-3">
+                      {t('bots.settings.tabs.groups')}
+                    </TabsTrigger>
+                  )}
                   <TabsTrigger value="schedules" className="px-3">
                     {t('bots.settings.tabs.schedules')}
                   </TabsTrigger>
@@ -338,14 +347,16 @@ export function BotsSettings() {
                   </SettingsCard>
                 </TabsContent>
 
-                <TabsContent value="groups">
-                  <div className="grid gap-4">
-                    <div className="flex items-center justify-end">
-                      <ConnectorStatusButton connectors={view.connectors} />
+                {hasGroupsTab && (
+                  <TabsContent value="groups">
+                    <div className="grid gap-4">
+                      <div className="flex items-center justify-end">
+                        <ConnectorStatusButton connectors={view.connectors} />
+                      </div>
+                      <BotGroupsPanel key={selectedBot.id} bot={selectedBot} />
                     </div>
-                    <BotGroupsPanel key={selectedBot.id} bot={selectedBot} />
-                  </div>
-                </TabsContent>
+                  </TabsContent>
+                )}
 
                 <TabsContent value="schedules">
                   <BotSchedulesPanel

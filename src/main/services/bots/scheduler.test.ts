@@ -361,7 +361,9 @@ describe('BotScheduler 执行、无人值守与推送', () => {
 
   it('推送只发给这个 Bot 仍在其中的群，其余跳过并记日志，先过出站过滤再加【Bot 名】前缀，不带 replyToMessageId', async () => {
     const t = setupScheduler({
-      bots: [{ id: 'b1', name: '值班助手', roleId: 'assistant', workspaceId: 'ws-1' }],
+      bots: [
+        { id: 'b1', name: '值班助手', roleId: 'assistant', workspaceId: 'ws-1', groups: true },
+      ],
       chats: [
         {
           pluginId: 'feishu',
@@ -480,5 +482,55 @@ describe('BotScheduler 执行、无人值守与推送', () => {
     expect(t.notifications[0]?.body).toContain('超时');
     // 失败时不向群聊发送消息
     expect(t.emitted).toEqual([]);
+  });
+
+  it('未开启允许群聊时：只发桌面通知、不调用 bots.reply 且只记日志；保留已存群目标并在重新开启群聊后恢复推送', async () => {
+    const t = setupScheduler({
+      bots: [{ id: 'b1', name: '小助理', roleId: 'assistant', workspaceId: 'ws-1' }],
+      chats: [{ pluginId: 'feishu', chatId: 'c1', type: 'group', title: '研发群', botIds: ['b1'] }],
+      schedules: [
+        {
+          id: 's1',
+          botId: 'b1',
+          name: '早报',
+          prompt: '生成早报',
+          when: { kind: 'interval', minutes: 60 },
+          deliver: { desktop: true, chats: [{ pluginId: 'feishu', chatId: 'c1' }] },
+          enabled: true,
+        },
+      ],
+    });
+    await t.initStore();
+
+    // 1. Bot 未开 groups 时运行：发桌面通知，不调用 bots.reply，记录跳过日志，且不删掉已存的群目标
+    const first = t.scheduler.runNow('s1');
+    await vi.waitFor(() => expect(t.pendingPrompts).toHaveLength(1));
+    t.pendingPrompts[0]?.finish('今日早报内容');
+    expect(await first).toEqual({ ok: true });
+
+    expect(t.notifications).toHaveLength(1);
+    expect(t.notifications[0]).toMatchObject({ title: '小助理 · 早报', body: '今日早报内容' });
+    expect(t.emitted).toEqual([]);
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('未开启群聊'));
+    const keptSchedule = (await t.scheduler.list('b1'))[0];
+    expect(keptSchedule?.deliver.chats).toEqual([{ pluginId: 'feishu', chatId: 'c1' }]);
+
+    // 2. 重新开启群聊后再运行：无需重新勾选群，自动恢复 bots.reply 推送
+    await t.store.mutate((current) => ({
+      ...current,
+      bots: current.bots.map((item) => (item.id === 'b1' ? { ...item, groups: true } : item)),
+    }));
+    const second = t.scheduler.runNow('s1');
+    await vi.waitFor(() => expect(t.pendingPrompts).toHaveLength(2));
+    t.pendingPrompts[1]?.finish('恢复后的早报');
+    expect(await second).toEqual({ ok: true });
+
+    expect(t.emitted).toEqual([
+      {
+        pluginId: 'feishu',
+        event: 'bots.reply',
+        payload: { chatId: 'c1', text: '【小助理】恢复后的早报' },
+      },
+    ]);
   });
 });

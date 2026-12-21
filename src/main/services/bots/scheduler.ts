@@ -1,7 +1,7 @@
 // Bot 定时任务调度器（ARCHITECTURE §7.17）：按本机本地时间每 30 秒检查一次，
 // 不补跑错过任务；同计划重入跳过并记 skipped，多计划到期串行排队；运行时无人值守自动拒批。
 import { randomUUID } from 'node:crypto';
-import type { BotSchedule, BotScheduleStatus, BotScheduleWhen } from '@fynvra/core';
+import type { Bot, BotSchedule, BotScheduleStatus, BotScheduleWhen } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import type { BotScheduleSaveInput } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
@@ -198,12 +198,13 @@ export function createBotScheduler(deps: BotSchedulerDeps): BotScheduler {
     }
   }
 
-  async function deliverChats(
-    schedule: BotSchedule,
-    botName: string,
-    resultText: string
-  ): Promise<void> {
+  async function deliverChats(schedule: BotSchedule, bot: Bot, resultText: string): Promise<void> {
     if (schedule.deliver.chats.length === 0) return;
+    const latestBot = store.data().bots.find((item) => item.id === bot.id) ?? bot;
+    if (latestBot.groups !== true) {
+      log(`定时任务 ${schedule.id} 跳过推送群消息：Bot ${latestBot.id} 未开启群聊`);
+      return;
+    }
     const botChats = (store.data().chats ?? []).filter((chat) =>
       chat.botIds.includes(schedule.botId)
     );
@@ -228,7 +229,7 @@ export function createBotScheduler(deps: BotSchedulerDeps): BotScheduler {
       log(`定时任务 ${schedule.id} 出站过滤失败，已取消推送群消息：${errorMessage(error)}`);
       return;
     }
-    const text = `【${botName}】${filtered}`;
+    const text = `【${latestBot.name}】${filtered}`;
     for (const target of targets) {
       try {
         deps.emit(target.pluginId, 'bots.reply', { chatId: target.chatId, text });
@@ -285,7 +286,7 @@ export function createBotScheduler(deps: BotSchedulerDeps): BotScheduler {
           target
         );
       }
-      await deliverChats(schedule, bot.name, resultText);
+      await deliverChats(schedule, bot, resultText);
     } catch (error) {
       const reason = errorMessage(error);
       await recordRun(schedule.id, {

@@ -291,6 +291,11 @@ function mountSettings() {
   });
   return {
     container,
+    rerender() {
+      act(() => {
+        root.render(<BotsSettings />);
+      });
+    },
     clickTab(tab: 'basic' | 'groups' | 'schedules' | 'memory') {
       const btn = container.querySelector<HTMLButtonElement>(`button[data-tab="${tab}"]`);
       if (!btn) throw new Error(`missing tab ${tab}`);
@@ -467,11 +472,11 @@ describe('BotsSettings 设置页', () => {
       expect(data.scheduleBotIds).toEqual(['b1']);
       expect(mounted.container.innerHTML).toContain('data-embedded="true"');
 
-      // 3. 切到「记忆」页签：渲染 MemorySettings scopeId="bot:b1"
-      mounted.clickTab('memory');
-      expect(data.memoryScopeIds).toEqual(['bot:b1']);
-
-      // 4. 在左栏切换到「小助理」：停留在「记忆」页签并切到 scopeId="bot:assistant"
+      // 4. 在「群聊」页签时切到未开群聊的「小助理」，自动隐藏「群聊」页签并退回「基本」页签
+      mounted.clickTab('groups');
+      expect(
+        mounted.container.querySelector('button[data-tab="groups"]')?.getAttribute('aria-selected')
+      ).toBe('true');
       const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
         btn.textContent?.includes('小助理')
       );
@@ -479,13 +484,44 @@ describe('BotsSettings 设置页', () => {
       act(() => {
         assistantBtn?.click();
       });
-      expect(data.memoryScopeIds).toEqual(['bot:b1', 'bot:assistant']);
+      expect(mounted.container.querySelector('button[data-tab="groups"]')).toBeNull();
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+
+      // 在「记忆」页签时切到「Reviewer」，停留在「记忆」页签并切到 scopeId="bot:b1"
+      mounted.clickTab('memory');
+      expect(data.memoryScopeIds).toEqual(['bot:assistant']);
+      const reviewerBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('Reviewer')
+      );
+      act(() => {
+        reviewerBtn?.click();
+      });
+      expect(data.memoryScopeIds).toEqual(['bot:assistant', 'bot:b1']);
       expect(
         mounted.container.querySelector('button[data-tab="memory"]')?.getAttribute('aria-selected')
       ).toBe('true');
 
-      // 切回「基本」页签看绑定项目的「小助理」：工作文件夹直接显示项目路径且不写项目名，显示「恢复默认」
-      mounted.clickTab('basic');
+      // 停留在 Reviewer 的「群聊」页签时如果关闭它的群聊开关，自动退回「基本」页签并隐藏「群聊」页签
+      mounted.clickTab('groups');
+      data.view = {
+        ...data.view,
+        bots: [{ ...custom, groups: undefined }, assistant],
+      };
+      mounted.rerender();
+      expect(mounted.container.querySelector('button[data-tab="groups"]')).toBeNull();
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+
+      // 再切到绑定项目的「小助理」看「基本」页签：工作文件夹直接显示项目路径且不写项目名，显示「恢复默认」
+      act(() => {
+        const nextAssistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+          btn.textContent?.includes('小助理')
+        );
+        nextAssistantBtn?.click();
+      });
       const basicHtml = mounted.container.innerHTML;
       expect(basicHtml).toContain('title="/projects/fynvra"');
       expect(basicHtml).toContain('恢复默认');
@@ -503,9 +539,19 @@ describe('BotsSettings 设置页', () => {
     }
   });
 
-  it('群聊页签支持加入/移除/忽略与开启群聊，连接器未安装或未连接时可跳转到插件页', async () => {
+  it('未开群聊时不渲染「群聊」页签与开启引导卡片；开启群聊后「群聊」页签显示连接器状态并支持跳转插件页', async () => {
     data.view = {
       bots: [assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const noGroupsHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(noGroupsHtml).not.toContain('data-tab="groups"');
+    expect(noGroupsHtml).not.toContain('开启后才会在群里回复');
+
+    data.view = {
+      bots: [{ ...assistant, groups: true }],
       chats: [],
       candidates: [],
       connectors: [],
@@ -514,17 +560,10 @@ describe('BotsSettings 设置页', () => {
     try {
       mounted.clickTab('groups');
       const html = mounted.container.innerHTML;
-      expect(html).toContain('开启后才会在群里回复');
+      expect(html).not.toContain('开启后才会在群里回复');
       expect(html).toContain('在群里 @机器人 发一条消息，群就会出现在这里');
       expect(html).toContain('未安装连接器');
       expect(html).toContain('去插件市场');
-
-      await act(async () => {
-        data.buttonClicks.get('开启')?.();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(data.updateCalls).toEqual([{ id: 'assistant', groups: true }]);
 
       data.buttonClicks.get('去插件市场')?.();
       expect(useSettingsViewStore.getState()).toMatchObject({

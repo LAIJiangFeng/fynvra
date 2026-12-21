@@ -3,7 +3,7 @@ import type { BotChatRefInput, BotConnectorView } from '@shared/types/bots';
 import { TriangleAlert } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { formatRelativeTime } from '@/components/chat/format';
-import { InlineMessage, SettingsCard, SettingsRow } from '@/components/settings/common';
+import { InlineMessage, SettingsCard } from '@/components/settings/common';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -114,7 +114,7 @@ export function ConnectorStatusButton({ connectors }: { connectors: readonly Bot
   );
 }
 
-/** 单个 Bot 的群聊管理面板：未开启群聊提示、已加入的群（移除）与可加入的群（加入 / 忽略） */
+/** 单个 Bot 的群聊管理面板：已加入的群（移除）与可加入的群（加入 / 忽略） */
 export function BotGroupsPanel({ bot }: { bot: Bot }) {
   const view = useBotsStore((state) => state.view);
   const [busy, setBusy] = useState(false);
@@ -157,24 +157,6 @@ export function BotGroupsPanel({ bot }: { bot: Bot }) {
         <InlineMessage tone="error" className="break-all">
           {error}
         </InlineMessage>
-      )}
-
-      {!bot.groups && (
-        <SettingsCard>
-          <SettingsRow
-            label={t('bots.settings.groupsEnableHint')}
-            control={
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy}
-                onClick={() => void run((api) => api.update({ id: bot.id, groups: true }))}
-              >
-                {t('bots.settings.groupsEnable')}
-              </Button>
-            }
-          />
-        </SettingsCard>
       )}
 
       <SubSection title={t('bots.groupPanel.joined')}>
