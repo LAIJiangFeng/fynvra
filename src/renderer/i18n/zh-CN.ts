@@ -1289,7 +1289,6 @@ export const zhCN = {
         revoked: '已装的版本已被撤回：{reason}',
         updateAvailable: '有新版本',
         readme: '使用说明',
-        hideReadme: '收起说明',
         readmeLoading: '正在读取使用说明…',
         installTitle: '安装「{name}」{version}',
         updateTitle: '更新「{name}」{from} → {version}',
@@ -2098,9 +2097,9 @@ export const zhCN = {
     openFailed: '打开会话失败',
     dedicatedWorkspace:
       '建议给小助理绑定一个专用工作区（例如单独 clone 一份），群会话会直接改动工作区里的文件',
-    groupsMention: '允许在飞书 / Telegram 群里点名使用',
+    groupsMention: '允许在群聊里点名使用',
     groupsMentionHint:
-      '群里 @机器人 后先写 Bot 名字，例如「@机器人 <名字> 帮我…」；群要先在小助理的「群」页允许',
+      '在接入了连接器插件的群里 @机器人 后先写 Bot 名字，例如「@机器人 <名字> 帮我…」；群要先在小助理的「群」页允许',
     groupsMentionBadge: '可在群里点名',
     form: {
       createTitle: '新建 Bot',
@@ -2135,7 +2134,7 @@ export const zhCN = {
     groupPanel: {
       title: '小助理的群',
       connectors: '连接器',
-      noConnectors: '还没有安装飞书或 TG 连接器插件',
+      noConnectors: '还没有安装连接器插件',
       connected: '已连接',
       disconnected: '未连接',
       candidates: '新的群和私聊',

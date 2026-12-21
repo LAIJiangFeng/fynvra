@@ -35,6 +35,8 @@ import {
 type Status = { tone: 'error' | 'success'; text: string; roleId?: string };
 /** 要安装 / 更新的市场角色与版本 */
 type Target = { marketId: string; version: string };
+/** 要查看说明的市场角色与版本 */
+type ReadmeTarget = { marketId: string; name: string; author: string; version: string };
 
 /** 「设置 → 角色 → 市场」：列表、刷新、README、安装 / 更新 */
 export function RoleMarketTab() {
@@ -43,7 +45,7 @@ export function RoleMarketTab() {
   const refreshing = useRolesStore((state) => state.marketRefreshing);
   const loadMarket = useRolesStore((state) => state.loadMarket);
   const refreshMarket = useRolesStore((state) => state.refreshMarket);
-  const [readmeId, setReadmeId] = useState<string | null>(null);
+  const [readme, setReadme] = useState<ReadmeTarget | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const t = useT();
@@ -123,9 +125,8 @@ export function RoleMarketTab() {
             <MarketRoleItem
               key={role.id}
               role={role}
-              readmeOpen={readmeId === role.id}
-              onToggleReadme={() =>
-                setReadmeId((current) => (current === role.id ? null : role.id))
+              onOpenReadme={(version) =>
+                setReadme({ marketId: role.id, name: role.name, author: role.author, version })
               }
               onInstall={(version) => {
                 setStatus(null);
@@ -136,6 +137,7 @@ export function RoleMarketTab() {
         </ul>
       )}
 
+      <RoleReadmeDialog target={readme} onClose={() => setReadme(null)} />
       <RoleInstallDialog target={target} onClose={() => setTarget(null)} onDone={setStatus} />
     </section>
   );
@@ -143,13 +145,11 @@ export function RoleMarketTab() {
 
 function MarketRoleItem({
   role,
-  readmeOpen,
-  onToggleReadme,
+  onOpenReadme,
   onInstall,
 }: {
   role: RoleMarketRoleView;
-  readmeOpen: boolean;
-  onToggleReadme: () => void;
+  onOpenReadme: (version: string) => void;
   onInstall: (version: string) => void;
 }) {
   const t = useT();
@@ -187,9 +187,9 @@ function MarketRoleItem({
         </div>
         <div className="flex shrink-0 gap-2">
           {latest?.hasReadme && (
-            <Button size="sm" variant="ghost" aria-expanded={readmeOpen} onClick={onToggleReadme}>
+            <Button size="sm" variant="ghost" onClick={() => onOpenReadme(latest.version)}>
               <BookOpen />
-              {t(readmeOpen ? 'settings.roles.market.hideReadme' : 'settings.roles.market.readme')}
+              {t('settings.roles.market.readme')}
             </Button>
           )}
           {(action === 'install' || action === 'update') && latest ? (
@@ -210,11 +210,6 @@ function MarketRoleItem({
           )}
         </div>
       </div>
-      {readmeOpen && latest && (
-        <div className="mt-3">
-          <MarketRoleReadme marketId={role.id} version={latest.version} />
-        </div>
-      )}
     </li>
   );
 }
@@ -254,6 +249,55 @@ function MarketRoleReadme({ marketId, version }: { marketId: string; version: st
     <div className="rounded-lg border px-4 py-3">
       <Markdown text={result.text} />
     </div>
+  );
+}
+
+/** 说明弹窗：展示角色最新版本的 README */
+function RoleReadmeDialog({
+  target,
+  onClose,
+}: {
+  target: ReadmeTarget | null;
+  onClose: () => void;
+}) {
+  // 关闭动画期间沿用上一次的内容，避免弹窗闪成空白
+  const [shown, setShown] = useState(target);
+  if (target !== null && target !== shown) setShown(target);
+  const t = useT();
+
+  return (
+    <Dialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-3xl">
+        {shown && (
+          <div className="grid min-w-0 gap-4">
+            <DialogHeader>
+              <DialogTitle className="pr-6">{shown.name}</DialogTitle>
+              <p className="text-muted-foreground text-xs">
+                {t('settings.roles.market.by', { author: shown.author })}
+                {` · ${t('settings.roles.market.latest', { version: shown.version })}`}
+              </p>
+            </DialogHeader>
+            <div className="max-h-[70vh] min-w-0 overflow-y-auto pr-1">
+              <MarketRoleReadme
+                key={`${shown.marketId}@${shown.version}`}
+                marketId={shown.marketId}
+                version={shown.version}
+              />
+            </div>
+            <DialogFooter>
+              <DialogClose render={<Button size="sm" variant="outline" />}>
+                {t('common.close')}
+              </DialogClose>
+            </DialogFooter>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
