@@ -5,7 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
 
+const mocks = vi.hoisted(() => ({
+  showOpenDialog: vi.fn(),
+  fromWebContents: vi.fn(() => null),
+}));
+
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: mocks.fromWebContents },
+  dialog: { showOpenDialog: mocks.showOpenDialog },
   ipcMain: { handle: vi.fn() },
   shell: { openPath: vi.fn(async () => '') },
 }));
@@ -30,6 +37,15 @@ function fakeService() {
         path: '/userData/bots/assistant/knowledge',
       })
     ),
+    chooseKnowledgeDir: vi.fn(
+      async (_id: string, pickDir?: (defaultPath: string) => Promise<string | null>) => {
+        const picked = await pickDir?.('/userData/bots/assistant/knowledge');
+        return picked
+          ? ({ ok: true, path: picked } as const)
+          : ({ ok: true, canceled: true } as const);
+      }
+    ),
+    resetKnowledgeDir: vi.fn(async () => ({ ok: true })),
   };
 }
 
@@ -131,6 +147,29 @@ describe('bots IPC', () => {
     expect(openKnowledge).toEqual({ ok: true });
     expect(service.prepareKnowledgeDir).toHaveBeenCalledWith('assistant');
 
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+      canceled: true,
+    });
+    expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        properties: ['openDirectory', 'createDirectory'],
+        defaultPath: '/userData/bots/assistant/knowledge',
+      })
+    );
+
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/projects/docs'] });
+    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+      path: '/projects/docs',
+    });
+
+    expect(await invoke(IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
+      ok: true,
+    });
+    expect(service.resetKnowledgeDir).toHaveBeenCalledWith('assistant');
+
     expect(await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST)).toEqual({ ok: true, schedules: [] });
     expect(scheduler.list).toHaveBeenLastCalledWith(undefined);
     await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1' });
@@ -188,6 +227,7 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', knowledgeDir: '/tmp/docs' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', groups: 'yes' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', avatar: null }],
       [
@@ -228,6 +268,7 @@ describe('bots IPC', () => {
       ],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', knowledgeDir: '/tmp/docs' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
       [
@@ -246,6 +287,12 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, 'assistant'],
       [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: '../evil' }],
       [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant', extra: 1 }],
+      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, 'assistant'],
+      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: '../evil' }],
+      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant', path: '/tmp/docs' }],
+      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, 'assistant'],
+      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: '../evil' }],
+      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: 'assistant', extra: 1 }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'a/b' }],
       [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1', extra: 1 }],
       [

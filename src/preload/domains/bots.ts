@@ -5,6 +5,7 @@ import type {
   BotScheduleSaveInput,
   BotsView,
   BotUpdateInput,
+  ChooseBotKnowledgeDirResult,
 } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
@@ -31,8 +32,12 @@ export interface BotsApi {
   /** 打开 Bot 的最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   openSession(id: string): Promise<BotSessionResult>;
   newSession(id: string): Promise<BotSessionResult>;
-  /** 确认 Bot 存在并打开其资料文件夹 */
+  /** 确认 Bot 存在并打开其当前生效的资料文件夹 */
   openKnowledge(id: string): Promise<IpcResult>;
+  /** 弹出目录选择框并校验后设置 Bot 的自定义资料文件夹 */
+  chooseKnowledgeDir(id: string): Promise<ChooseBotKnowledgeDirResult>;
+  /** 清除 Bot 的自定义资料文件夹，恢复默认位置 */
+  resetKnowledgeDir(id: string): Promise<IpcResult>;
   /** 列出指定 Bot 或全部定时任务 */
   listSchedules(botId?: string): Promise<BotSchedulesResult>;
   /** 新建或修改定时任务（运行字段由 Main 维护） */
@@ -61,6 +66,8 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     openSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id }),
     newSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_NEW_SESSION, { id }),
     openKnowledge: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id }),
+    chooseKnowledgeDir: (id) => ipc.invoke(IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id }),
+    resetKnowledgeDir: (id) => ipc.invoke(IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id }),
     listSchedules: (botId) =>
       ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST, botId !== undefined ? { botId } : {}),
     saveSchedule: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULE_SAVE, input),

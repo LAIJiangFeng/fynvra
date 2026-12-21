@@ -19,17 +19,32 @@ import {
 import type { ChatFileExtractors } from '@shared/chatFileText';
 import { errorMessage } from '@shared/guards';
 import type { BotInboundMessage, BotInboundResult } from '@shared/types/appPluginApi';
-import type { BotChatRefInput, BotCreateInput, BotsView, BotUpdateInput } from '@shared/types/bots';
+import type {
+  BotChatRefInput,
+  BotCreateInput,
+  BotKnowledgeDirInfo,
+  BotsView,
+  BotUpdateInput,
+  ChooseBotKnowledgeDirResult,
+} from '@shared/types/bots';
 import { MAX_BOT_STATUS_ERROR_CHARS } from '@shared/types/bots';
 import type { ChatImage, SessionSummary } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
 import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
-import type { AgentHostService } from '../agentHost/agentHost';
+import { type AgentHostService, groupSensitivePaths } from '../agentHost/agentHost';
 import { loadAttachments } from '../channels/attachments';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
-import { ensureBotKnowledgeDir } from './knowledge';
+import {
+  botKnowledgeDir,
+  ensureBotKnowledgeDir,
+  isExistingDirectory,
+  type KnowledgeFs,
+  type ResolvedBotKnowledgeDir,
+  resolveBotKnowledgeDir,
+  validateBotKnowledgeDir,
+} from './knowledge';
 import {
   PRECHECK_MAX_TOKENS,
   PRECHECK_SYSTEM_PROMPT,
@@ -55,6 +70,14 @@ export interface BotServiceDeps {
   store: BotStore;
   /** `<userData>/bots` 根目录；缺省时由 `store.filePath` 推导 */
   botsDir?: string;
+  /** `<userData>/agent` 目录；缺省时由 `store.filePath` / `botsDir` 推导，用于群敏感路径校验 */
+  agentDir?: string;
+  /** 群敏感路径清单（测试可注入）；缺省按 `agentDir` 计算 */
+  sensitivePaths?: () => readonly string[];
+  /** 资料文件夹文件系统操作（测试可注入假实现） */
+  knowledgeFs?: KnowledgeFs;
+  /** 资料文件夹选择器（测试可注入假实现） */
+  pickKnowledgeDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
@@ -90,8 +113,17 @@ export interface BotService {
   load(): Promise<void>;
   get(id: string): Promise<Bot | undefined>;
   view(): Promise<BotsView>;
-  /** 确认 Bot 存在并创建其资料文件夹，返回文件夹绝对路径 */
+  /** 返回 Bot 当前生效的资料文件夹（自定义目录优先，否则为默认目录） */
+  resolveKnowledgeDir(id: string): Promise<ResolvedBotKnowledgeDir | undefined>;
+  /** 确认 Bot 存在并准备资料文件夹：默认目录不存在时懒创建，自定义目录不自动创建 */
   prepareKnowledgeDir(id: string): Promise<IpcResult<{ path: string }>>;
+  /** 选目录并校验后写入 Bot 自定义资料文件夹 */
+  chooseKnowledgeDir(
+    id: string,
+    pickDir?: (defaultPath: string) => Promise<string | null>
+  ): Promise<ChooseBotKnowledgeDirResult>;
+  /** 清除自定义资料文件夹，恢复默认位置（不删磁盘目录） */
+  resetKnowledgeDir(id: string): Promise<IpcResult>;
   create(input: BotCreateInput): Promise<IpcResult<{ bot: Bot }>>;
   /** 内置小助理也能改名称、角色、工作区 */
   update(input: BotUpdateInput): Promise<IpcResult<{ bot: Bot }>>;
@@ -147,6 +179,8 @@ const withBotPrefix = (botName: string | undefined, text: string) =>
 
 /** 并发写入时发现重名，用于中止 mutate 写盘并返回可读提示 */
 class GroupNameConflictError extends Error {}
+/** 并发写入时发现 Bot 已被删除 */
+class BotNotFoundError extends Error {}
 
 /** 判断候选 Bot 是否与内置小助理或其他开启了 groups 的 Bot 重名 */
 function hasGroupNameConflict(
@@ -204,6 +238,20 @@ export function createBotService(deps: BotServiceDeps): BotService {
   const { store, agentHost } = deps;
   const botsDir =
     deps.botsDir ?? (store.filePath ? join(dirname(store.filePath), 'bots') : undefined);
+  const agentDir =
+    deps.agentDir ??
+    (store.filePath
+      ? join(dirname(store.filePath), 'agent')
+      : botsDir
+        ? join(dirname(botsDir), 'agent')
+        : undefined);
+  const sensitivePathsList = (): readonly string[] | undefined =>
+    deps.sensitivePaths
+      ? deps.sensitivePaths()
+      : agentDir
+        ? groupSensitivePaths(agentDir)
+        : undefined;
+  const knowledgeFs = deps.knowledgeFs;
   const log = deps.log ?? ((message: string) => console.warn(`[bots] ${message}`));
   const newId = deps.newId ?? (() => `bot-${randomUUID()}`);
   const now = deps.now ?? Date.now;
@@ -232,6 +280,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
     } catch (error) {
       if (error instanceof GroupNameConflictError) {
         return fail(translate('bots.groupNameConflict'));
+      }
+      if (error instanceof BotNotFoundError) {
+        return fail(translate('bots.notFound'));
       }
       return fail(translate('bots.saveFailed', { error: errorMessage(error) }));
     }
@@ -568,17 +619,92 @@ export function createBotService(deps: BotServiceDeps): BotService {
       await store.load();
       return store.data().bots.find((bot) => bot.id === id);
     },
+    async resolveKnowledgeDir(id) {
+      if (!botsDir) return undefined;
+      await store.load();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (bot) return resolveBotKnowledgeDir(botsDir, bot);
+      try {
+        return { path: botKnowledgeDir(botsDir, id), custom: false };
+      } catch {
+        return undefined;
+      }
+    },
     async prepareKnowledgeDir(id) {
       await store.load();
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
       if (!botsDir)
         return fail(translate('bots.knowledgeOpenFailed', { error: 'bots directory unavailable' }));
+      const resolved = resolveBotKnowledgeDir(botsDir, bot);
+      if (resolved.custom) {
+        const exists = await isExistingDirectory(resolved.path, knowledgeFs);
+        if (!exists) return fail(translate('bots.knowledgeMissing'));
+        return { ok: true, path: resolved.path };
+      }
       try {
-        return { ok: true, path: await ensureBotKnowledgeDir(botsDir, bot.id) };
+        const existedBefore = await isExistingDirectory(resolved.path, knowledgeFs);
+        const path = await ensureBotKnowledgeDir(botsDir, bot.id);
+        if (!existedBefore) deps.onChanged();
+        return { ok: true, path };
       } catch (reason) {
         return fail(translate('bots.knowledgeOpenFailed', { error: errorMessage(reason) }));
       }
+    },
+    async chooseKnowledgeDir(id, pickDir = deps.pickKnowledgeDir) {
+      await store.load();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (!botsDir)
+        return fail(translate('bots.knowledgeOpenFailed', { error: 'bots directory unavailable' }));
+      if (!pickDir) return fail(translate('bots.invalid'));
+      const current = resolveBotKnowledgeDir(botsDir, bot);
+      const selected = await pickDir(current.path);
+      if (selected === null || selected === undefined) {
+        return { ok: true, canceled: true };
+      }
+      const sensitive = sensitivePathsList();
+      if (!sensitive) {
+        return fail(
+          translate('bots.knowledgeOpenFailed', { error: 'agent directory unavailable' })
+        );
+      }
+      const validated = await validateBotKnowledgeDir(selected, {
+        sensitivePaths: sensitive,
+        fs: knowledgeFs,
+      });
+      if (!validated.ok) return fail(validated.error);
+      const saved = await save((data) => {
+        if (!data.bots.some((item) => item.id === id)) {
+          throw new BotNotFoundError();
+        }
+        return {
+          ...data,
+          bots: data.bots.map((item) =>
+            item.id === id ? { ...item, knowledgeDir: validated.path } : item
+          ),
+        };
+      });
+      return saved.ok ? { ok: true, path: validated.path } : saved;
+    },
+    async resetKnowledgeDir(id) {
+      await store.load();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (bot.knowledgeDir === undefined) return { ok: true };
+      return save((data) => {
+        if (!data.bots.some((item) => item.id === id)) {
+          throw new BotNotFoundError();
+        }
+        return {
+          ...data,
+          bots: data.bots.map((item) => {
+            if (item.id !== id) return item;
+            const { knowledgeDir: _removed, ...rest } = item;
+            return rest;
+          }),
+        };
+      });
     },
     async view() {
       await store.load();
@@ -589,11 +715,23 @@ export function createBotService(deps: BotServiceDeps): BotService {
       } catch (error) {
         log(`读取连接器列表失败：${errorMessage(error)}`);
       }
+      // 小助理在前
+      const bots = [...data.bots].sort(
+        (a, b) => Number(b.builtin === true) - Number(a.builtin === true)
+      );
+      let knowledgeDirs: Record<string, BotKnowledgeDirInfo> | undefined;
+      if (botsDir) {
+        const entries = await Promise.all(
+          bots.map(async (bot) => {
+            const resolved = resolveBotKnowledgeDir(botsDir, bot);
+            const exists = await isExistingDirectory(resolved.path, knowledgeFs);
+            return [bot.id, { ...resolved, exists }] as const;
+          })
+        );
+        knowledgeDirs = Object.fromEntries(entries);
+      }
       return {
-        // 小助理在前
-        bots: [...data.bots].sort(
-          (a, b) => Number(b.builtin === true) - Number(a.builtin === true)
-        ),
+        bots,
         chats: data.chats.map((chat) => ({ ...chat })),
         candidates: data.candidates.map((candidate) => withSeen({ ...candidate })),
         connectors: connectors.map(({ id, name }) => {
@@ -605,6 +743,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
             ...(status?.error ? { error: status.error } : {}),
           };
         }),
+        ...(knowledgeDirs ? { knowledgeDirs } : {}),
       };
     },
     async create(input) {

@@ -29,12 +29,27 @@ export interface BotConnectorView {
   error?: string;
 }
 
-/** `bots:list` 的结果：全部 Bot（小助理在前）、小助理的群与候选、各连接器状态 */
+/** Bot 当前生效的资料文件夹状态（路径只由 Main 推导） */
+export interface BotKnowledgeDirInfo {
+  path: string;
+  custom: boolean;
+  exists: boolean;
+}
+
+/** `bots:choose-knowledge-dir` 的结果 */
+export type ChooseBotKnowledgeDirResult =
+  | { ok: true; canceled: true }
+  | { ok: true; canceled?: false; path: string }
+  | { ok: false; error: string };
+
+/** `bots:list` 的结果：全部 Bot（小助理在前）、小助理的群与候选、各连接器状态与资料文件夹状态 */
 export interface BotsView {
   bots: Bot[];
   chats: BotChat[];
   candidates: BotCandidate[];
   connectors: BotConnectorView[];
+  /** 按 botId 映射当前生效的资料文件夹信息 */
+  knowledgeDirs?: Record<string, BotKnowledgeDirInfo>;
 }
 
 export interface BotCreateInput {

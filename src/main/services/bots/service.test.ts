@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } from '@fynvra/core';
 import type { ChatFileExtractors } from '@shared/chatFileText';
 import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
@@ -1985,5 +1985,152 @@ describe('自建 Bot 群里按名字点名使用', () => {
     expect(replyText(t, 2)).toBe('【Beta】这个 Bot 已关闭群里点名使用，无法处理这条消息');
     expect(replyText(t, 3)).toBe('【Gamma】这个 Bot 当前没有可用的工作区，请先为它选择工作区');
     expect(replyText(t, 4)).toBe('队列没卡住');
+  });
+});
+
+describe('Bot 自定义资料文件夹（choose / reset / open）', () => {
+  it('choose 注入假 dialog/fs 存入路径、reset 清掉路径；open 不自动创建自定义目录；删除 Bot 不删自定义目录', async () => {
+    const fakeHome = join(dir, 'fake-home');
+    const fakeSsh = join(fakeHome, '.ssh');
+    const userData = join(dir, 'userData');
+    const botsDir = join(userData, 'bots');
+    const agentDir = join(userData, 'agent');
+    const projectDocs = join(dir, 'project', 'docs');
+    await mkdir(fakeSsh, { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+    await mkdir(projectDocs, { recursive: true });
+    const docFile = join(projectDocs, 'guide.md');
+    await writeFile(docFile, 'hello', 'utf8');
+
+    const pickedQueue: Array<string | null> = [];
+    const pickCalls: string[] = [];
+    const fakeDirs = new Set<string>([fakeHome, fakeSsh, userData, agentDir, projectDocs]);
+    const fakeFs = {
+      realpath: async (target: string) => {
+        const normalized = resolve(target);
+        if (!fakeDirs.has(normalized)) throw new Error('ENOENT');
+        return normalized;
+      },
+      stat: async (target: string) => {
+        const normalized = resolve(target);
+        if (!fakeDirs.has(normalized)) throw new Error('ENOENT');
+        return { isDirectory: () => true };
+      },
+    };
+    const filePath = join(userData, 'bots.json');
+    const store = createBotStore({ filePath });
+    const onChanged = vi.fn();
+    const service = createBotService({
+      store,
+      botsDir,
+      agentDir,
+      sensitivePaths: () => [userData, agentDir, fakeSsh],
+      knowledgeFs: fakeFs,
+      pickKnowledgeDir: async (defaultPath) => {
+        pickCalls.push(defaultPath);
+        return pickedQueue.shift() ?? null;
+      },
+      agentHost: {
+        create: vi.fn(),
+        prompt: vi.fn(),
+        get: vi.fn(),
+        observe: vi.fn(() => () => {}),
+        completeText: vi.fn(),
+      } as never,
+      sessions: () => [],
+      workspaces: { get: () => undefined },
+      roles: { get: async () => getBuiltinRole('worker') as Role },
+      connectors: async () => [],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit: vi.fn(),
+      onChanged,
+    });
+
+    const created = await service.create({ name: 'Docs', roleId: 'worker' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const botId = created.bot.id;
+    const defaultDir = join(botsDir, botId, 'knowledge');
+
+    // 1. 初始 view 显示默认位置且不存在
+    expect((await service.view()).knowledgeDirs?.[botId]).toEqual({
+      path: defaultDir,
+      custom: false,
+      exists: false,
+    });
+
+    // 2. 取消选择返回 { ok: true, canceled: true }，defaultPath 是当前生效目录
+    pickedQueue.push(null);
+    expect(await service.chooseKnowledgeDir(botId)).toEqual({ ok: true, canceled: true });
+    expect(pickCalls).toEqual([defaultDir]);
+
+    // 3. 选敏感路径被拒且不写盘
+    for (const bad of [fakeHome, userData, fakeSsh]) {
+      pickedQueue.push(bad);
+      expect(await service.chooseKnowledgeDir(botId)).toMatchObject({ ok: false });
+    }
+    expect((await service.get(botId))?.knowledgeDir).toBeUndefined();
+
+    // 4. 选普通项目子目录成功存入 bots.json
+    pickedQueue.push(projectDocs);
+    const chosen = await service.chooseKnowledgeDir(botId);
+    expect(chosen).toEqual({ ok: true, path: resolve(projectDocs) });
+    expect((await service.get(botId))?.knowledgeDir).toBe(resolve(projectDocs));
+    expect((await service.view()).knowledgeDirs?.[botId]).toEqual({
+      path: resolve(projectDocs),
+      custom: true,
+      exists: true,
+    });
+    // 持久化与重读校验
+    const savedRaw = JSON.parse(await readFile(filePath, 'utf8'));
+    expect(savedRaw.bots[0]?.knowledgeDir).toBe(resolve(projectDocs));
+
+    // 5. 下次 choose 时 defaultPath 为当前自定义目录
+    pickedQueue.push(null);
+    await service.chooseKnowledgeDir(botId);
+    expect(pickCalls.at(-1)).toBe(resolve(projectDocs));
+
+    // 6. open-knowledge 使用自定义目录，且自定义目录不存在时返回错误且不自动创建
+    expect(await service.prepareKnowledgeDir(botId)).toEqual({
+      ok: true,
+      path: resolve(projectDocs),
+    });
+    fakeDirs.delete(resolve(projectDocs));
+    const missingCustomDir = join(dir, 'project', 'deleted-docs');
+    await service.chooseKnowledgeDir(botId, async () => {
+      fakeDirs.add(resolve(missingCustomDir));
+      return missingCustomDir;
+    });
+    fakeDirs.delete(resolve(missingCustomDir));
+    const openMissing = await service.prepareKnowledgeDir(botId);
+    expect(openMissing).toEqual({ ok: false, error: '资料文件夹不存在' });
+    expect(existsSync(missingCustomDir)).toBe(false);
+
+    // 7. reset 清掉自定义目录，恢复默认
+    expect(await service.resetKnowledgeDir(botId)).toEqual({ ok: true });
+    expect((await service.get(botId))?.knowledgeDir).toBeUndefined();
+    expect((await service.view()).knowledgeDirs?.[botId]).toEqual({
+      path: defaultDir,
+      custom: false,
+      exists: false,
+    });
+
+    // 8. open-knowledge 在默认位置时照旧自动创建目录
+    expect(await service.prepareKnowledgeDir(botId)).toEqual({ ok: true, path: defaultDir });
+    expect(existsSync(defaultDir)).toBe(true);
+
+    // 9. 设置回自定义目录并删除 Bot：不删自定义目录及里面的文件
+    fakeDirs.add(resolve(projectDocs));
+    expect(await service.chooseKnowledgeDir(botId, async () => projectDocs)).toEqual({
+      ok: true,
+      path: resolve(projectDocs),
+    });
+    expect(await service.remove(botId)).toEqual({ ok: true });
+    expect(existsSync(docFile)).toBe(true);
+    expect(await readFile(docFile, 'utf8')).toBe('hello');
+    // 用真实 fs 也验证一次 stat/realpath 可工作
+    expect(await realpath(projectDocs)).toBe(await realpath(resolve(projectDocs)));
+    expect((await stat(projectDocs)).isDirectory()).toBe(true);
   });
 });

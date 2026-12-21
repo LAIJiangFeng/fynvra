@@ -15,19 +15,39 @@ import {
   parseBotUpdateInput,
 } from '@shared/types/bots';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
-import { ipcMain, shell } from 'electron';
+import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions, shell } from 'electron';
 import { translate } from '../i18n';
 import { getBotScheduler, getBotService } from '../services/bots/instance';
 import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
 
-type Handler = (raw: unknown) => Promise<unknown>;
+type Handler = (raw: unknown, sender?: Electron.WebContents) => Promise<unknown>;
 
-/** handler 表（channel → handler），服务、调度器与打开目录器可注入便于测试 */
+export type PickBotKnowledgeDir = (
+  defaultPath: string,
+  sender?: Electron.WebContents
+) => Promise<string | null>;
+
+const defaultPickKnowledgeDir: PickBotKnowledgeDir = async (defaultPath, sender) => {
+  const options: OpenDialogOptions = {
+    title: translate('bots.pickKnowledgeDir'),
+    buttonLabel: translate('common.choose'),
+    properties: ['openDirectory', 'createDirectory'],
+    defaultPath,
+  };
+  const win = sender ? BrowserWindow.fromWebContents(sender) : null;
+  const result = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+};
+
+/** handler 表（channel → handler），服务、调度器、打开目录器与目录选择器可注入便于测试 */
 export function createBotHandlers(
   service: () => BotService | undefined = getBotService,
   scheduler: () => BotScheduler | undefined = getBotScheduler,
-  openPath: (target: string) => Promise<string> = (target) => shell.openPath(target)
+  openPath: (target: string) => Promise<string> = (target) => shell.openPath(target),
+  pickKnowledgeDir: PickBotKnowledgeDir = defaultPickKnowledgeDir
 ): Record<string, Handler> {
   const invalid = async () => ({ ok: false as const, error: translate('bots.invalid') });
   /** 收窄通过后交给目标服务；服务未接线或抛错时返回可读错误 */
@@ -36,22 +56,22 @@ export function createBotHandlers(
       target: () => T | undefined,
       unavailable: string,
       parse: (raw: unknown) => P | null,
-      run: (instance: T, input: P) => Promise<IpcResult>
+      run: (instance: T, input: P, sender?: Electron.WebContents) => Promise<IpcResult>
     ) =>
-    async (raw: unknown) => {
+    async (raw: unknown, sender?: Electron.WebContents) => {
       const input = parse(raw);
       if (input === null) return invalid();
       const instance = target();
       if (!instance) return { ok: false, error: unavailable };
       try {
-        return await run(instance, input);
+        return await run(instance, input, sender);
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
       }
     };
   const handle = <P>(
     parse: (raw: unknown) => P | null,
-    run: (bots: BotService, input: P) => Promise<IpcResult>
+    run: (bots: BotService, input: P, sender?: Electron.WebContents) => Promise<IpcResult>
   ) => handleWith(service, 'bot service is not available', parse, run);
   const handleSchedule = <P>(
     parse: (raw: unknown) => P | null,
@@ -94,6 +114,12 @@ export function createBotHandlers(
         ? { ok: false, error: translate('bots.knowledgeOpenFailed', { error }) }
         : { ok: true };
     }),
+    [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR]: handle(parseBotIdInput, (bots, { id }, sender) =>
+      bots.chooseKnowledgeDir(id, (defaultPath) => pickKnowledgeDir(defaultPath, sender))
+    ),
+    [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR]: handle(parseBotIdInput, (bots, { id }) =>
+      bots.resetKnowledgeDir(id)
+    ),
     [IPC_CHANNELS.BOTS_SCHEDULES_LIST]: handleSchedule(
       parseBotSchedulesListInput,
       async (botScheduler, { botId }): Promise<IpcResult<{ schedules: BotSchedule[] }>> => ({
@@ -118,6 +144,6 @@ export function createBotHandlers(
 
 export function registerBotHandlers(): void {
   for (const [channel, handler] of Object.entries(createBotHandlers())) {
-    ipcMain.handle(channel, (_event, raw: unknown) => handler(raw));
+    ipcMain.handle(channel, (event, raw: unknown) => handler(raw, event.sender));
   }
 }

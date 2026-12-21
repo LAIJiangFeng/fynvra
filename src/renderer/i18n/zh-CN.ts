@@ -2219,8 +2219,13 @@ export const zhCN = {
       schedulesTitle: '定时任务',
       knowledgeTitle: '资料文件夹',
       knowledgeHint:
-        '你自己放进去的文件，比如模板、规范、往期报告。Bot 每次对话都会看到文件清单，需要时去读；在群里也能读，但不能改',
+        '放参考文件（模板、规范、往期报告等），Bot 每次对话会看到文件清单，需要时读取；群聊里只读',
+      knowledgeDefault: '默认位置',
+      knowledgeCustom: '自定义',
+      knowledgeMissing: '资料文件夹不存在',
       openFolder: '打开文件夹',
+      changeLocation: '更改位置…',
+      resetDefault: '恢复默认',
       memoryTitle: '记忆',
       memoryHint:
         'Bot 在桌面对话里自己记下的偏好和约定，和工作区的项目记忆分开；群里的对话不读写记忆',

@@ -84,7 +84,24 @@ beforeEach(() => {
 
 describe('BotsSettings 设置页', () => {
   it('内置小助理排首位并默认选中，展示群聊、内嵌定时任务、资料文件夹与专属记忆', () => {
-    data.view = { bots: [custom, assistant], chats: [], candidates: [], connectors: [] };
+    data.view = {
+      bots: [custom, assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+      knowledgeDirs: {
+        assistant: {
+          path: '/userData/bots/assistant/knowledge',
+          custom: false,
+          exists: true,
+        },
+        b1: {
+          path: '/projects/docs',
+          custom: true,
+          exists: false,
+        },
+      },
+    };
 
     const html = renderToStaticMarkup(<BotsSettings />);
     expect(html.indexOf('小助理')).toBeLessThan(html.indexOf('Reviewer'));
@@ -93,21 +110,45 @@ describe('BotsSettings 设置页', () => {
     expect(html).toContain('通用 · Fynvra');
     expect(html).toContain('管理群');
     expect(html).toContain('打开文件夹');
-    expect(html).toContain('在群里也能读，但不能改');
+    expect(html).toContain('更改位置…');
+    expect(html).not.toContain('恢复默认');
+    expect(html).toContain('/userData/bots/assistant/knowledge');
+    expect(html).toContain('默认位置');
+    expect(html).not.toContain('资料文件夹不存在');
+    expect(html).toContain('font-mono');
+    expect(html).toContain('truncate');
+    expect(html).toContain('title="/userData/bots/assistant/knowledge"');
+    expect(html).toContain('Bot 每次对话会看到文件清单，需要时读取；群聊里只读');
     expect(html).toContain('群里的对话不读写记忆');
     expect(data.scheduleBotIds).toEqual(['assistant']);
     expect(data.memoryScopeIds).toEqual(['bot:assistant']);
     expect(html).toContain('data-embedded="true"');
   });
 
-  it('非内置 Bot 展示群聊点名状态与删除按钮，不展示群聊区块', () => {
-    data.view = { bots: [custom], chats: [], candidates: [], connectors: [] };
+  it('非内置 Bot 展示群聊点名状态与删除按钮，不展示群聊区块；自定义且不存在的资料文件夹显示警告与恢复默认', () => {
+    data.view = {
+      bots: [custom],
+      chats: [],
+      candidates: [],
+      connectors: [],
+      knowledgeDirs: {
+        b1: {
+          path: '/projects/custom-knowledge',
+          custom: true,
+          exists: false,
+        },
+      },
+    };
 
     const html = renderToStaticMarkup(<BotsSettings />);
     expect(html).toContain('群聊点名');
     expect(html).toContain('已开启');
     expect(html).toContain('删除');
     expect(html).not.toContain('管理群');
+    expect(html).toContain('/projects/custom-knowledge');
+    expect(html).toContain('自定义');
+    expect(html).toContain('资料文件夹不存在');
+    expect(html).toContain('恢复默认');
     expect(data.memoryScopeIds).toEqual(['bot:b1']);
   });
 

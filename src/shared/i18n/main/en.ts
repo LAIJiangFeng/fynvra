@@ -532,6 +532,13 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyUnavailable: 'Unable to handle this right now. Please try again later.',
     statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
     knowledgeOpenFailed: 'Failed to open knowledge folder: {error}',
+    knowledgeMissing: 'Knowledge folder does not exist',
+    knowledgeInvalidPath: 'Invalid knowledge folder path',
+    knowledgeNotDirectory: 'The selected path is not an existing folder',
+    knowledgeRootForbidden: 'Cannot choose a drive root or filesystem root as the knowledge folder',
+    knowledgeSensitiveForbidden:
+      'Cannot choose the home folder, credential folders, or Fynvra data folders as the knowledge folder',
+    pickKnowledgeDir: 'Choose knowledge folder',
     scheduleNotFound: 'Schedule not found',
     scheduleAlreadyRunning: 'This schedule is already running',
     scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',

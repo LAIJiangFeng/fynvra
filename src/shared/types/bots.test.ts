@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseBotCreateInput,
   parseBotScheduleIdInput,
   parseBotScheduleSaveInput,
   parseBotSchedulesListInput,
+  parseBotUpdateInput,
 } from './bots';
 
 describe('bots schedules IPC parsers', () => {
@@ -103,5 +105,30 @@ describe('bots schedules IPC parsers', () => {
     expect(parseBotScheduleIdInput({ id: 'sched-1', extra: 1 })).toBeNull();
     expect(parseBotScheduleIdInput({ id: '' })).toBeNull();
     expect(parseBotScheduleIdInput('sched-1')).toBeNull();
+  });
+});
+
+describe('bots create/update IPC parsers', () => {
+  it('parseBotCreateInput / parseBotUpdateInput 拒绝 Renderer 传入 knowledgeDir', () => {
+    expect(
+      parseBotCreateInput({
+        name: 'Docs',
+        roleId: 'worker',
+        knowledgeDir: '/tmp/docs',
+      })
+    ).toBeNull();
+    expect(
+      parseBotUpdateInput({
+        id: 'bot-1',
+        name: 'Docs',
+        knowledgeDir: '/tmp/docs',
+      })
+    ).toBeNull();
+    expect(
+      parseBotUpdateInput({
+        id: 'bot-1',
+        knowledgeDir: null,
+      })
+    ).toBeNull();
   });
 });
