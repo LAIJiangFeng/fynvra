@@ -4792,7 +4792,7 @@ describe('Bot 群消息经真实 agentHost', () => {
   });
 });
 
-describe('Bot 专属记忆与资料文件夹', () => {
+describe('Bot 专属记忆与系统提示词', () => {
   it('桌面 Bot 会话记忆（spec 与 tool）落到懒创建的私有工作区，群会话仍不带记忆', async () => {
     const botPrivateWs = {
       id: 'ws-bot-b1',
@@ -4903,9 +4903,7 @@ describe('Bot 专属记忆与资料文件夹', () => {
     expect(groupSpawn?.type === 'spawn-session' && groupSpawn.spec.memory).toBeUndefined();
   });
 
-  it('资料文件夹为空时不注入；非空时为桌面/群 Bot 拼进系统提示词且群会话带 groupReadableRoots', async () => {
-    const originalWorker = getBuiltinRole('worker') as Role;
-    const originalPrompt = originalWorker.systemPrompt ?? '';
+  it('桌面与群 Bot 会话直接沿用角色系统提示词，不追加文件清单且群会话不带 groupReadableRoots', async () => {
     const customRole: Role = {
       id: 'custom-bot-role',
       name: 'DocsBot',
@@ -4922,63 +4920,23 @@ describe('Bot 专属记忆与资料文件夹', () => {
         list: async () => [...BUILTIN_ROLES, customRole],
       },
     });
-    const knowledgeDir = join(env.dir, 'bots', 'b1', 'knowledge');
 
-    // 1. 资料文件夹不存在 / 为空目录时不带
-    const emptyDesk = await env.host.create({
+    // 即使磁盘上遗留了旧目录和文件，也不再拼进系统提示词或放入 groupReadableRoots
+    const legacyDir = join(env.dir, 'bots', 'b1', 'docs');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, 'spec.md'), 'rules');
+
+    const desk = await env.host.create({
       workspaceId: 'ws-1',
       roleId: customRole.id,
       bot: { id: 'b1' },
     });
-    if (!emptyDesk.ok) throw new Error(emptyDesk.error);
-    await env.host.prompt(emptyDesk.session.id, 'hi');
+    if (!desk.ok) throw new Error(desk.error);
+    await env.host.prompt(desk.session.id, 'hi');
     let spawn = env.sent('spawn-session').at(-1);
     expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe(
       'Base bot instructions.'
     );
-
-    mkdirSync(knowledgeDir, { recursive: true });
-    const emptyDirDesk = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1' },
-    });
-    if (!emptyDirDesk.ok) throw new Error(emptyDirDesk.error);
-    await env.host.prompt(emptyDirDesk.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe(
-      'Base bot instructions.'
-    );
-
-    // 2. 写入资料文件（含隐藏文件跳过测试）
-    writeFileSync(join(knowledgeDir, 'spec.md'), 'rules');
-    writeFileSync(join(knowledgeDir, '.secret.md'), 'skip');
-    mkdirSync(join(knowledgeDir, 'templates'), { recursive: true });
-    writeFileSync(join(knowledgeDir, 'templates', 'weekly.md'), 'weekly');
-
-    // 桌面 Bot 会话带清单，但不改原角色对象
-    const nonEmptyDesk = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1' },
-    });
-    if (!nonEmptyDesk.ok) throw new Error(nonEmptyDesk.error);
-    await env.host.prompt(nonEmptyDesk.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    const deskPrompt = spawn?.type === 'spawn-session' ? spawn.spec.role.systemPrompt : '';
-    expect(deskPrompt).toContain('Base bot instructions.');
-    expect(deskPrompt).toContain('# Knowledge folder');
-    expect(deskPrompt).toContain(`Folder: ${knowledgeDir}`);
-    expect(deskPrompt).toContain('- spec.md');
-    expect(deskPrompt).toContain('- templates/weekly.md');
-    expect(deskPrompt).not.toContain('.secret.md');
-    expect(customRole.systemPrompt).toBe('Base bot instructions.');
-    expect(originalWorker.systemPrompt ?? '').toBe(originalPrompt);
-
-    // 群 Bot 会话按 session.bot.id 取各自资料目录并放进 groupReadableRoots（小助理与被点名自建 Bot 各自隔离）
-    const assistantKnowledgeDir = join(env.dir, 'bots', 'assistant', 'knowledge');
-    mkdirSync(assistantKnowledgeDir, { recursive: true });
-    writeFileSync(join(assistantKnowledgeDir, 'assist.md'), 'assistant guide');
 
     const groupSession = await env.host.create({
       workspaceId: 'ws-1',
@@ -4988,124 +4946,10 @@ describe('Bot 专属记忆与资料文件夹', () => {
     if (!groupSession.ok) throw new Error(groupSession.error);
     await env.host.prompt(groupSession.session.id, 'hi');
     spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
-      `Folder: ${knowledgeDir}`
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe(
+      'Base bot instructions.'
     );
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).not.toContain(
-      'assist.md'
-    );
-    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
-      knowledgeDir,
-    ]);
-
-    const assistantGroup = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: 'assistant',
-      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g2' } },
-    });
-    if (!assistantGroup.ok) throw new Error(assistantGroup.error);
-    await env.host.prompt(assistantGroup.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
-      `Folder: ${assistantKnowledgeDir}`
-    );
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
-      '- assist.md'
-    );
-    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
-      assistantKnowledgeDir,
-    ]);
-  });
-
-  it('自定义资料文件夹：通过校验时桌面/群提示词与 groupReadableRoots 使用它；不通过时两样都不带并记日志', async () => {
-    const customRole: Role = {
-      id: 'custom-knowledge-role',
-      name: 'DocsBot',
-      description: 'Docs helper',
-      skillIds: [],
-      mcpServerIds: [],
-      tools: 'all',
-      approvalMode: 'auto-edits',
-      systemPrompt: 'Base prompt.',
-    };
-    const logs: Array<[string, string]> = [];
-    const customDir = mkdtempSync(join(tmpdir(), 'fynvra-custom-knowledge-'));
-    dirs.push(customDir);
-    writeFileSync(join(customDir, 'playbook.md'), 'rules');
-    const customDirReal = await fs.realpath(customDir);
-
-    let configured: { path: string; custom: boolean } | undefined = {
-      path: customDir,
-      custom: true,
-    };
-    const env = setup({
-      roles: {
-        get: async (id) => (id === customRole.id ? customRole : getBuiltinRole(id)),
-        list: async () => [...BUILTIN_ROLES, customRole],
-      },
-      log: (level, message) => logs.push([level, message]),
-    });
-    env.host.setBotKnowledgeDirLookup(() => configured);
-
-    // 1. 合法自定义目录：桌面与群会话都使用自定义目录，群会话带 groupReadableRoots
-    const desk = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1' },
-    });
-    if (!desk.ok) throw new Error(desk.error);
-    await env.host.prompt(desk.session.id, 'hi');
-    let spawn = env.sent('spawn-session').at(-1);
-    const deskPrompt = spawn?.type === 'spawn-session' ? spawn.spec.role.systemPrompt : '';
-    expect(deskPrompt).toContain(`Folder: ${customDirReal}`);
-    expect(deskPrompt).toContain('- playbook.md');
-
-    const groupOk = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g1' } },
-    });
-    if (!groupOk.ok) throw new Error(groupOk.error);
-    await env.host.prompt(groupOk.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
-      `Folder: ${customDirReal}`
-    );
-    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
-      customDirReal,
-    ]);
-
-    // 2. 自定义目录不通过校验（落在 userData 内，或目录不存在）：两样都不带，且只记日志不报错
-    const insideUserData = join(env.dir, 'inside-userdata');
-    mkdirSync(insideUserData, { recursive: true });
-    writeFileSync(join(insideUserData, 'secret.md'), 'leak');
-    configured = { path: insideUserData, custom: true };
-
-    const badGroup = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g2' } },
-    });
-    if (!badGroup.ok) throw new Error(badGroup.error);
-    await env.host.prompt(badGroup.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe('Base prompt.');
     expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toBeUndefined();
-    expect(
-      logs.some(([level, msg]) => level === 'warn' && msg.includes('skipped custom knowledge'))
-    ).toBe(true);
-
-    // 不存在的自定义目录也同样跳过两样
-    configured = { path: join(customDir, 'missing-subdir'), custom: true };
-    const missingGroup = await env.host.create({
-      workspaceId: 'ws-1',
-      roleId: customRole.id,
-      bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g3' } },
-    });
-    if (!missingGroup.ok) throw new Error(missingGroup.error);
-    await env.host.prompt(missingGroup.session.id, 'hi');
-    spawn = env.sent('spawn-session').at(-1);
-    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe('Base prompt.');
-    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toBeUndefined();
+    expect(customRole.systemPrompt).toBe('Base bot instructions.');
   });
 });

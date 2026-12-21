@@ -22,11 +22,9 @@ import type {
   BotChatBotInput,
   BotChatRefInput,
   BotCreateInput,
-  BotKnowledgeDirInfo,
   BotsView,
   BotUpdateInput,
   BotWorkDirInfo,
-  ChooseBotKnowledgeDirResult,
   ChooseBotWorkDirResult,
 } from '@shared/types/bots';
 import { MAX_BOT_STATUS_ERROR_CHARS } from '@shared/types/bots';
@@ -40,13 +38,6 @@ import { samePath } from '../gitRepository';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
 import { type BotFolderFs, botWorkDir, isExistingDirectory, validateBotFolder } from './folder';
-import {
-  botKnowledgeDir,
-  ensureBotKnowledgeDir,
-  type ResolvedBotKnowledgeDir,
-  resolveBotKnowledgeDir,
-  validateBotKnowledgeDir,
-} from './knowledge';
 import {
   PRECHECK_MAX_TOKENS,
   PRECHECK_SYSTEM_PROMPT,
@@ -76,10 +67,8 @@ export interface BotServiceDeps {
   agentDir?: string;
   /** 群敏感路径清单（测试可注入）；缺省按 `agentDir` 计算 */
   sensitivePaths?: () => readonly string[];
-  /** 资料文件夹与工作文件夹文件系统操作（测试可注入假实现） */
-  knowledgeFs?: BotFolderFs;
-  /** 资料文件夹选择器（测试可注入假实现） */
-  pickKnowledgeDir?: (defaultPath: string) => Promise<string | null>;
+  /** 工作文件夹文件系统操作（测试可注入假实现） */
+  folderFs?: BotFolderFs;
   /** 工作文件夹选择器（测试可注入假实现） */
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
@@ -123,17 +112,6 @@ export interface BotService {
   load(): Promise<void>;
   get(id: string): Promise<Bot | undefined>;
   view(): Promise<BotsView>;
-  /** 返回 Bot 当前生效的资料文件夹（自定义目录优先，否则为默认目录） */
-  resolveKnowledgeDir(id: string): Promise<ResolvedBotKnowledgeDir | undefined>;
-  /** 确认 Bot 存在并准备资料文件夹：默认目录不存在时懒创建，自定义目录不自动创建 */
-  prepareKnowledgeDir(id: string): Promise<IpcResult<{ path: string }>>;
-  /** 选目录并校验后写入 Bot 自定义资料文件夹 */
-  chooseKnowledgeDir(
-    id: string,
-    pickDir?: (defaultPath: string) => Promise<string | null>
-  ): Promise<ChooseBotKnowledgeDirResult>;
-  /** 清除自定义资料文件夹，恢复默认位置（不删磁盘目录） */
-  resetKnowledgeDir(id: string): Promise<IpcResult>;
   /** 选目录并校验后更换 Bot 工作文件夹：命中可见项目则改绑，否则就地迁移唯一私有工作区路径 */
   chooseWorkDir(
     id: string,
@@ -271,7 +249,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       : agentDir
         ? groupSensitivePaths(agentDir)
         : undefined;
-  const knowledgeFs = deps.knowledgeFs;
+  const folderFs = deps.folderFs;
   const log = deps.log ?? ((message: string) => console.warn(`[bots] ${message}`));
   const newId = deps.newId ?? (() => `bot-${randomUUID()}`);
   const now = deps.now ?? Date.now;
@@ -402,7 +380,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
   async function findVisibleWorkspaceByPath(
     targetRealPath: string
   ): Promise<Workspace | undefined> {
-    const realpathFn = knowledgeFs?.realpath ?? nodeRealpath;
+    const realpathFn = folderFs?.realpath ?? nodeRealpath;
     for (const workspace of deps.workspaces.list?.() ?? []) {
       if (workspace.hidden) continue;
       if (samePath(resolve(workspace.repoPath), targetRealPath)) return workspace;
@@ -426,7 +404,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (!workspace) return fail(translate('bots.noWorkspace'));
     if (
       isCustomPrivateWorkspace(bot.id, workspace) &&
-      !(await isExistingDirectory(workspace.repoPath, knowledgeFs))
+      !(await isExistingDirectory(workspace.repoPath, folderFs))
     ) {
       return fail(translate('bots.noWorkspace'));
     }
@@ -717,93 +695,6 @@ export function createBotService(deps: BotServiceDeps): BotService {
       await loadStore();
       return store.data().bots.find((bot) => bot.id === id);
     },
-    async resolveKnowledgeDir(id) {
-      if (!botsDir) return undefined;
-      await loadStore();
-      const bot = store.data().bots.find((item) => item.id === id);
-      if (bot) return resolveBotKnowledgeDir(botsDir, bot);
-      try {
-        return { path: botKnowledgeDir(botsDir, id), custom: false };
-      } catch {
-        return undefined;
-      }
-    },
-    async prepareKnowledgeDir(id) {
-      await loadStore();
-      const bot = store.data().bots.find((item) => item.id === id);
-      if (!bot) return fail(translate('bots.notFound'));
-      if (!botsDir)
-        return fail(translate('bots.knowledgeOpenFailed', { error: 'bots directory unavailable' }));
-      const resolved = resolveBotKnowledgeDir(botsDir, bot);
-      if (resolved.custom) {
-        const exists = await isExistingDirectory(resolved.path, knowledgeFs);
-        if (!exists) return fail(translate('bots.knowledgeMissing'));
-        return { ok: true, path: resolved.path };
-      }
-      try {
-        const existedBefore = await isExistingDirectory(resolved.path, knowledgeFs);
-        const path = await ensureBotKnowledgeDir(botsDir, bot.id);
-        if (!existedBefore) deps.onChanged();
-        return { ok: true, path };
-      } catch (reason) {
-        return fail(translate('bots.knowledgeOpenFailed', { error: errorMessage(reason) }));
-      }
-    },
-    async chooseKnowledgeDir(id, pickDir = deps.pickKnowledgeDir) {
-      await loadStore();
-      const bot = store.data().bots.find((item) => item.id === id);
-      if (!bot) return fail(translate('bots.notFound'));
-      if (!botsDir)
-        return fail(translate('bots.knowledgeOpenFailed', { error: 'bots directory unavailable' }));
-      if (!pickDir) return fail(translate('bots.invalid'));
-      const current = resolveBotKnowledgeDir(botsDir, bot);
-      const selected = await pickDir(current.path);
-      if (selected === null || selected === undefined) {
-        return { ok: true, canceled: true };
-      }
-      const sensitive = sensitivePathsList();
-      if (!sensitive) {
-        return fail(
-          translate('bots.knowledgeOpenFailed', { error: 'agent directory unavailable' })
-        );
-      }
-      const validated = await validateBotKnowledgeDir(selected, {
-        sensitivePaths: sensitive,
-        fs: knowledgeFs,
-      });
-      if (!validated.ok) return fail(validated.error);
-      const saved = await save((data) => {
-        if (!data.bots.some((item) => item.id === id)) {
-          throw new BotNotFoundError();
-        }
-        return {
-          ...data,
-          bots: data.bots.map((item) =>
-            item.id === id ? { ...item, knowledgeDir: validated.path } : item
-          ),
-        };
-      });
-      return saved.ok ? { ok: true, path: validated.path } : saved;
-    },
-    async resetKnowledgeDir(id) {
-      await loadStore();
-      const bot = store.data().bots.find((item) => item.id === id);
-      if (!bot) return fail(translate('bots.notFound'));
-      if (bot.knowledgeDir === undefined) return { ok: true };
-      return save((data) => {
-        if (!data.bots.some((item) => item.id === id)) {
-          throw new BotNotFoundError();
-        }
-        return {
-          ...data,
-          bots: data.bots.map((item) => {
-            if (item.id !== id) return item;
-            const { knowledgeDir: _removed, ...rest } = item;
-            return rest;
-          }),
-        };
-      });
-    },
     async chooseWorkDir(id, pickDir = deps.pickWorkDir) {
       await loadStore();
       const initialBot = store.data().bots.find((item) => item.id === id);
@@ -824,7 +715,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       }
       const validated = await validateBotFolder(selected, {
         sensitivePaths: sensitive,
-        fs: knowledgeFs,
+        fs: folderFs,
       });
       if (!validated.ok) return fail(validated.error);
 
@@ -902,7 +793,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const existingPrivate = deps.workspaces.findByBotId?.(bot.id);
       const wasDefaultPath =
         existingPrivate !== undefined && isDefaultWorkDir(bot.id, existingPrivate.repoPath);
-      const existedBefore = await isExistingDirectory(defaultPath, knowledgeFs);
+      const existedBefore = await isExistingDirectory(defaultPath, folderFs);
       let privateWorkspace: Workspace;
       try {
         await deps.workspaces.ensureForBot(bot.id, bot.name);
@@ -941,27 +832,16 @@ export function createBotService(deps: BotServiceDeps): BotService {
         data.defaultBotId && bots.some((bot) => bot.id === data.defaultBotId && bot.groups === true)
           ? data.defaultBotId
           : undefined;
-      let knowledgeDirs: Record<string, BotKnowledgeDirInfo> | undefined;
       let workDirs: Record<string, BotWorkDirInfo> | undefined;
       if (botsDir) {
-        const [knowledgeEntries, workEntries] = await Promise.all([
-          Promise.all(
-            bots.map(async (bot) => {
-              const resolved = resolveBotKnowledgeDir(botsDir, bot);
-              const exists = await isExistingDirectory(resolved.path, knowledgeFs);
-              return [bot.id, { ...resolved, exists }] as const;
-            })
-          ),
-          Promise.all(
-            bots.map(async (bot) => {
-              const resolved = resolveBotWorkDir(bot);
-              if (!resolved) return null;
-              const exists = await isExistingDirectory(resolved.path, knowledgeFs);
-              return [bot.id, { ...resolved, exists }] as const;
-            })
-          ),
-        ]);
-        knowledgeDirs = Object.fromEntries(knowledgeEntries);
+        const workEntries = await Promise.all(
+          bots.map(async (bot) => {
+            const resolved = resolveBotWorkDir(bot);
+            if (!resolved) return null;
+            const exists = await isExistingDirectory(resolved.path, folderFs);
+            return [bot.id, { ...resolved, exists }] as const;
+          })
+        );
         workDirs = Object.fromEntries(workEntries.filter((entry) => entry !== null));
       }
       return {
@@ -979,7 +859,6 @@ export function createBotService(deps: BotServiceDeps): BotService {
           };
         }),
         ...(workDirs ? { workDirs } : {}),
-        ...(knowledgeDirs ? { knowledgeDirs } : {}),
       };
     },
     async create(input) {
@@ -1301,7 +1180,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         if (
           !workspace ||
           (isCustomPrivateWorkspace(chosen.id, workspace) &&
-            !(await isExistingDirectory(workspace.repoPath, knowledgeFs)))
+            !(await isExistingDirectory(workspace.repoPath, folderFs)))
         ) {
           return { accepted: false, reason: 'no-workspace' };
         }

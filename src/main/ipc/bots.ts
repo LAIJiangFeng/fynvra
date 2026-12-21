@@ -17,7 +17,7 @@ import {
   parseBotUpdateInput,
 } from '@shared/types/bots';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
-import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions, shell } from 'electron';
+import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
 import { translate } from '../i18n';
 import { getBotScheduler, getBotService } from '../services/bots/instance';
 import type { BotScheduler } from '../services/bots/scheduler';
@@ -25,37 +25,30 @@ import type { BotService } from '../services/bots/service';
 
 type Handler = (raw: unknown, sender?: Electron.WebContents) => Promise<unknown>;
 
-export type PickBotKnowledgeDir = (
+export type PickBotWorkDir = (
   defaultPath: string,
   sender?: Electron.WebContents
 ) => Promise<string | null>;
 
-const defaultPickDir =
-  (titleKey: 'bots.pickKnowledgeDir' | 'bots.pickWorkDir'): PickBotKnowledgeDir =>
-  async (defaultPath, sender) => {
-    const options: OpenDialogOptions = {
-      title: translate(titleKey),
-      buttonLabel: translate('common.choose'),
-      properties: ['openDirectory', 'createDirectory'],
-      defaultPath,
-    };
-    const win = sender ? BrowserWindow.fromWebContents(sender) : null;
-    const result = win
-      ? await dialog.showOpenDialog(win, options)
-      : await dialog.showOpenDialog(options);
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+const defaultPickWorkDir: PickBotWorkDir = async (defaultPath, sender) => {
+  const options: OpenDialogOptions = {
+    title: translate('bots.pickWorkDir'),
+    buttonLabel: translate('common.choose'),
+    properties: ['openDirectory', 'createDirectory'],
+    defaultPath,
   };
+  const win = sender ? BrowserWindow.fromWebContents(sender) : null;
+  const result = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+};
 
-const defaultPickKnowledgeDir = defaultPickDir('bots.pickKnowledgeDir');
-const defaultPickWorkDir = defaultPickDir('bots.pickWorkDir');
-
-/** handler 表（channel → handler），服务、调度器、打开目录器与目录选择器可注入便于测试 */
+/** handler 表（channel → handler），服务、调度器与目录选择器可注入便于测试 */
 export function createBotHandlers(
   service: () => BotService | undefined = getBotService,
   scheduler: () => BotScheduler | undefined = getBotScheduler,
-  openPath: (target: string) => Promise<string> = (target) => shell.openPath(target),
-  pickKnowledgeDir: PickBotKnowledgeDir = defaultPickKnowledgeDir,
-  pickWorkDir: PickBotKnowledgeDir = defaultPickWorkDir
+  pickWorkDir: PickBotWorkDir = defaultPickWorkDir
 ): Record<string, Handler> {
   const invalid = async () => ({ ok: false as const, error: translate('bots.invalid') });
   /** 收窄通过后交给目标服务；服务未接线或抛错时返回可读错误 */
@@ -122,20 +115,6 @@ export function createBotHandlers(
     ),
     [IPC_CHANNELS.BOTS_RESET_WORK_DIR]: handle(parseBotIdInput, (bots, { id }) =>
       bots.resetWorkDir(id)
-    ),
-    [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE]: handle(parseBotIdInput, async (bots, { id }) => {
-      const prepared = await bots.prepareKnowledgeDir(id);
-      if (!prepared.ok) return prepared;
-      const error = await openPath(prepared.path);
-      return error
-        ? { ok: false, error: translate('bots.knowledgeOpenFailed', { error }) }
-        : { ok: true };
-    }),
-    [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR]: handle(parseBotIdInput, (bots, { id }, sender) =>
-      bots.chooseKnowledgeDir(id, (defaultPath) => pickKnowledgeDir(defaultPath, sender))
-    ),
-    [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR]: handle(parseBotIdInput, (bots, { id }) =>
-      bots.resetKnowledgeDir(id)
     ),
     [IPC_CHANNELS.BOTS_SCHEDULES_LIST]: handleSchedule(
       parseBotSchedulesListInput,

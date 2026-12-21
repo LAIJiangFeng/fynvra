@@ -6,7 +6,6 @@ import {
   defaultBotAvatar,
   MAX_BOT_AVATAR_DATA_URL_CHARS,
   MAX_BOT_CANDIDATES,
-  MAX_BOT_KNOWLEDGE_DIR_CHARS,
   normalizeBotName,
   parseBotsData,
 } from './bots';
@@ -512,39 +511,25 @@ describe('parseBotsData', () => {
     ]);
   });
 
-  it('knowledgeDir 合法（绝对路径且 ≤ 1024）时保留，不合法只丢掉字段而保留 Bot 本身', () => {
-    const unixPath = '/projects/docs/bot-knowledge';
-    const winPath = 'D:\\Projects\\Docs\\Bot';
-    const maxLenPath = `/${'a'.repeat(MAX_BOT_KNOWLEDGE_DIR_CHARS - 1)}`;
-    const tooLongPath = `/${'a'.repeat(MAX_BOT_KNOWLEDGE_DIR_CHARS)}`;
-
+  it('bots.json 里带旧的 knowledgeDir 字段时，Bot 照常解析，字段被丢掉', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'b1', name: 'Unix', roleId: 'worker', knowledgeDir: unixPath },
-        { id: 'b2', name: 'Win', roleId: 'worker', knowledgeDir: winPath },
-        { id: 'b3', name: 'MaxLen', roleId: 'worker', knowledgeDir: maxLenPath },
-        { id: 'b4', name: 'Rel', roleId: 'worker', knowledgeDir: 'relative/path' },
-        { id: 'b5', name: 'Space', roleId: 'worker', knowledgeDir: ' /leading/space' },
-        { id: 'b6', name: 'Empty', roleId: 'worker', knowledgeDir: '' },
-        { id: 'b7', name: 'TooLong', roleId: 'worker', knowledgeDir: tooLongPath },
-        { id: 'b8', name: 'NullByte', roleId: 'worker', knowledgeDir: '/bad\0/path' },
-        { id: 'b9', name: 'NonStr', roleId: 'worker', knowledgeDir: 123 },
+        { id: 'b1', name: 'Unix', roleId: 'worker', knowledgeDir: '/projects/docs/old' },
+        { id: 'b2', name: 'Win', roleId: 'worker', knowledgeDir: 'D:\\Projects\\Docs\\Bot' },
+        { id: 'b3', name: 'Invalid', roleId: 'worker', knowledgeDir: 123 },
       ],
       chats: [],
       candidates: [],
     });
 
     expect(parsed?.bots).toEqual([
-      { id: 'b1', name: 'Unix', roleId: 'worker', knowledgeDir: unixPath },
-      { id: 'b2', name: 'Win', roleId: 'worker', knowledgeDir: winPath },
-      { id: 'b3', name: 'MaxLen', roleId: 'worker', knowledgeDir: maxLenPath },
-      { id: 'b4', name: 'Rel', roleId: 'worker' },
-      { id: 'b5', name: 'Space', roleId: 'worker' },
-      { id: 'b6', name: 'Empty', roleId: 'worker' },
-      { id: 'b7', name: 'TooLong', roleId: 'worker' },
-      { id: 'b8', name: 'NullByte', roleId: 'worker' },
-      { id: 'b9', name: 'NonStr', roleId: 'worker' },
+      { id: 'b1', name: 'Unix', roleId: 'worker' },
+      { id: 'b2', name: 'Win', roleId: 'worker' },
+      { id: 'b3', name: 'Invalid', roleId: 'worker' },
     ]);
+    for (const bot of parsed?.bots ?? []) {
+      expect('knowledgeDir' in bot).toBe(false);
+    }
   });
 });

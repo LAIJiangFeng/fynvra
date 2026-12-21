@@ -112,25 +112,25 @@ describe('bots schedules IPC parsers', () => {
 });
 
 describe('bots create/update IPC parsers', () => {
-  it('parseBotCreateInput / parseBotUpdateInput 拒绝 Renderer 传入 knowledgeDir', () => {
+  it('parseBotCreateInput / parseBotUpdateInput 拒绝多余键', () => {
     expect(
       parseBotCreateInput({
         name: 'Docs',
         roleId: 'worker',
-        knowledgeDir: '/tmp/docs',
+        extraDir: '/tmp/docs',
       })
     ).toBeNull();
     expect(
       parseBotUpdateInput({
         id: 'bot-1',
         name: 'Docs',
-        knowledgeDir: '/tmp/docs',
+        extraDir: '/tmp/docs',
       })
     ).toBeNull();
     expect(
       parseBotUpdateInput({
         id: 'bot-1',
-        knowledgeDir: null,
+        extraDir: null,
       })
     ).toBeNull();
   });

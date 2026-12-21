@@ -1,5 +1,4 @@
 import { MAX_BOT_AVATAR_DATA_URL_CHARS } from '@fynvra/core';
-import type { IpcResult } from '@shared/types/ipc';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
 import type { BotScheduler } from '../services/bots/scheduler';
@@ -14,7 +13,6 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: mocks.fromWebContents },
   dialog: { showOpenDialog: mocks.showOpenDialog },
   ipcMain: { handle: vi.fn() },
-  shell: { openPath: vi.fn(async () => '') },
 }));
 
 const { createBotHandlers } = await import('./bots');
@@ -32,21 +30,6 @@ function fakeService() {
     removeChat: vi.fn(async () => ({ ok: true })),
     openSession: vi.fn(async () => ({ ok: true })),
     newSession: vi.fn(async () => ({ ok: true })),
-    prepareKnowledgeDir: vi.fn(
-      async (): Promise<IpcResult<{ path: string }>> => ({
-        ok: true,
-        path: '/userData/bots/assistant/knowledge',
-      })
-    ),
-    chooseKnowledgeDir: vi.fn(
-      async (_id: string, pickDir?: (defaultPath: string) => Promise<string | null>) => {
-        const picked = await pickDir?.('/userData/bots/assistant/knowledge');
-        return picked
-          ? ({ ok: true, path: picked } as const)
-          : ({ ok: true, canceled: true } as const);
-      }
-    ),
-    resetKnowledgeDir: vi.fn(async () => ({ ok: true })),
     chooseWorkDir: vi.fn(
       async (_id: string, pickDir?: (defaultPath: string) => Promise<string | null>) => {
         const picked = await pickDir?.('/userData/bots/assistant');
@@ -68,18 +51,16 @@ function fakeScheduler() {
   };
 }
 
-function setup(openPath: (target: string) => Promise<string> = vi.fn(async () => '')) {
+function setup() {
   const service = fakeService();
   const scheduler = fakeScheduler();
   const handlers = createBotHandlers(
     () => service as unknown as BotService,
-    () => scheduler as unknown as BotScheduler,
-    openPath
+    () => scheduler as unknown as BotScheduler
   );
   return {
     service,
     scheduler,
-    openPath,
     invoke: (channel: string, raw?: unknown) => handlers[channel]?.(raw),
   };
 }
@@ -171,32 +152,6 @@ describe('bots IPC', () => {
     });
     await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
     expect(service.openSession).toHaveBeenCalledWith('assistant');
-    const openKnowledge = await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant' });
-    expect(openKnowledge).toEqual({ ok: true });
-    expect(service.prepareKnowledgeDir).toHaveBeenCalledWith('assistant');
-
-    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
-    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
-      ok: true,
-      canceled: true,
-    });
-    expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        properties: ['openDirectory', 'createDirectory'],
-        defaultPath: '/userData/bots/assistant/knowledge',
-      })
-    );
-
-    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/projects/docs'] });
-    expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
-      ok: true,
-      path: '/projects/docs',
-    });
-
-    expect(await invoke(IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: 'assistant' })).toEqual({
-      ok: true,
-    });
-    expect(service.resetKnowledgeDir).toHaveBeenCalledWith('assistant');
 
     mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
     expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant' })).toEqual({
@@ -248,27 +203,6 @@ describe('bots IPC', () => {
     expect(scheduler.runNow).toHaveBeenCalledWith('sched-1');
   });
 
-  it('open-knowledge：校验失败/Bot 不存在/文件管理器失败时返回错误', async () => {
-    const openPath = vi.fn(async () => '');
-    const { service, invoke } = setup(openPath);
-    service.prepareKnowledgeDir.mockResolvedValueOnce({
-      ok: false as never,
-      error: 'Bot 不存在',
-    });
-    expect(await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'missing' })).toEqual({
-      ok: false,
-      error: 'Bot 不存在',
-    });
-    expect(openPath).not.toHaveBeenCalled();
-
-    openPath.mockResolvedValueOnce('Access denied');
-    expect(await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant' })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('Access denied'),
-    });
-    expect(openPath).toHaveBeenCalledWith('/userData/bots/assistant/knowledge');
-  });
-
   it('拒绝多余键、非法值与空改动，不调服务', async () => {
     const { service, scheduler, invoke } = setup();
     const bad: [string, unknown][] = [
@@ -278,7 +212,6 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', knowledgeDir: '/tmp/docs' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', groups: 'yes' }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', avatar: null }],
       [
@@ -319,7 +252,6 @@ describe('bots IPC', () => {
       ],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
-      [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', knowledgeDir: '/tmp/docs' }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
       [
@@ -353,15 +285,6 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
       [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
-      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, 'assistant'],
-      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: '../evil' }],
-      [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant', extra: 1 }],
-      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, 'assistant'],
-      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: '../evil' }],
-      [IPC_CHANNELS.BOTS_CHOOSE_KNOWLEDGE_DIR, { id: 'assistant', path: '/tmp/docs' }],
-      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, 'assistant'],
-      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: '../evil' }],
-      [IPC_CHANNELS.BOTS_RESET_KNOWLEDGE_DIR, { id: 'assistant', extra: 1 }],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, 'assistant'],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: '../evil' }],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant', path: '/tmp/work' }],

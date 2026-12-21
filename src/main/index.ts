@@ -274,7 +274,6 @@ if (!app.requestSingleInstanceLock()) {
         normalizeAvatarImage: normalizeBotAvatarImage,
       });
       setBotService(botService);
-      agentHost.setBotKnowledgeDirLookup((botId) => botService.resolveKnowledgeDir(botId));
       const botScheduler = createBotScheduler({
         store: botStore,
         agentHost,
