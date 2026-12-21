@@ -185,6 +185,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
               ...(spec.groupSensitivePaths
                 ? { groupSensitivePaths: spec.groupSensitivePaths }
                 : {}),
+              ...(spec.groupReadableRoots ? { groupReadableRoots: spec.groupReadableRoots } : {}),
             }
           : {}),
         // 项目记忆：只有 spec 带了、不是档位会话且有宿主时才装配

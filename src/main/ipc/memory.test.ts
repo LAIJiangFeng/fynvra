@@ -12,6 +12,19 @@ const mocks = vi.hoisted(() => ({
   userDataDir: '/app-data',
   sessions: new Map<string, Record<string, unknown>>(),
   workspaces: new Map<string, Record<string, unknown>>(),
+  bots: new Map<string, { id: string; name: string }>(),
+  ensureForBot: vi.fn(async (botId: string, name?: string) => {
+    const ws = {
+      id: `ws-${botId}`,
+      name: name ?? botId,
+      repoPath: join(mocks.userDataDir, 'bots', botId),
+      vcs: 'none',
+      hidden: true,
+      botId,
+    };
+    mocks.workspaces.set(ws.id, ws);
+    return ws;
+  }),
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => mocks.userDataDir },
@@ -24,12 +37,27 @@ vi.mock('./settings', () => ({
   getSettingsFile: () => ({ read: () => ({ preferences: { memory: { enabled: true } } }) }),
 }));
 vi.mock('./sessions', () => ({
-  getSessionStore: () => ({ get: (id: string) => mocks.sessions.get(id) }),
+  getSessionStore: () => ({
+    get: (id: string) => mocks.sessions.get(id),
+    list: (workspaceId: string) =>
+      [...mocks.sessions.values()].filter((entry) => entry.workspaceId === workspaceId),
+  }),
   getAgentHost: vi.fn(),
 }));
-vi.mock('./orchestration', () => ({ getOrchestrationRegistry: vi.fn() }));
+vi.mock('./orchestration', () => ({
+  getOrchestrationRegistry: () => ({ readSnapshot: async () => undefined }),
+}));
 vi.mock('./workspaces', () => ({
-  getWorkspaceService: () => ({ get: (id: string) => mocks.workspaces.get(id) }),
+  getWorkspaceService: () => ({
+    get: (id: string) => mocks.workspaces.get(id),
+    findByBotId: (botId: string) => [...mocks.workspaces.values()].find((ws) => ws.botId === botId),
+    ensureForBot: (botId: string, name?: string) => mocks.ensureForBot(botId, name),
+  }),
+}));
+vi.mock('../services/bots/instance', () => ({
+  getBotService: () => ({
+    get: async (id: string) => mocks.bots.get(id),
+  }),
 }));
 vi.mock('../services/secrets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/secrets')>()),
@@ -192,6 +220,53 @@ describe('memory IPC', () => {
     expect(await call(IPC_CHANNELS.MEMORY_CLEAR, { workspaceId: 'w1' })).toEqual({ ok: true });
     expect(service.clear).toHaveBeenCalledWith('w1');
   });
+
+  it('bot:<botId> 作用域：查不到私有工作区时列表返回空、修改报错、新增才懒创建；Bot 不存在时报错', async () => {
+    mocks.bots.clear();
+    mocks.workspaces.clear();
+    mocks.bots.set('b-bound', { id: 'b-bound', name: 'Ops' });
+
+    // Bot 不存在时直接拒绝，不创建私有工作区
+    expect(await call(IPC_CHANNELS.MEMORY_LIST, { workspaceId: 'bot:missing' })).toMatchObject({
+      ok: false,
+    });
+    expect(mocks.ensureForBot).not.toHaveBeenCalled();
+
+    // 未建私有工作区：list 返回空，clear 返回 removed: 0，update/remove 报 notFound，都不建目录
+    expect(await call(IPC_CHANNELS.MEMORY_LIST, { workspaceId: 'bot:b-bound' })).toEqual({
+      ok: true,
+      memories: [],
+      sharedWithWorkspaceIds: [],
+    });
+    expect(await call(IPC_CHANNELS.MEMORY_CLEAR, { workspaceId: 'bot:b-bound' })).toEqual({
+      ok: true,
+      removed: 0,
+    });
+    expect(
+      await call(IPC_CHANNELS.MEMORY_UPDATE, { workspaceId: 'bot:b-bound', id: 1, pinned: true })
+    ).toMatchObject({ ok: false });
+    expect(mocks.ensureForBot).not.toHaveBeenCalled();
+    expect(service.list).not.toHaveBeenCalled();
+
+    // 新增记忆时才懒创建私有工作区并映射到它的真实 workspaceId
+    await call(IPC_CHANNELS.MEMORY_CREATE, {
+      workspaceId: 'bot:b-bound',
+      category: 'profile',
+      content: ' 用中文回复 ',
+    });
+    expect(mocks.ensureForBot).toHaveBeenCalledWith('b-bound', 'Ops');
+    expect(service.create).toHaveBeenCalledWith({
+      workspaceId: 'ws-b-bound',
+      category: 'profile',
+      content: '用中文回复',
+    });
+
+    // 已有私有工作区后，list / update / clear 映射到同一个私有 workspaceId
+    await call(IPC_CHANNELS.MEMORY_LIST, { workspaceId: 'bot:b-bound' });
+    expect(service.list).toHaveBeenCalledWith('ws-b-bound');
+    await call(IPC_CHANNELS.MEMORY_UPDATE, { workspaceId: 'bot:b-bound', id: 2, pinned: true });
+    expect(service.update).toHaveBeenCalledWith({ workspaceId: 'ws-b-bound', id: 2, pinned: true });
+  });
 });
 
 describe('noteMemoryUserPrompt 与 recentUserMessages 证据链路', () => {
@@ -327,5 +402,80 @@ describe('noteMemoryUserPrompt 与 recentUserMessages 证据链路', () => {
         })
       ).ok
     ).toBe(false);
+  });
+
+  it('桌面 Bot 会话（绑定了真实工作区）的记忆活动、历史查询与任务证据映射到 Bot 私有工作区', async () => {
+    const botRepo = join(tempRoot, 'bots', 'b-mem');
+    mkdirSync(botRepo, { recursive: true });
+    mocks.workspaces.set('ws-b-mem', {
+      id: 'ws-b-mem',
+      repoPath: botRepo,
+      vcs: 'none',
+      hidden: true,
+      botId: 'b-mem',
+    });
+    const botSessionId = 's-ipc-bot';
+    const plainSessionId = 's-ipc-plain';
+    const groupBotSessionId = 's-ipc-bot-group';
+    mocks.sessions.set(botSessionId, {
+      id: botSessionId,
+      workspaceId: 'w-ipc',
+      bot: { id: 'b-mem' },
+    });
+    mocks.sessions.set(plainSessionId, {
+      id: plainSessionId,
+      workspaceId: 'w-ipc',
+    });
+    mocks.sessions.set(groupBotSessionId, {
+      id: groupBotSessionId,
+      workspaceId: 'w-ipc',
+      bot: { id: 'b-mem', chat: { pluginId: 'p', chatId: 'g1' } },
+      profile: 'group',
+    });
+
+    const prefText = '以后周报都用要点列表输出';
+    noteMemoryUserPrompt(botSessionId, prefText);
+    writeSessionJsonl(botSessionId, [{ id: 'm1', text: '以后周报都用要点列表输出' }]);
+    writeSessionJsonl(plainSessionId, [{ id: 'm2', text: '普通会话周报安排' }]);
+    writeSessionJsonl(groupBotSessionId, [{ id: 'm3', text: '群聊周报安排' }]);
+
+    const mem = getMemoryService();
+    // 1. 写入映射后的 Bot 私有工作区，只进 ws-b-mem，不污染普通工作区 w-ipc
+    expect(
+      await mem.handle({ sessionId: botSessionId, workspaceId: 'ws-b-mem' }, 'write', {
+        action: 'add',
+        category: 'profile',
+        content: '偏好：周报用要点列表输出',
+        evidence: prefText,
+      })
+    ).toMatchObject({ ok: true, result: { status: 'added' } });
+
+    const botList = await mem.list('ws-b-mem');
+    const wsList = await mem.list('w-ipc');
+    expect(botList.ok && botList.memories.map((m) => m.content)).toContain(
+      '偏好：周报用要点列表输出'
+    );
+    expect(wsList.ok && wsList.memories.some((m) => m.content === '偏好：周报用要点列表输出')).toBe(
+      false
+    );
+
+    // 2. history 调用：传普通工作区 w-ipc 被拒绝；传 ws-b-mem 则只返回当前 Bot 桌面会话记录
+    expect(
+      await mem.handle({ sessionId: botSessionId, workspaceId: 'w-ipc' }, 'history', {
+        query: '周报',
+      })
+    ).toMatchObject({ ok: false });
+
+    const historyRes = await mem.handle(
+      { sessionId: botSessionId, workspaceId: 'ws-b-mem' },
+      'history',
+      { query: '周报' }
+    );
+    expect(historyRes).toMatchObject({ ok: true });
+    const hits = (historyRes as { ok: true; result: { hits: Array<{ sessionId?: string }> } })
+      .result.hits;
+    expect(hits.map((h) => h.sessionId)).toContain(botSessionId);
+    expect(hits.map((h) => h.sessionId)).not.toContain(plainSessionId);
+    expect(hits.map((h) => h.sessionId)).not.toContain(groupBotSessionId);
   });
 });

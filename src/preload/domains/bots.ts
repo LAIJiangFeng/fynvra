@@ -23,6 +23,8 @@ export interface BotsApi {
   /** 打开 Bot 的最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   openSession(id: string): Promise<BotSessionResult>;
   newSession(id: string): Promise<BotSessionResult>;
+  /** 确认 Bot 存在并打开其资料文件夹 */
+  openKnowledge(id: string): Promise<IpcResult>;
   onChanged(callback: () => void): () => void;
 }
 
@@ -42,6 +44,7 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     removeChat: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_REMOVE_CHAT, ref),
     openSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id }),
     newSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_NEW_SESSION, { id }),
+    openKnowledge: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id }),
     onChanged: (callback) => subscribe(IPC_CHANNELS.BOTS_CHANGED, () => callback()),
   };
 }

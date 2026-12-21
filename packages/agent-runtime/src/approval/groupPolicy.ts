@@ -65,6 +65,8 @@ export async function groupRefusal(
         return `${LABEL}: ${toolName} can only write plain paths inside the working directory (${target} was refused)`;
       }
       if (await inGitDir(context, resolveLikePi(cwd, target))) return GIT_DIR_WRITE;
+      const readonlyRefused = await readableRootWriteRefusal(context, target);
+      if (readonlyRefused) return readonlyRefused;
       const refused = await readRefusal(context, target);
       if (refused) return refused;
     }
@@ -161,6 +163,7 @@ async function commandPathRefusal(
       const real = await realpathOfNearest(target.absolute).catch(() => undefined);
       if (real === undefined || !isInside(context.realCwd, real)) return OUTSIDE_COMMAND;
       if (await inGitDir(context, real)) return GIT_DIR_WRITE;
+      if (await readableRootWriteRefusal(context, target.absolute)) return OUTSIDE_COMMAND;
       if (namedSensitive(step.target as string)) return SENSITIVE_COMMAND;
     } else if (step.kind === 'cd') {
       if (step.unknown) {
@@ -346,11 +349,37 @@ async function touchesSensitive(
   return false;
 }
 
+function readableRootDirs(context: GuardContext): string[] {
+  return context.guard.readableRoots.map((dir) => (/\.md$/i.test(dir) ? path.dirname(dir) : dir));
+}
+
 function readableRoot(context: GuardContext, absolute: string): Promise<boolean> {
-  const roots = context.guard.readableRoots.map((dir) =>
-    /\.md$/i.test(dir) ? path.dirname(dir) : dir
-  );
-  return insideReadonlyRoot(roots, context.cwd, absolute, false);
+  return insideReadonlyRoot(readableRootDirs(context), context.cwd, absolute, false);
+}
+
+/**
+ * 敏感根里放行的只读目录（技能、附件、资料文件夹）在群会话里一律不可写；
+ * 即使工作目录恰好包含它们（如独立 Bot 工作区包含 knowledge/），也禁止写入。
+ */
+async function readableRootWriteRefusal(
+  context: GuardContext,
+  target: string
+): Promise<string | undefined> {
+  const dirs = readableRootDirs(context);
+  if (dirs.length === 0) return undefined;
+  const writableExcluded: string[] = [];
+  const lexicalCwd = path.resolve(context.cwd);
+  for (const dir of dirs) {
+    const resolved = path.resolve(dir);
+    const real = await fs.realpath(resolved).catch(() => resolved);
+    if (isInside(resolved, lexicalCwd) || isInside(real, context.realCwd)) continue;
+    writableExcluded.push(dir);
+  }
+  if (writableExcluded.length === 0) return undefined;
+  if (await insideReadonlyRoot(writableExcluded, context.cwd, target, true).catch(() => true)) {
+    return `${LABEL}: ${target} is inside a read-only folder and cannot be written`;
+  }
+  return undefined;
 }
 
 /** grep / find / ls 的搜索根（按真实路径）等于敏感根或是它的上级时拒绝 */

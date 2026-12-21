@@ -11,16 +11,17 @@ import {
   parseBotUpdateInput,
 } from '@shared/types/bots';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
-import { ipcMain } from 'electron';
+import { ipcMain, shell } from 'electron';
 import { translate } from '../i18n';
 import { getBotService } from '../services/bots/instance';
 import type { BotService } from '../services/bots/service';
 
 type Handler = (raw: unknown) => Promise<unknown>;
 
-/** handler 表（channel → handler），服务可注入便于测试 */
+/** handler 表（channel → handler），服务与打开目录器可注入便于测试 */
 export function createBotHandlers(
-  service: () => BotService | undefined = getBotService
+  service: () => BotService | undefined = getBotService,
+  openPath: (target: string) => Promise<string> = (target) => shell.openPath(target)
 ): Record<string, Handler> {
   const invalid = async () => ({ ok: false as const, error: translate('bots.invalid') });
   /** 收窄通过后交给服务；服务未接线或抛错时返回可读错误 */
@@ -69,6 +70,14 @@ export function createBotHandlers(
       bots.openSession(id)
     ),
     [IPC_CHANNELS.BOTS_NEW_SESSION]: handle(parseBotIdInput, (bots, { id }) => bots.newSession(id)),
+    [IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE]: handle(parseBotIdInput, async (bots, { id }) => {
+      const prepared = await bots.prepareKnowledgeDir(id);
+      if (!prepared.ok) return prepared;
+      const error = await openPath(prepared.path);
+      return error
+        ? { ok: false, error: translate('bots.knowledgeOpenFailed', { error }) }
+        : { ok: true };
+    }),
   };
 }
 

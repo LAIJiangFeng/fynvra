@@ -498,5 +498,6 @@ export const mainZhCN = {
     replyViolation: '抱歉，这个请求我在这里不能处理。',
     replyUnavailable: '暂时无法处理，请稍后再试',
     statusErrorHidden: '连接出错（无法核对密钥，已隐藏详情）',
+    knowledgeOpenFailed: '打开资料文件夹失败：{error}',
   },
 };

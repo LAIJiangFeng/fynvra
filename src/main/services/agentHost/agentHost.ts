@@ -16,6 +16,7 @@ import type {
 import {
   isStandardThinkingLevel,
   isThinkingLevel,
+  isValidBotId,
   summarizeWorkflow,
   thinkingLevelName,
 } from '@fynvra/core';
@@ -84,6 +85,7 @@ import {
 } from '@shared/types/settings';
 import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
+import { botKnowledgeDir, readBotKnowledgePrompt } from '../bots/knowledge';
 import { locateImportSources } from '../providers/import/locate';
 import type { SessionAttachments } from '../sessions/attachments';
 import type { BranchTracker } from '../sessions/branches';
@@ -155,7 +157,11 @@ export interface AgentHostDeps {
    * 超过内联上限的聊天附件副本：spawn 时把会话的副本目录作为只读根交给 worker，删除会话时一并删掉。缺省不带
    */
   attachments?: Pick<SessionAttachments, 'dirOf' | 'remove'>;
-  workspaces: { get(id: string): Workspace | undefined };
+  workspaces: {
+    get(id: string): Workspace | undefined;
+    findByBotId?(botId: string): Workspace | undefined;
+    ensureForBot?(botId: string, name: string): Promise<Workspace>;
+  };
   roles: RoleSource;
   models: ModelResolver;
   /** 「设置 → 模型服务」的脱敏视图（不带 key）：model-options 的列表。缺省为空列表 */
@@ -874,6 +880,23 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         deps.workspaces.get(stored.workspaceId)?.vcs === 'none' ||
         (stored.dispatchId !== undefined && stored.worktreeId === undefined);
       const attachmentsDir = deps.attachments?.dirOf(stored.id);
+      const botId = stored.bot && isValidBotId(stored.bot.id) ? stored.bot.id : undefined;
+      const knowledgeDir = botId
+        ? botKnowledgeDir(join(dirname(deps.agentDir), 'bots'), botId)
+        : undefined;
+      const knowledgePrompt = knowledgeDir
+        ? await readBotKnowledgePrompt(knowledgeDir).catch(() => undefined)
+        : undefined;
+      const roleSpec =
+        knowledgePrompt !== undefined
+          ? {
+              ...role,
+              approvalMode: stored.approvalMode,
+              systemPrompt: [role.systemPrompt?.trim(), knowledgePrompt]
+                .filter(Boolean)
+                .join('\n\n'),
+            }
+          : { ...role, approvalMode: stored.approvalMode };
       // 档位会话一律不带记忆（worker 与 agent-runtime 另有拦截）
       const memory = profile ? undefined : await memorySpecFor(stored);
       return {
@@ -881,7 +904,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ref: resolved.ref,
         spec: {
           // 审批门按会话自己的档位建（创建时取自角色，之后可能被用户切过）
-          role: { ...role, approvalMode: stored.approvalMode },
+          role: roleSpec,
           cwd: stored.cwd,
           sessionFile: sessionFilePath(deps.agentDir, stored.id),
           ...(attachmentsDir ? { attachmentsDir } : {}),
@@ -913,7 +936,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
             : {}),
 
           ...(profile === 'group'
-            ? { profile, groupSensitivePaths: groupSensitivePaths(deps.agentDir) }
+            ? {
+                profile,
+                groupSensitivePaths: groupSensitivePaths(deps.agentDir),
+                ...(knowledgeDir ? { groupReadableRoots: [knowledgeDir] } : {}),
+              }
             : {}),
           ...(memory ? { memory } : {}),
         },
@@ -923,10 +950,28 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
   }
 
-  function memoryCallerOf(stored: StoredSession): MemoryCaller {
+  /**
+   * 桌面 Bot 会话（`session.bot` 有值且没有 `bot.chat`）的记忆归属该 Bot 的私有工作区（还没有就懒创建），
+   * 不再使用会话所在的工作区；普通会话与群会话保持原 workspaceId。
+   */
+  async function resolveMemoryWorkspaceId(stored: StoredSession): Promise<string | undefined> {
+    if (!stored.bot || stored.bot.chat !== undefined || stored.profile !== undefined) {
+      return stored.workspaceId;
+    }
+    const current = deps.workspaces.get(stored.workspaceId);
+    if (current?.botId === stored.bot.id) return current.id;
+    const found = deps.workspaces.findByBotId?.(stored.bot.id);
+    if (found) return found.id;
+    if (!isValidBotId(stored.bot.id) || !deps.workspaces.ensureForBot) return undefined;
+    return (await deps.workspaces.ensureForBot(stored.bot.id, stored.bot.id)).id;
+  }
+
+  async function resolveMemoryCaller(stored: StoredSession): Promise<MemoryCaller | undefined> {
+    const workspaceId = await resolveMemoryWorkspaceId(stored);
+    if (!workspaceId) return undefined;
     return {
       sessionId: stored.id,
-      workspaceId: stored.workspaceId,
+      workspaceId,
       ...(stored.dispatchId !== undefined ? { dispatchId: stored.dispatchId } : {}),
       ...(stored.profile !== undefined ? { profile: stored.profile } : {}),
       ...(stored.title ? { title: stored.title } : {}),
@@ -939,8 +984,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (!bridge) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const caller = await resolveMemoryCaller(stored);
+      if (!caller) return undefined;
       const spec = await Promise.race([
-        bridge.specFor(memoryCallerOf(stored)),
+        bridge.specFor(caller),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new Error(`timed out after ${MEMORY_SPEC_TIMEOUT_MS} ms`)),
@@ -1650,10 +1697,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
               ? await deps.config.invoke(method, input, controller.signal)
               : fail('Fynvra configuration is not available in this session');
       } else if (kind === 'memory') {
-        // 权限只在记忆服务里按会话记录判断，这里只转发
-        result = deps.memory
-          ? await deps.memory.handle(memoryCallerOf(stored), method, input, controller.signal)
-          : fail('project memory is unavailable');
+        // 权限只在记忆服务里按会话记录判断，这里只做工作区映射与转发
+        const caller = deps.memory
+          ? await resolveMemoryCaller(stored).catch(() => undefined)
+          : undefined;
+        result =
+          deps.memory && caller
+            ? await deps.memory.handle(caller, method, input, controller.signal)
+            : fail('project memory is unavailable');
       } else if (kind === 'browser') {
         result =
           stored.profile !== undefined

@@ -4729,3 +4729,204 @@ describe('Bot 群消息经真实 agentHost', () => {
     expect(t.replies()).toEqual(['好了']);
   });
 });
+
+describe('Bot 专属记忆与资料文件夹', () => {
+  it('桌面 Bot 会话记忆（spec 与 tool）落到懒创建的私有工作区，群会话仍不带记忆', async () => {
+    const botPrivateWs = {
+      id: 'ws-bot-b1',
+      name: 'Bot b1',
+      repoPath: join(tmpdir(), 'bot-b1'),
+      vcs: 'none' as const,
+      hidden: true as const,
+      botId: 'b1',
+    };
+    const workspacesById = new Map<
+      string,
+      | typeof botPrivateWs
+      | {
+          id: string;
+          name: string;
+          repoPath: string;
+          vcs: 'git';
+          defaultBranch: string;
+          hidden?: true;
+          botId?: string;
+        }
+    >();
+    const specFor = vi.fn(async (_caller: MemoryCaller) => ({
+      index: '- bot memory',
+      write: true,
+    }));
+    const handle = vi.fn(async () => ({ ok: true as const, result: 'ok' }));
+    const ensureForBot = vi.fn(async (botId: string) => {
+      expect(botId).toBe('b1');
+      workspacesById.set(botPrivateWs.id, botPrivateWs);
+      return botPrivateWs;
+    });
+    let baseWorkspace!: {
+      id: string;
+      name: string;
+      repoPath: string;
+      vcs: 'git';
+      defaultBranch: string;
+    };
+    const env = setup({
+      memory: { specFor, handle },
+      workspaces: {
+        get: (id) => workspacesById.get(id) ?? (id === 'ws-1' ? baseWorkspace : undefined),
+        findByBotId: (botId) => [...workspacesById.values()].find((item) => item.botId === botId),
+        ensureForBot,
+      },
+    });
+    baseWorkspace = env.workspace;
+    workspacesById.set('ws-1', env.workspace);
+
+    // 1. 绑定了真实工作区 ws-1 的桌面 Bot 会话：记忆映射并懒创建私有工作区 ws-bot-b1
+    const bound = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot: { id: 'b1' },
+    });
+    if (!bound.ok) throw new Error(bound.error);
+    await env.host.prompt(bound.session.id, 'hi');
+    expect(ensureForBot).toHaveBeenCalledTimes(1);
+    expect(specFor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: bound.session.id, workspaceId: 'ws-bot-b1' })
+    );
+    const boundSpawn = env.sent('spawn-session').at(-1);
+    expect(boundSpawn?.type === 'spawn-session' && boundSpawn.spec.memory).toEqual({
+      index: '- bot memory',
+      write: true,
+    });
+
+    // host-invoke(memory) 的 caller.workspaceId 也映射到 Bot 私有工作区
+    env.worker().emit({
+      type: 'host-invoke',
+      identity: { sessionId: bound.session.id, generation: 1 },
+      callId: 'mem-bot-1',
+      kind: 'memory',
+      method: 'write',
+      input: { action: 'add', category: 'profile', content: 'prefer concise', evidence: 'hi' },
+    });
+    await vi.waitFor(() => expect(handle).toHaveBeenCalledTimes(1));
+    expect((handle.mock.calls[0] as unknown[])[0]).toMatchObject({
+      sessionId: bound.session.id,
+      workspaceId: 'ws-bot-b1',
+    });
+
+    // 2. 独立 Bot（会话已在私有工作区上）直接复用，不再重复调用 ensureForBot
+    const standalone = await env.host.create({
+      workspaceId: 'ws-bot-b1',
+      roleId: 'worker',
+      bot: { id: 'b1' },
+    });
+    if (!standalone.ok) throw new Error(standalone.error);
+    await env.host.prompt(standalone.session.id, 'hi');
+    expect(ensureForBot).toHaveBeenCalledTimes(1);
+    expect(specFor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: standalone.session.id, workspaceId: 'ws-bot-b1' })
+    );
+
+    // 3. 群 Bot 会话仍然不带记忆（不调 specFor，spec 没有 memory）
+    const callsBeforeGroup = specFor.mock.calls.length;
+    const grouped = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    if (!grouped.ok) throw new Error(grouped.error);
+    await env.host.prompt(grouped.session.id, 'hi');
+    expect(specFor).toHaveBeenCalledTimes(callsBeforeGroup);
+    const groupSpawn = env.sent('spawn-session').at(-1);
+    expect(groupSpawn?.type === 'spawn-session' && groupSpawn.spec.memory).toBeUndefined();
+  });
+
+  it('资料文件夹为空时不注入；非空时为桌面/群 Bot 拼进系统提示词且群会话带 groupReadableRoots', async () => {
+    const originalWorker = getBuiltinRole('worker') as Role;
+    const originalPrompt = originalWorker.systemPrompt ?? '';
+    const customRole: Role = {
+      id: 'custom-bot-role',
+      name: 'DocsBot',
+      description: 'Docs helper',
+      skillIds: [],
+      mcpServerIds: [],
+      tools: 'all',
+      approvalMode: 'auto-edits',
+      systemPrompt: 'Base bot instructions.',
+    };
+    const env = setup({
+      roles: {
+        get: async (id) => (id === customRole.id ? customRole : getBuiltinRole(id)),
+        list: async () => [...BUILTIN_ROLES, customRole],
+      },
+    });
+    const knowledgeDir = join(env.dir, 'bots', 'b1', 'knowledge');
+
+    // 1. 资料文件夹不存在 / 为空目录时不带
+    const emptyDesk = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: customRole.id,
+      bot: { id: 'b1' },
+    });
+    if (!emptyDesk.ok) throw new Error(emptyDesk.error);
+    await env.host.prompt(emptyDesk.session.id, 'hi');
+    let spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe(
+      'Base bot instructions.'
+    );
+
+    mkdirSync(knowledgeDir, { recursive: true });
+    const emptyDirDesk = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: customRole.id,
+      bot: { id: 'b1' },
+    });
+    if (!emptyDirDesk.ok) throw new Error(emptyDirDesk.error);
+    await env.host.prompt(emptyDirDesk.session.id, 'hi');
+    spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe(
+      'Base bot instructions.'
+    );
+
+    // 2. 写入资料文件（含隐藏文件跳过测试）
+    writeFileSync(join(knowledgeDir, 'spec.md'), 'rules');
+    writeFileSync(join(knowledgeDir, '.secret.md'), 'skip');
+    mkdirSync(join(knowledgeDir, 'templates'), { recursive: true });
+    writeFileSync(join(knowledgeDir, 'templates', 'weekly.md'), 'weekly');
+
+    // 桌面 Bot 会话带清单，但不改原角色对象
+    const nonEmptyDesk = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: customRole.id,
+      bot: { id: 'b1' },
+    });
+    if (!nonEmptyDesk.ok) throw new Error(nonEmptyDesk.error);
+    await env.host.prompt(nonEmptyDesk.session.id, 'hi');
+    spawn = env.sent('spawn-session').at(-1);
+    const deskPrompt = spawn?.type === 'spawn-session' ? spawn.spec.role.systemPrompt : '';
+    expect(deskPrompt).toContain('Base bot instructions.');
+    expect(deskPrompt).toContain('# Knowledge folder');
+    expect(deskPrompt).toContain(`Folder: ${knowledgeDir}`);
+    expect(deskPrompt).toContain('- spec.md');
+    expect(deskPrompt).toContain('- templates/weekly.md');
+    expect(deskPrompt).not.toContain('.secret.md');
+    expect(customRole.systemPrompt).toBe('Base bot instructions.');
+    expect(originalWorker.systemPrompt ?? '').toBe(originalPrompt);
+
+    // 群 Bot 会话既带资料清单，又将资料目录放进 groupReadableRoots
+    const groupSession = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: customRole.id,
+      bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    if (!groupSession.ok) throw new Error(groupSession.error);
+    await env.host.prompt(groupSession.session.id, 'hi');
+    spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toContain(
+      `Folder: ${knowledgeDir}`
+    );
+    expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toEqual([
+      knowledgeDir,
+    ]);
+  });
+});

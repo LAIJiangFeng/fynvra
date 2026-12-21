@@ -531,5 +531,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyViolation: "Sorry, I can't help with that request here.",
     replyUnavailable: 'Unable to handle this right now. Please try again later.',
     statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
+    knowledgeOpenFailed: 'Failed to open knowledge folder: {error}',
   },
 };

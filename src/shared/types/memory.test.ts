@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  botMemoryScopeId,
   MEMORY_CATEGORIES,
   MEMORY_CONTENT_MAX,
+  parseBotMemoryScopeId,
   parseMemoryClearInput,
   parseMemoryCreateInput,
   parseMemoryListInput,
   parseMemoryRemoveInput,
+  parseMemoryScopeId,
   parseMemoryUpdateInput,
 } from './memory';
 
@@ -102,5 +105,38 @@ describe('parseMemoryRemoveInput', () => {
     expect(parseMemoryRemoveInput({ workspaceId: ws })).toBeNull();
     expect(parseMemoryRemoveInput({ workspaceId: ws, id: 1, extra: 1 })).toBeNull();
     expect(parseMemoryRemoveInput('ws_1')).toBeNull();
+  });
+});
+
+describe('bot:<botId> 作用域标识收窄', () => {
+  it('接受 bot:<validBotId> 并拒绝非法 botId', () => {
+    const scope = botMemoryScopeId('assistant');
+    expect(scope).toBe('bot:assistant');
+    expect(parseBotMemoryScopeId(scope)).toBe('assistant');
+    expect(parseBotMemoryScopeId('bot:../evil')).toBeNull();
+    expect(parseMemoryScopeId(scope)).toBe('bot:assistant');
+    expect(parseMemoryScopeId('bot:bot-1')).toBe('bot:bot-1');
+    expect(parseMemoryScopeId('bot:')).toBeNull();
+    expect(parseMemoryScopeId('bot:../evil')).toBeNull();
+
+    expect(parseMemoryListInput({ workspaceId: scope })).toEqual({ workspaceId: scope });
+    expect(
+      parseMemoryCreateInput({ workspaceId: scope, category: 'profile', content: ' 简短回复 ' })
+    ).toEqual({ workspaceId: scope, category: 'profile', content: '简短回复' });
+    expect(parseMemoryUpdateInput({ workspaceId: scope, id: 1, pinned: true })).toEqual({
+      workspaceId: scope,
+      id: 1,
+      pinned: true,
+    });
+    expect(parseMemoryRemoveInput({ workspaceId: scope, id: 1 })).toEqual({
+      workspaceId: scope,
+      id: 1,
+    });
+    expect(parseMemoryClearInput({ workspaceId: scope })).toEqual({ workspaceId: scope });
+
+    expect(parseMemoryListInput({ workspaceId: 'bot:../evil' })).toBeNull();
+    expect(
+      parseMemoryCreateInput({ workspaceId: 'bot:', category: 'profile', content: 'x' })
+    ).toBeNull();
   });
 });

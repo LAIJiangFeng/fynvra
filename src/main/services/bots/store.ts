@@ -5,6 +5,8 @@ import { type BotsData, emptyBotsData, parseBotsData } from '@fynvra/core';
 import { writeJsonAtomic } from '../providers/jsonRegistry';
 
 export interface BotStore {
+  /** `bots.json` 绝对路径（缺省仅见于测试桩） */
+  readonly filePath?: string;
   /** 启动时读盘（只读一次）；之前 data() 按空数据返回 */
   load(): Promise<void>;
   /** 当前数据的快照（调用方不要改它） */
@@ -47,6 +49,7 @@ export function createBotStore(deps: { filePath: string; now?: () => number }): 
   };
 
   return {
+    filePath,
     load,
     data: () => current,
     mutate(change) {

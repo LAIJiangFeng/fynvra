@@ -234,6 +234,8 @@ export interface SpawnSessionSpec {
    * 只有 group 会话带
    */
   groupSensitivePaths?: string[];
+  /** group 档位在敏感根之内仍允许只读访问的目录（如 Bot 资料文件夹） */
+  groupReadableRoots?: string[];
   /** 项目记忆（§7.15）：只给需要注入的非档位会话带；缺省 = 不注入、不注册工具 */
   memory?: SpawnMemorySpec;
 }
@@ -1110,6 +1112,11 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
       ? undefined
       : parseStringList(record.groupSensitivePaths);
   if (groupSensitivePaths === null) return null;
+  const groupReadableRoots =
+    record.groupReadableRoots === undefined
+      ? undefined
+      : parseStringList(record.groupReadableRoots);
+  if (groupReadableRoots === null) return null;
   const memory = record.memory === undefined ? undefined : parseMemorySpec(record.memory);
   if (memory === null) return null;
   return {
@@ -1153,6 +1160,7 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
     ...(planMode === true ? { planMode: true } : {}),
     ...(profile !== undefined ? { profile } : {}),
     ...(groupSensitivePaths ? { groupSensitivePaths } : {}),
+    ...(groupReadableRoots ? { groupReadableRoots } : {}),
     ...(memory ? { memory } : {}),
   };
 }

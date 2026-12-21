@@ -190,6 +190,8 @@ export interface CreateRoleSessionOptions {
   profile?: 'group';
   /** group 档位禁止读写的绝对路径（Main 算好：userData、agentDir、家目录下的凭据）；其他档位忽略 */
   groupSensitivePaths?: readonly string[];
+  /** group 档位在敏感根之内仍允许只读访问的目录（如 Bot 资料文件夹）；其他档位忽略 */
+  groupReadableRoots?: readonly string[];
 
   /** 内置开发预览浏览器宿主（§7.16）；档位会话忽略 */
   browserHost?: BrowserHost | null;
@@ -278,7 +280,11 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
       ? {
           group: {
             sensitivePaths: options.groupSensitivePaths ?? [],
-            readableRoots: [...options.resourcePaths.skills, ...(options.readonlyRoots ?? [])],
+            readableRoots: [
+              ...options.resourcePaths.skills,
+              ...(options.readonlyRoots ?? []),
+              ...(options.groupReadableRoots ?? []),
+            ],
           },
         }
       : {}),
