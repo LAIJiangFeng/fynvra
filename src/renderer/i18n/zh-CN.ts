@@ -949,7 +949,7 @@ export const zhCN = {
       notifications: '通知',
       providers: '模型服务',
       roles: '角色',
-      bots: 'Bot',
+      bots: 'Bots',
       workflows: '工作流',
       instructions: '指令文件',
       skills: '技能',
