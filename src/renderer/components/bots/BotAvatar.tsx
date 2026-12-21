@@ -33,7 +33,7 @@ export interface BotAvatarProps {
   alt?: string;
 }
 
-/** Bot 头像：圆角方块背景、内边距，按 kind 显示预设小精灵或上传图 */
+/** Bot 头像：圆角方块背景、居中留边，按 kind 显示预设小精灵或上传图 */
 export function BotAvatar({ avatar, bot, className, imageClassName, alt = '' }: BotAvatarProps) {
   const resolved =
     avatar ?? (bot ? resolveBotAvatar(bot) : defaultBotAvatar({ id: 'assistant', builtin: true }));
@@ -42,17 +42,18 @@ export function BotAvatar({ avatar, bot, className, imageClassName, alt = '' }: 
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-lg p-[7%] ring-1 ring-black/5 ring-inset dark:ring-white/10',
+        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-lg ring-1 ring-black/5 ring-inset dark:ring-white/10',
         className
       )}
       style={{ backgroundColor: resolved.color }}
     >
+      {/* 百分比 padding 按包含块宽度算，小尺寸头像会被挤没；改由图片自身占 86% 留边 */}
       <img
         src={src}
         alt={alt}
         aria-hidden={alt === ''}
         draggable={false}
-        className={cn('size-full select-none object-contain', imageClassName)}
+        className={cn('size-[86%] select-none object-contain', imageClassName)}
       />
     </span>
   );
