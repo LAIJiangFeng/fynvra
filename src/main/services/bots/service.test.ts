@@ -1348,6 +1348,13 @@ describe('桌面会话', () => {
       ok: true,
       session: { workspaceId: 'ws-1', roleId: 'tester', bot: { id } },
     });
+    // 已绑定的真实工作区不存在时仍报错，让用户重新选择
+    t.workspaces.delete('ws-1');
+    expect(await t.service.openSession(id)).toEqual({
+      ok: false,
+      error: '请先为 Bot 选择工作区',
+    });
+    t.workspaces.set('ws-1', { id: 'ws-1', name: 'repo', repoPath: '/home/ann/repo', vcs: 'git' });
     t.roles.delete('tester');
     expect(await t.service.openSession(id)).toEqual({
       ok: false,
@@ -1600,6 +1607,7 @@ describe('独立 Bot（私有工作区）', () => {
       session: { workspaceId: legacyWs?.id, cwd: join(botsDir, 'legacy-bot') },
     });
     expect((await legacyService.view()).bots[0]?.workspaceId).toBe(legacyWs?.id);
+    expect(JSON.parse(await readFile(legacyPath, 'utf8')).bots[0]?.workspaceId).toBe(legacyWs?.id);
     // 再次新建对话复用同一个私有工作区
     const legacyFresh = await legacyService.newSession('legacy-bot');
     expect(legacyFresh).toMatchObject({
