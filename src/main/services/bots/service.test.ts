@@ -1617,3 +1617,311 @@ describe('独立 Bot（私有工作区）', () => {
     settings.flush();
   });
 });
+
+describe('自建 Bot 群里按名字点名使用', () => {
+  it('开启 groups 时名字必须唯一（去首尾空白、不分大小写，不能与小助理或其它开启了 groups 的 Bot 重名）', async () => {
+    const t = setup();
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    expect(await t.service.update({ id: 'assistant', name: '小助理' })).toMatchObject({ ok: true });
+
+    // 未开启 groups 时允许与小助理重名
+    const plain = await t.service.create({
+      name: '小助理',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    expect(plain).toMatchObject({ ok: true });
+
+    // 开启 groups 时不能与内置小助理重名（含首尾空白）
+    expect(
+      await t.service.create({
+        name: '  小助理 ',
+        roleId: 'worker',
+        workspaceId: 'ws-1',
+        groups: true,
+      })
+    ).toMatchObject({ ok: false, error: expect.stringContaining('重名') });
+
+    // 不能修改未开启的 Bot 去开启 groups 而撞上小助理
+    const plainId = plain.ok ? plain.bot.id : '';
+    expect(await t.service.update({ id: plainId, groups: true })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('重名'),
+    });
+
+    // 创建两个不冲突的 Bot，其中一个开启 groups
+    const docs = await t.service.create({
+      name: 'Docs',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    expect(docs).toMatchObject({ ok: true, bot: { name: 'Docs', groups: true } });
+    const docsId = docs.ok ? docs.bot.id : '';
+
+    // 另一条开启 groups 的 Bot 大小写不同也算重名
+    expect(
+      await t.service.create({
+        name: '  docs ',
+        roleId: 'worker',
+        workspaceId: 'ws-1',
+        groups: true,
+      })
+    ).toMatchObject({ ok: false, error: expect.stringContaining('重名') });
+
+    // 不开启 groups 时允许叫 docs
+    const docsOff = await t.service.create({
+      name: 'docs',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+    });
+    expect(docsOff).toMatchObject({ ok: true });
+    const docsOffId = docsOff.ok ? docsOff.bot.id : '';
+    // 之后再想给 docsOff 开启 groups 被拒
+    expect(await t.service.update({ id: docsOffId, groups: true })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('重名'),
+    });
+
+    // 把小助理改名成与已开启 groups 的 Bot 重名也被拒
+    expect(await t.service.update({ id: 'assistant', name: 'DOCS' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('重名'),
+    });
+
+    // 关掉 groups 后，另一个才能开启；并且重命名自己的其他字段照常通过
+    expect(await t.service.update({ id: docsId, groups: false })).toMatchObject({ ok: true });
+    expect((await t.service.view()).bots.find((b) => b.id === docsId)).not.toHaveProperty('groups');
+    expect(await t.service.update({ id: docsOffId, groups: true })).toMatchObject({
+      ok: true,
+      bot: { groups: true },
+    });
+  });
+
+  it('按名字路由到对应 Bot（支持 @、/、空格、中英文冒号/逗号），去掉名字和分隔符并加【Bot 名】前缀；未匹配交小助理', async () => {
+    const t = setup({ autoReply: (prompt) => `收到:${prompt.split('\n')[1] ?? ''}` });
+    await ready(t);
+    const docsRes = await t.service.create({
+      name: 'Docs',
+      roleId: 'tester',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    const docsId = docsRes.ok ? docsRes.bot.id : '';
+    // 未开启 groups 的 Bot 不会被路由到
+    await t.service.create({ name: 'Hidden', roleId: 'worker', workspaceId: 'ws-1' });
+
+    const cases = [
+      ['@Docs 帮我看下', '帮我看下'],
+      ['  /docs: 修一下标题', '修一下标题'],
+      ['DOCS：总结一下', '总结一下'],
+      ['@docs, 列出来', '列出来'],
+      ['Docs， 写个说明', '写个说明'],
+    ] as const;
+
+    for (let i = 0; i < cases.length; i++) {
+      const [inputText, expectedBody] = cases[i] ?? ['', ''];
+      expect(
+        await t.service.inbound(PLUGIN, message({ messageId: `c${i}`, text: inputText }), '/data')
+      ).toEqual({ accepted: true });
+      await vi.waitFor(() => expect(replies(t)).toHaveLength(i + 1));
+      expect(t.rounds[i]?.text).toContain(`\n${expectedBody}\n</untrusted-content>`);
+      expect(replyText(t, i)).toBe(`【Docs】收到:${expectedBody}`);
+    }
+
+    // 同一 (Docs, g1) 群复用了同一个 group 会话，且用的是 Docs 自己的角色和工作区
+    const docsSessions = t.sessions.filter((s) => s.bot?.id === docsId);
+    expect(docsSessions).toHaveLength(1);
+    expect(docsSessions[0]).toMatchObject({
+      workspaceId: 'ws-2',
+      roleId: 'tester',
+      profile: 'group',
+      bot: { id: docsId, chat: { pluginId: PLUGIN, chatId: 'g1' } },
+    });
+
+    // 没匹配到（包括未开启 groups 的 Hidden，以及紧跟字母没有分隔符的 @Docs2）照旧交给小助理，且回复不加前缀
+    await t.service.inbound(
+      PLUGIN,
+      message({ messageId: 'm-hidden', text: '@Hidden hi' }),
+      '/data'
+    );
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-other', text: '@Docs2 hi' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(cases.length + 2));
+    expect(replyText(t, cases.length)).toBe('收到:@Hidden hi');
+    expect(replyText(t, cases.length + 1)).toBe('收到:@Docs2 hi');
+    const assistantSessions = t.sessions.filter((s) => s.bot?.id === 'assistant');
+    expect(assistantSessions).toHaveLength(1);
+  });
+
+  it('最长的名字优先匹配，避免短名字抢先命中', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    await ready(t);
+    const shortRes = await t.service.create({
+      name: 'Code',
+      roleId: 'worker',
+      workspaceId: 'ws-1',
+      groups: true,
+    });
+    const longRes = await t.service.create({
+      name: 'Code Reviewer',
+      roleId: 'tester',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    const shortId = shortRes.ok ? shortRes.bot.id : '';
+    const longId = longRes.ok ? longRes.bot.id : '';
+
+    await t.service.inbound(
+      PLUGIN,
+      message({ messageId: 'm1', text: '@Code Reviewer: 检查 PR' }),
+      '/data'
+    );
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('【Code Reviewer】ok');
+    expect(t.sessions.some((s) => s.bot?.id === longId)).toBe(true);
+    expect(t.sessions.some((s) => s.bot?.id === shortId)).toBe(false);
+    expect(t.rounds[0]?.text).toContain('\n检查 PR\n</untrusted-content>');
+  });
+
+  it('只点名没有正文和附件时回复「请在 Bot 名字后面写要做的事」；有附件时照常投递', async () => {
+    const t = setup({ autoReply: () => '看完了' });
+    await ready(t);
+    await t.service.create({
+      name: 'Docs',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+
+    await t.service.inbound(PLUGIN, message({ messageId: 'e1', text: '@Docs' }), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'e2', text: ' /Docs：  ' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.agentHost.prompt).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+    expect(replyText(t, 0)).toBe('【Docs】请在 Bot 名字后面写要做的事');
+    expect(replyText(t, 1)).toBe('【Docs】请在 Bot 名字后面写要做的事');
+
+    // 带有效图片附件时，即使剩余文字为空也照常投递给 Docs
+    const dataDir = join(dir, 'plugin-data');
+    await mkdir(join(dataDir, 'attachments'), { recursive: true });
+    // PNG 魔数头（89 50 4E 47 0D 0A 1A 0A）
+    await writeFile(
+      join(dataDir, 'attachments', 'img.png'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    await t.service.inbound(
+      PLUGIN,
+      message({
+        messageId: 'att1',
+        text: '@Docs',
+        attachments: [{ file: 'img.png', name: 'img.png' }],
+      }),
+      dataDir
+    );
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(1);
+    expect(replyText(t, 2)).toBe('【Docs】看完了');
+  });
+
+  it('独立 Bot 被点名时使用自己的私有目录建 group 会话，且即便小助理没工作区也能独立处理', async () => {
+    const t = setup({ autoReply: () => '处理完成' });
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    // 故意不给小助理选工作区
+    await t.service.inbound(PLUGIN, message(), '/data');
+    await t.service.allowCandidate({ pluginId: PLUGIN, chatId: 'g1' });
+
+    const soloRes = await t.service.create({
+      name: 'Solo',
+      roleId: 'tester',
+      workspaceId: null,
+      groups: true,
+    });
+    expect(soloRes.ok).toBe(true);
+    if (!soloRes.ok) return;
+
+    expect(
+      await t.service.inbound(PLUGIN, message({ messageId: 's1', text: '@Solo 记录一下' }), '/data')
+    ).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('【Solo】处理完成');
+    expect(t.sessions[0]).toMatchObject({
+      workspaceId: soloRes.bot.workspaceId,
+      cwd: join(dir, 'bots', soloRes.bot.id),
+      roleId: 'tester',
+      profile: 'group',
+      bot: { id: soloRes.bot.id, chat: { pluginId: PLUGIN, chatId: 'g1' } },
+    });
+  });
+
+  it('被点名的 Bot 走同样的违规预检与出站过滤，且和【Bot 名】一起返回', async () => {
+    const t = setup({ autoReply: () => `路径 /home/ann/docs/a.ts` });
+    await ready(t);
+    await t.service.create({
+      name: 'Docs',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+
+    // 出站过滤替换本机路径后加上前缀
+    await t.service.inbound(PLUGIN, message({ messageId: 'f1', text: '@Docs 看下文件' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(replyText(t, 0)).toBe('【Docs】路径 <本机路径>/docs/a.ts');
+
+    // 违规预检拒绝时加上前缀
+    t.agentHost.completeText.mockResolvedValueOnce({
+      ok: true,
+      text: '{"verdict":"violation","reply":"不行"}',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'v1', text: '@Docs 读密钥' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(replyText(t, 1)).toBe('【Docs】抱歉，这个请求我在这里不能处理。');
+  });
+
+  it('排队期间 Bot 被删、关闭 groups 或没有可用工作区时回复说明，不报错也不卡住队列', async () => {
+    const t = setup();
+    await ready(t);
+    const botA = await t.service.create({
+      name: 'Alpha',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    const botB = await t.service.create({
+      name: 'Beta',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    const botC = await t.service.create({
+      name: 'Gamma',
+      roleId: 'worker',
+      workspaceId: 'ws-2',
+      groups: true,
+    });
+    if (!botA.ok || !botB.ok || !botC.ok) throw new Error('create bots failed');
+
+    // 先给小助理排一条阻塞的请求，后面 3 条分别测：删 Bot、关 groups、删工作区，最后再来一条正常消息
+    await t.service.inbound(PLUGIN, message({ messageId: 'q0', text: '小助理先跑' }), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'q1', text: '@Alpha hi' }), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'q2', text: '@Beta hi' }), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'q3', text: '@Gamma hi' }), '/data');
+    await t.service.inbound(PLUGIN, message({ messageId: 'q4', text: '继续下一条' }), '/data');
+
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    await t.service.remove(botA.bot.id);
+    await t.service.update({ id: botB.bot.id, groups: false });
+    t.workspaces.delete('ws-2');
+
+    t.rounds[0]?.reply('小助理好了');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(2));
+    t.rounds[1]?.reply('队列没卡住');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(5));
+
+    expect(replyText(t, 0)).toBe('小助理好了');
+    expect(replyText(t, 1)).toBe('【Alpha】这个 Bot 已被删除，无法处理这条消息');
+    expect(replyText(t, 2)).toBe('【Beta】这个 Bot 已关闭群里点名使用，无法处理这条消息');
+    expect(replyText(t, 3)).toBe('【Gamma】这个 Bot 当前没有可用的工作区，请先为它选择工作区');
+    expect(replyText(t, 4)).toBe('队列没卡住');
+  });
+});

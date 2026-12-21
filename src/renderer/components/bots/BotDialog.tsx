@@ -47,6 +47,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { callBots, useBotsStore } from '@/stores/bots';
@@ -92,12 +93,14 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
           roleId: bot.roleId,
           workspaceId: initialBotWorkspaceId(bot, workspaces),
           avatar: initialAvatar,
+          groups: bot.groups === true,
         }
       : {
           name: t('bots.defaultName'),
           roleId: roles[0]?.id ?? '',
           workspaceId: '',
           avatar: initialAvatar,
+          groups: false,
         }
   );
   const [presetIndex, setPresetIndex] = useState(Math.max(initialPresetIndex, 0));
@@ -178,9 +181,11 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
         onClose();
         return;
       }
+      setError(null);
       setBusy(true);
       result = await callBots((api) => api.update(input));
     } else {
+      setError(null);
       setBusy(true);
       result = await callBots((api) =>
         api.create({
@@ -188,6 +193,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
           roleId: form.roleId,
           workspaceId: form.workspaceId || null,
           ...(form.avatar ? { avatar: form.avatar } : {}),
+          ...(form.groups ? { groups: true } : {}),
         })
       );
     }
@@ -405,6 +411,22 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
               }}
             />
           </Field>
+          {!bot?.builtin && (
+            <div className="grid gap-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor={`${id}-groups`} className="font-medium text-sm">
+                  {t('bots.groupsMention')}
+                </label>
+                <Switch
+                  id={`${id}-groups`}
+                  checked={form.groups === true}
+                  disabled={busy}
+                  onCheckedChange={(groups) => setForm((prev) => ({ ...prev, groups }))}
+                />
+              </div>
+              <p className="text-muted-foreground text-xs">{t('bots.groupsMentionHint')}</p>
+            </div>
+          )}
           {error && (
             <InlineMessage tone="error" className="break-all">
               {error}

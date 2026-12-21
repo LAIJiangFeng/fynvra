@@ -154,6 +154,17 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
     expect(html).toContain('background-color:#26262E');
     expect(html).toContain('<img');
   });
+
+  it('开启群里点名后自建 Bot 副标题显示「可在群里点名」，未开启与小助理不显示', () => {
+    const normalHtml = render([assistant, custom]);
+    expect(normalHtml).not.toContain('可在群里点名');
+
+    const enabledHtml = render([
+      { ...assistant, workspaceId: 'ws' },
+      { ...custom, groups: true },
+    ]);
+    expect(enabledHtml).toContain('通用 · 独立 · 可在群里点名');
+  });
 });
 
 describe('Bot 分区：展开后的会话', () => {

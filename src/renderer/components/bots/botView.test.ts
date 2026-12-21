@@ -249,4 +249,27 @@ describe('按钮与表单', () => {
     });
     expect(parseBotUpdateInput(changed)).toEqual(changed);
   });
+
+  it('群里点名开关的提交增量：只有非内置 Bot 变化时才带 groups', () => {
+    const base = { name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws', groups: false };
+    expect(botUpdateInput(custom, base)).toBeNull();
+    const enabled = botUpdateInput(custom, { ...base, groups: true });
+    expect(enabled).toEqual({ id: 'b1', groups: true });
+    expect(parseBotUpdateInput(enabled)).toEqual(enabled);
+
+    const withGroups: Bot = { ...custom, groups: true };
+    expect(botUpdateInput(withGroups, { ...base, groups: true })).toBeNull();
+    const disabled = botUpdateInput(withGroups, { ...base, groups: false });
+    expect(disabled).toEqual({ id: 'b1', groups: false });
+    expect(parseBotUpdateInput(disabled)).toEqual(disabled);
+
+    expect(
+      botUpdateInput(assistant, {
+        name: '小助理',
+        roleId: 'general',
+        workspaceId: '',
+        groups: true,
+      })
+    ).toBeNull();
+  });
 });

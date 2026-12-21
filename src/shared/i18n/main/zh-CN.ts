@@ -498,5 +498,11 @@ export const mainZhCN = {
     replyViolation: '抱歉，这个请求我在这里不能处理。',
     replyUnavailable: '暂时无法处理，请稍后再试',
     statusErrorHidden: '连接出错（无法核对密钥，已隐藏详情）',
+    groupNameConflict: '已有同名的群里点名 Bot 或与内置小助理重名，请改名后再保存',
+    replyNeedTask: '请在 Bot 名字后面写要做的事',
+    replyBotRemoved: '这个 Bot 已被删除，无法处理这条消息',
+    replyBotGroupsDisabled: '这个 Bot 已关闭群里点名使用，无法处理这条消息',
+    replyBotNoWorkspace: '这个 Bot 当前没有可用的工作区，请先为它选择工作区',
+    replyBotRoleMissing: '这个 Bot 的角色已被删除，请重新选择角色',
   },
 };

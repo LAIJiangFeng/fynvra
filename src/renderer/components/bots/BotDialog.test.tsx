@@ -99,4 +99,20 @@ describe('BotDialog 关联项目选择器', () => {
     expect(html).toContain('添加项目…');
     expect(html).not.toContain('PrivateDir');
   });
+
+  it('自建 Bot 显示「允许在飞书 / Telegram 群里点名使用」开关与提示；内置小助理不显示', () => {
+    const custom: Bot = { id: 'b1', name: 'Docs', roleId: 'worker', groups: true };
+    const createHtml = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
+    expect(createHtml).toContain('允许在飞书 / Telegram 群里点名使用');
+    expect(createHtml).toContain('群里 @机器人 后先写 Bot 名字');
+
+    const editHtml = renderToStaticMarkup(<BotDialog bot={custom} onClose={() => {}} />);
+    expect(editHtml).toContain('允许在飞书 / Telegram 群里点名使用');
+    expect(editHtml).toContain('aria-checked="true"');
+
+    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true };
+    const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
+    expect(assistantHtml).not.toContain('允许在飞书 / Telegram 群里点名使用');
+    expect(assistantHtml).not.toContain('群里 @机器人 后先写 Bot 名字');
+  });
 });
