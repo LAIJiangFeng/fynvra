@@ -39,16 +39,13 @@ import { loadAttachments } from '../channels/attachments';
 import { samePath } from '../gitRepository';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
+import { type BotFolderFs, botWorkDir, isExistingDirectory, validateBotFolder } from './folder';
 import {
   botKnowledgeDir,
-  botWorkDir,
   ensureBotKnowledgeDir,
-  isExistingDirectory,
-  type KnowledgeFs,
   type ResolvedBotKnowledgeDir,
   resolveBotKnowledgeDir,
   validateBotKnowledgeDir,
-  validateBotWorkDir,
 } from './knowledge';
 import {
   PRECHECK_MAX_TOKENS,
@@ -80,7 +77,7 @@ export interface BotServiceDeps {
   /** 群敏感路径清单（测试可注入）；缺省按 `agentDir` 计算 */
   sensitivePaths?: () => readonly string[];
   /** 资料文件夹与工作文件夹文件系统操作（测试可注入假实现） */
-  knowledgeFs?: KnowledgeFs;
+  knowledgeFs?: BotFolderFs;
   /** 资料文件夹选择器（测试可注入假实现） */
   pickKnowledgeDir?: (defaultPath: string) => Promise<string | null>;
   /** 工作文件夹选择器（测试可注入假实现） */
@@ -825,7 +822,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
           translate('bots.workDirChangeFailed', { error: 'agent directory unavailable' })
         );
       }
-      const validated = await validateBotWorkDir(selected, {
+      const validated = await validateBotFolder(selected, {
         sensitivePaths: sensitive,
         fs: knowledgeFs,
       });

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { groupSensitivePaths } from '../agentHost/agentHost';
 import {
   botKnowledgeDir,
-  botWorkDir,
   ensureBotKnowledgeDir,
   type KnowledgeFs,
   listBotKnowledgeFiles,
@@ -13,7 +12,6 @@ import {
   readBotKnowledgePrompt,
   resolveBotKnowledgeDir,
   validateBotKnowledgeDir,
-  validateBotWorkDir,
 } from './knowledge';
 
 const dirs: string[] = [];
@@ -179,39 +177,5 @@ describe('Bot 资料文件夹（knowledge）', () => {
     // 6. 普通项目下的子目录通过，并返回 realpath
     const ok = await validateBotKnowledgeDir(projectDocs, { sensitivePaths });
     expect(ok).toEqual({ ok: true, path: realpathSync(projectDocs) });
-  });
-
-  it('validateBotWorkDir：按同一规则校验工作文件夹并返回可读错误', async () => {
-    const root = makeBotsDir();
-    const fakeHome = join(root, 'home');
-    const sshDir = join(fakeHome, '.ssh');
-    const userData = join(root, 'userData');
-    const agentDir = join(userData, 'agent');
-    const workDir = join(root, 'work', 'bot-space');
-    mkdirSync(sshDir, { recursive: true });
-    mkdirSync(agentDir, { recursive: true });
-    mkdirSync(workDir, { recursive: true });
-    const sensitivePaths = groupSensitivePaths(agentDir, { home: fakeHome, env: {} });
-    const fakeRootFs: KnowledgeFs = {
-      realpath: async (p) => p,
-      stat: async () => ({ isDirectory: () => true }),
-    };
-
-    expect(botWorkDir('/data/bots', 'b1')).toBe(join('/data/bots', 'b1'));
-    expect(
-      await validateBotWorkDir('/', { sensitivePaths, fs: fakeRootFs, platform: 'linux' })
-    ).toMatchObject({ ok: false, error: expect.stringContaining('工作文件夹') });
-    expect(await validateBotWorkDir(fakeHome, { sensitivePaths })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('工作文件夹'),
-    });
-    expect(await validateBotWorkDir(userData, { sensitivePaths })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('工作文件夹'),
-    });
-    expect(await validateBotWorkDir(workDir, { sensitivePaths })).toEqual({
-      ok: true,
-      path: realpathSync(workDir),
-    });
   });
 });
