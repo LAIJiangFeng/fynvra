@@ -1,11 +1,19 @@
-import type { Bot } from '@fynvra/core';
-import type { BotChatRefInput, BotCreateInput, BotsView, BotUpdateInput } from '@shared/types/bots';
+import type { Bot, BotSchedule } from '@fynvra/core';
+import type {
+  BotChatRefInput,
+  BotCreateInput,
+  BotScheduleSaveInput,
+  BotsView,
+  BotUpdateInput,
+} from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 
 export type BotsListResult = IpcResult<{ view: BotsView }>;
 export type BotResult = IpcResult<{ bot: Bot }>;
 export type BotSessionResult = IpcResult<{ session: SessionSummary }>;
+export type BotSchedulesResult = IpcResult<{ schedules: BotSchedule[] }>;
+export type BotScheduleResult = IpcResult<{ schedule: BotSchedule }>;
 
 export interface BotsApi {
   /** Bot（小助理在前）、小助理的群与候选、各连接器的连接状态 */
@@ -25,6 +33,14 @@ export interface BotsApi {
   newSession(id: string): Promise<BotSessionResult>;
   /** 确认 Bot 存在并打开其资料文件夹 */
   openKnowledge(id: string): Promise<IpcResult>;
+  /** 列出指定 Bot 或全部定时任务 */
+  listSchedules(botId?: string): Promise<BotSchedulesResult>;
+  /** 新建或修改定时任务（运行字段由 Main 维护） */
+  saveSchedule(input: BotScheduleSaveInput): Promise<BotScheduleResult>;
+  /** 删除定时任务 */
+  removeSchedule(id: string): Promise<IpcResult>;
+  /** 立即运行一次定时任务 */
+  runScheduleNow(id: string): Promise<IpcResult>;
   onChanged(callback: () => void): () => void;
 }
 
@@ -45,6 +61,11 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     openSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id }),
     newSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_NEW_SESSION, { id }),
     openKnowledge: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id }),
+    listSchedules: (botId) =>
+      ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST, botId !== undefined ? { botId } : {}),
+    saveSchedule: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULE_SAVE, input),
+    removeSchedule: (id) => ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id }),
+    runScheduleNow: (id) => ipc.invoke(IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id }),
     onChanged: (callback) => subscribe(IPC_CHANNELS.BOTS_CHANGED, () => callback()),
   };
 }

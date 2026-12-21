@@ -1,5 +1,6 @@
 // Bot 的 IPC（领域 bots，ARCHITECTURE §7.17）。入参一律从 unknown 收窄、拒绝多余键；Renderer 只传 id 与简单字段。
 // 会话的 bot 归属只由 Bot 服务在 Main 内写入，这里没有任何能写它的入口。
+import type { BotSchedule } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import {
   type BotsView,
@@ -8,39 +9,54 @@ import {
   parseBotChatRefInput,
   parseBotCreateInput,
   parseBotIdInput,
+  parseBotScheduleIdInput,
+  parseBotScheduleSaveInput,
+  parseBotSchedulesListInput,
   parseBotUpdateInput,
 } from '@shared/types/bots';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 import { ipcMain, shell } from 'electron';
 import { translate } from '../i18n';
-import { getBotService } from '../services/bots/instance';
+import { getBotScheduler, getBotService } from '../services/bots/instance';
+import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
 
 type Handler = (raw: unknown) => Promise<unknown>;
 
-/** handler 表（channel → handler），服务与打开目录器可注入便于测试 */
+/** handler 表（channel → handler），服务、调度器与打开目录器可注入便于测试 */
 export function createBotHandlers(
   service: () => BotService | undefined = getBotService,
+  scheduler: () => BotScheduler | undefined = getBotScheduler,
   openPath: (target: string) => Promise<string> = (target) => shell.openPath(target)
 ): Record<string, Handler> {
   const invalid = async () => ({ ok: false as const, error: translate('bots.invalid') });
-  /** 收窄通过后交给服务；服务未接线或抛错时返回可读错误 */
-  const handle =
-    <P>(
+  /** 收窄通过后交给目标服务；服务未接线或抛错时返回可读错误 */
+  const handleWith =
+    <T, P>(
+      target: () => T | undefined,
+      unavailable: string,
       parse: (raw: unknown) => P | null,
-      run: (bots: BotService, input: P) => Promise<IpcResult>
+      run: (instance: T, input: P) => Promise<IpcResult>
     ) =>
     async (raw: unknown) => {
       const input = parse(raw);
       if (input === null) return invalid();
-      const bots = service();
-      if (!bots) return { ok: false, error: 'bot service is not available' };
+      const instance = target();
+      if (!instance) return { ok: false, error: unavailable };
       try {
-        return await run(bots, input);
+        return await run(instance, input);
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
       }
     };
+  const handle = <P>(
+    parse: (raw: unknown) => P | null,
+    run: (bots: BotService, input: P) => Promise<IpcResult>
+  ) => handleWith(service, 'bot service is not available', parse, run);
+  const handleSchedule = <P>(
+    parse: (raw: unknown) => P | null,
+    run: (botScheduler: BotScheduler, input: P) => Promise<IpcResult>
+  ) => handleWith(scheduler, 'bot scheduler is not available', parse, run);
   const empty = (raw: unknown) => (isEmptyBotsArgs(raw) ? {} : null);
 
   return {
@@ -78,6 +94,25 @@ export function createBotHandlers(
         ? { ok: false, error: translate('bots.knowledgeOpenFailed', { error }) }
         : { ok: true };
     }),
+    [IPC_CHANNELS.BOTS_SCHEDULES_LIST]: handleSchedule(
+      parseBotSchedulesListInput,
+      async (botScheduler, { botId }): Promise<IpcResult<{ schedules: BotSchedule[] }>> => ({
+        ok: true,
+        schedules: await botScheduler.list(botId),
+      })
+    ),
+    [IPC_CHANNELS.BOTS_SCHEDULE_SAVE]: handleSchedule(
+      parseBotScheduleSaveInput,
+      (botScheduler, input) => botScheduler.save(input)
+    ),
+    [IPC_CHANNELS.BOTS_SCHEDULE_REMOVE]: handleSchedule(
+      parseBotScheduleIdInput,
+      (botScheduler, { id }) => botScheduler.remove(id)
+    ),
+    [IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW]: handleSchedule(
+      parseBotScheduleIdInput,
+      (botScheduler, { id }) => botScheduler.runNow(id)
+    ),
   };
 }
 

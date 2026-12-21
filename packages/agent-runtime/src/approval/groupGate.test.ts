@@ -1852,3 +1852,106 @@ describe('approval gate: group profile（第 10 轮：去掉说明 / 模式例�
     expect(await refusedAcrossDrives(check, calls)).toEqual([]);
   });
 });
+
+describe('approval gate: group profile（独立 Bot 私有目录在 userData 下）', () => {
+  it('独立 Bot 的群会话可正常读写自己的私有目录，userData 下 settings / auth / 别的 Bot 目录等仍不可读写', async () => {
+    const botDir = path.join(userData, 'bots', 'bot-solo');
+    const botSubDir = path.join(botDir, 'notes');
+    const otherBotDir = path.join(userData, 'bots', 'bot-other');
+    fs.mkdirSync(botSubDir, { recursive: true });
+    fs.mkdirSync(otherBotDir, { recursive: true });
+    fs.writeFileSync(path.join(botDir, 'note.txt'), 'hello');
+    fs.writeFileSync(path.join(botSubDir, 'todo.md'), '- task');
+    fs.writeFileSync(path.join(userData, 'settings.json'), '{"secret":1}');
+    fs.writeFileSync(path.join(userData, 'bots.json'), '{"version":1}');
+    fs.writeFileSync(path.join(otherBotDir, 'secret.txt'), 'private');
+
+    const linkToOther = path.join(botDir, 'other-link');
+    fs.symlinkSync(otherBotDir, linkToOther, 'junction');
+    try {
+      const gate = createApprovalGate({
+        mode: 'full',
+        request: async () => 'allow',
+        confirmProtected: () => false,
+        profile: () => 'group',
+        cwd: botDir,
+        group: {
+          sensitivePaths: [userData, agentDir, sshDir()],
+          readableRoots: [skillDir, attachments],
+        },
+      });
+      const check = (toolName: string, input: unknown) =>
+        gate.check({ toolCallId: 'c', toolName, input });
+
+      // 自己的私有目录内读写、搜索与命令都放行
+      expect(
+        await refused(check, [
+          ['read', { path: 'note.txt' }],
+          ['read', { path: 'notes/todo.md' }],
+          ['read', { path: path.join(botDir, 'note.txt') }],
+          ['write', { path: 'notes/new.txt', content: 'x' }],
+          ['edit', { path: path.join(botDir, 'note.txt'), edits: [] }],
+          ['apply_patch', { input: '*** Add File: notes/patch.txt\n+hi' }],
+          ['ls', {}],
+          ['ls', { path: '.' }],
+          ['ls', { path: botDir }],
+          ['grep', { pattern: 'hello' }],
+          ['grep', { pattern: 'hello', path: botDir }],
+          ['find', { pattern: '*', path: '.' }],
+          bash('cat note.txt'),
+          bash('echo hi > out.txt'),
+          bash('ls .'),
+          bash('rg hello .'),
+          bash(`cat "${path.join(botDir, 'note.txt')}"`),
+          ['bash', { command: 'ls', cwd: botDir }],
+          ps('Get-Content note.txt'),
+          ps('Set-Content -Path out.txt -Value x'),
+        ])
+      ).toEqual([]);
+
+      // userData 里的其他路径（settings、auth、bots.json、别的 Bot 目录、上级目录与链接）一律拒绝
+      expect(
+        await notRefused(check, [
+          ['read', { path: '../../settings.json' }],
+          ['read', { path: path.join(userData, 'settings.json') }],
+          ['read', { path: '../../bots.json' }],
+          ['read', { path: '../../agent/auth.json' }],
+          ['read', { path: path.join(agentDir, 'auth.json') }],
+          ['read', { path: '../bot-other/secret.txt' }],
+          ['read', { path: path.join(otherBotDir, 'secret.txt') }],
+          ['read', { path: 'other-link/secret.txt' }],
+          ['write', { path: '../bot-other/evil.txt', content: 'x' }],
+          ['write', { path: '../../settings.json', content: '{}' }],
+          ['write', { path: 'other-link/evil.txt', content: 'x' }],
+          ['edit', { path: '../bot-other/secret.txt', edits: [] }],
+          ['apply_patch', { input: '*** Update File: ../bot-other/secret.txt\n@@\n-x\n+y' }],
+          ['ls', { path: '..' }],
+          ['ls', { path: '../..' }],
+          ['ls', { path: '../bot-other' }],
+          ['ls', { path: userData }],
+          ['ls', { path: 'other-link' }],
+          ['grep', { pattern: 'secret', path: '../bot-other' }],
+          ['grep', { pattern: 'secret', path: '..' }],
+          ['find', { pattern: '*', path: '../../agent' }],
+          bash('cat ../../settings.json'),
+          bash('cat ../../agent/auth.json'),
+          bash('cat ../bot-other/secret.txt'),
+          bash(`cat "${path.join(otherBotDir, 'secret.txt')}"`),
+          bash('ls ..'),
+          bash('ls ../..'),
+          bash('cd .. && cat bot-other/secret.txt'),
+          bash('echo x > ../bot-other/evil.txt'),
+          bash('cp note.txt ../bot-other/note.txt'),
+          ps('Get-Content ../bot-other/secret.txt'),
+          ps('Set-Content -Path ../bot-other/evil.txt -Value x'),
+        ])
+      ).toEqual([]);
+    } finally {
+      try {
+        fs.unlinkSync(linkToOther);
+      } catch {
+        fs.rmdirSync(linkToOther);
+      }
+    }
+  });
+});

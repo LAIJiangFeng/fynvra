@@ -109,7 +109,7 @@ export type BotAvatar =
   | { kind: 'preset'; id: BotAvatarPresetId; color: string }
   | { kind: 'image'; dataUrl: string; color: string };
 
-/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`builtin` 只有内置小助理有。 */
+/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`builtin` 只有内置小助理有；`groups` 表示允许在群里点名使用。 */
 export interface Bot {
   id: string;
   /** 显示名，1–40 字符（只在 Fynvra 里显示）。 */
@@ -120,6 +120,8 @@ export interface Bot {
   /** 头像；缺省时由 `defaultBotAvatar` 按 Bot 推导。 */
   avatar?: BotAvatar;
   builtin?: true;
+  /** 允许在飞书 / Telegram 群里按名字点名使用（内置小助理不用该字段）。 */
+  groups?: true;
 }
 
 /** 群聊类型：群或私聊。 */
@@ -141,6 +143,36 @@ export interface BotCandidate {
   type: BotChatType;
   title: string;
   lastSeenAt: number;
+}
+
+/** Bot 定时任务的触发规则（按本机本地时间）。 */
+export type BotScheduleWhen =
+  | { kind: 'daily'; time: string; weekdays?: number[] }
+  | { kind: 'interval'; minutes: number };
+
+/** Bot 定时任务的推送目标。 */
+export interface BotScheduleDeliver {
+  desktop: boolean;
+  chats: { pluginId: string; chatId: string }[];
+}
+
+/** Bot 定时任务最近一次运行结果。 */
+export type BotScheduleStatus = 'ok' | 'failed' | 'skipped';
+
+/** Bot 定时任务（§7.17）。 */
+export interface BotSchedule {
+  id: string;
+  botId: string;
+  /** 名称，1–40 字。 */
+  name: string;
+  /** 提示词，1–8000 字。 */
+  prompt: string;
+  when: BotScheduleWhen;
+  deliver: BotScheduleDeliver;
+  enabled: boolean;
+  lastRunAt?: number;
+  lastStatus?: BotScheduleStatus;
+  lastSessionId?: string;
 }
 
 /**

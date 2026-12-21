@@ -4,11 +4,16 @@ import {
   type BotAvatar,
   type BotCandidate,
   type BotChat,
+  type BotScheduleDeliver,
+  type BotScheduleWhen,
   isBotRef,
   isValidBotId,
   isValidRoleId,
   normalizeBotName,
+  normalizeBotSchedulePrompt,
   parseBotAvatar,
+  parseBotScheduleDeliver,
+  parseBotScheduleWhen,
 } from '@fynvra/core';
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
@@ -38,6 +43,8 @@ export interface BotCreateInput {
   /** null 表示独立 Bot（由 Main 创建私有目录工作区） */
   workspaceId?: string | null;
   avatar?: BotAvatar;
+  /** 允许在飞书 / Telegram 群里按名字点名使用 */
+  groups?: boolean;
 }
 
 /** workspaceId 为 null 时切回独立模式（内置小助理不允许传 null）；avatar 为 null 时恢复默认头像；不带的字段不改 */
@@ -47,11 +54,27 @@ export interface BotUpdateInput {
   roleId?: string;
   workspaceId?: string | null;
   avatar?: BotAvatar | null;
+  /** 允许或关闭在群里按名字点名使用 */
+  groups?: boolean;
 }
 
 export interface BotChatRefInput {
   pluginId: string;
   chatId: string;
+}
+
+export interface BotSchedulesListInput {
+  botId?: string;
+}
+
+export interface BotScheduleSaveInput {
+  id?: string;
+  botId: string;
+  name: string;
+  prompt: string;
+  when: BotScheduleWhen;
+  deliver: BotScheduleDeliver;
+  enabled: boolean;
 }
 
 /** 对象且只含给定键 */
@@ -79,9 +102,9 @@ function parseStrictBotAvatar(raw: unknown): BotAvatar | null {
   return parseBotAvatar(record);
 }
 
-/** `{ name, roleId, workspaceId?: string | null, avatar? }` */
+/** `{ name, roleId, workspaceId?: string | null, avatar?, groups? }` */
 export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
-  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar']);
+  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar', 'groups']);
   const name = normalizeBotName(record?.name);
   if (!record || !name || !isValidRoleId(record.roleId)) return null;
   const input: BotCreateInput = { name, roleId: record.roleId };
@@ -98,12 +121,16 @@ export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
     if (!avatar) return null;
     input.avatar = avatar;
   }
+  if (record.groups !== undefined) {
+    if (typeof record.groups !== 'boolean') return null;
+    input.groups = record.groups;
+  }
   return input;
 }
 
-/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null }`，至少改一项 */
+/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }`，至少改一项 */
 export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
-  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar']);
+  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar', 'groups']);
   if (!record || !isValidBotId(record.id)) return null;
   const input: BotUpdateInput = { id: record.id };
   if (record.name !== undefined) {
@@ -131,6 +158,10 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
       input.avatar = avatar;
     }
   }
+  if (record.groups !== undefined) {
+    if (typeof record.groups !== 'boolean') return null;
+    input.groups = record.groups;
+  }
   return Object.keys(input).length > 1 ? input : null;
 }
 
@@ -156,4 +187,40 @@ export function parseBotChatActiveInput(
   if (!record || typeof record.active !== 'boolean') return null;
   const ref = parseBotChatRefInput({ pluginId: record.pluginId, chatId: record.chatId });
   return ref && { ...ref, active: record.active };
+}
+
+/** 无参、`{}` 或 `{ botId }` */
+export function parseBotSchedulesListInput(raw: unknown): BotSchedulesListInput | null {
+  if (raw === undefined) return {};
+  const record = strict(raw, ['botId']);
+  if (!record) return null;
+  if (record.botId === undefined) return {};
+  return isValidBotId(record.botId) ? { botId: record.botId } : null;
+}
+
+/** `{ id?, botId, name, prompt, when, deliver, enabled }`，拒绝多余键与运行态字段 */
+export function parseBotScheduleSaveInput(raw: unknown): BotScheduleSaveInput | null {
+  const record = strict(raw, ['id', 'botId', 'name', 'prompt', 'when', 'deliver', 'enabled']);
+  if (!record || !isValidBotId(record.botId) || typeof record.enabled !== 'boolean') return null;
+  if (record.id !== undefined && !isValidBotId(record.id)) return null;
+  const name = normalizeBotName(record.name);
+  const prompt = normalizeBotSchedulePrompt(record.prompt);
+  const when = parseBotScheduleWhen(record.when, true);
+  const deliver = parseBotScheduleDeliver(record.deliver, true);
+  if (!name || !prompt || !when || !deliver) return null;
+  return {
+    ...(record.id !== undefined ? { id: record.id } : {}),
+    botId: record.botId,
+    name,
+    prompt,
+    when,
+    deliver,
+    enabled: record.enabled,
+  };
+}
+
+/** `{ id }`（定时任务 id） */
+export function parseBotScheduleIdInput(raw: unknown): { id: string } | null {
+  const record = strict(raw, ['id']);
+  return record && isValidBotId(record.id) ? { id: record.id } : null;
 }

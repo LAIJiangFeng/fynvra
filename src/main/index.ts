@@ -3,7 +3,7 @@ import { optimizer } from '@electron-toolkit/utils';
 import { ORCHESTRATOR_ROLE_ID } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { watchdogPreferencesOf } from '@shared/types/settings';
+import { notificationPreferencesOf, watchdogPreferencesOf } from '@shared/types/settings';
 import { app, BrowserWindow, dialog, nativeImage, session } from 'electron';
 import appIcon from '../../resources/icon.png?asset';
 import { configureMainLocale, translate } from './i18n';
@@ -31,10 +31,12 @@ import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/worksp
 import { connectOrchestration } from './services/agentHost/connectOrchestration';
 import { installCoordinatorWake } from './services/agentHost/coordinatorWake';
 import { installSessionWatchdog } from './services/agentHost/watchdog';
-import { setBotService } from './services/bots/instance';
+import { getBotScheduler, setBotScheduler, setBotService } from './services/bots/instance';
+import { createBotScheduler } from './services/bots/scheduler';
 import { createBotService } from './services/bots/service';
 import { createBotStore } from './services/bots/store';
 import { collectLocalInfo } from './services/channels/localInfo';
+import { showDesktopNotification } from './services/notifications/desktop';
 import {
   createWorktreesRootResolver,
   fallbackWorktreesRoot,
@@ -168,8 +170,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     },
     shutdown: () =>
-      // Fynvra 插件：逐个 deactivate，5 秒后强杀
-      shutdownAppPlugins()
+      // 停掉 Bot 定时调度器，避免退出期间触发新回合
+      Promise.resolve(getBotScheduler()?.stop())
+        // Fynvra 插件：逐个 deactivate，5 秒后强杀
+        .then(() => shutdownAppPlugins())
         .catch((error: unknown) => console.error('[fynvra] 停止 Fynvra 插件失败', error))
         .then(() => getAgentHost().shutdown(AGENT_SHUTDOWN_TIMEOUT_MS))
         // 编排状态每次变更都已在一个微任务里写盘，这里等最后一次写完
@@ -179,6 +183,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', quitGuard.beforeQuit);
   app.on('window-all-closed', quitGuard.allWindowsClosed);
   app.on('will-quit', () => {
+    getBotScheduler()?.stop();
     getUpdateService().stop();
     disposeAllBrowsers();
     getPiUltraService().dispose();
@@ -234,9 +239,13 @@ if (!app.requestSingleInstanceLock()) {
           worktreesRoot,
         });
       // Bot：自建 Bot 的桌面会话，以及连接器插件交来的群消息（只由内置小助理处理）
+      const botStore = createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') });
       const workspaceService = getWorkspaceService();
+      const emitToPlugin = (pluginId: string, event: string, payload: unknown) =>
+        getAppPluginRuntime().emit(pluginId, event, payload);
+      const notifyBotsChanged = () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED);
       const botService = createBotService({
-        store: createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') }),
+        store: botStore,
         agentHost,
         sessions: () => getSessionStore().all(),
         workspaces: {
@@ -254,13 +263,25 @@ if (!app.requestSingleInstanceLock()) {
             .map((record) => ({ id: record.id, name: record.name })),
         knownSecrets: collectAppSecrets,
         localInfo,
-        emit: (pluginId, event, payload) => getAppPluginRuntime().emit(pluginId, event, payload),
-        onChanged: () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED),
+        emit: emitToPlugin,
+        onChanged: notifyBotsChanged,
         attachments: getSessionAttachments(),
         unarchive: (id) => getSessionArchive().unarchive(id),
         normalizeAvatarImage: normalizeBotAvatarImage,
       });
       setBotService(botService);
+      const botScheduler = createBotScheduler({
+        store: botStore,
+        agentHost,
+        createSession: (botId, title) => botService.newSession(botId, { title }),
+        knownSecrets: collectAppSecrets,
+        localInfo,
+        emit: emitToPlugin,
+        notifyDesktop: showDesktopNotification,
+        desktopSilent: () => !notificationPreferencesOf(getSettingsFile().read().preferences).sound,
+        onChanged: notifyBotsChanged,
+      });
+      setBotScheduler(botScheduler);
 
       // 会话守护（默认关闭）：主 agent 出错或卡住时自动恢复
       installSessionWatchdog({
@@ -274,6 +295,7 @@ if (!app.requestSingleInstanceLock()) {
       await botService
         .load()
         .catch((error: unknown) => console.error('[fynvra] Bot 数据读取失败', error));
+      botScheduler.start();
       startProjectMemory();
       agentHost.start();
       // 启动后台静默校验官方 pi CLI 登录态（带 --no-refresh，不阻塞应用主流程启动）

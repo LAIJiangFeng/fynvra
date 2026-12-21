@@ -391,6 +391,11 @@ export interface AgentHostService extends AgentHost {
    * 超时、worker 崩溃或退出都结算为失败，永不抛异常
    */
   completeText(input: CompleteTextInput): Promise<TextCompletedResult>;
+  /**
+   * Main 内部（Bot 定时任务）用：开启期间该会话收到的审批请求自动以 deny 拒绝，
+   * 不推给 Renderer 也不通知旁路观察者；关闭后恢复正常审批。
+   */
+  setUnattended(sessionId: string, enabled: boolean): void;
 }
 
 interface PendingCompactionRecovery {
@@ -550,6 +555,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   const describeTimeoutMs = deps.describeTimeoutMs ?? DESCRIBE_TIMEOUT_MS;
   const live = new Map<string, LiveSession>();
   const approvals = new Map<string, PendingApproval>();
+  /** 处于无人值守模式（自动拒绝审批且不推给 Renderer）的会话 id */
+  const unattendedSessions = new Set<string>();
   /** 在途的建议请求：requestId → 结算；同时用它限制并发并丢弃旧回包 */
   const suggestions = new Map<string, PendingSuggestion>();
   /** 等 worker 回执 session-disposed 的结算：`${sessionId}:${generation}` → resolve */
@@ -1743,6 +1750,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   function announceApproval(identity: SessionIdentity, request: AgentApprovalRequest): void {
     const { sessionId, generation } = identity;
     const { requestId, kind, title, detail, protectedAction, expiresAt } = request;
+    if (unattendedSessions.has(sessionId)) {
+      send({ type: 'respond-approval', identity, requestId, decision: 'deny' });
+      return;
+    }
     approvals.set(requestId, { sessionId, generation, expiresAt });
     const pushed: ApprovalRequest = {
       id: requestId,
@@ -2328,6 +2339,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   }
 
   function dropRecord(stored: StoredSession): void {
+    unattendedSessions.delete(stored.id);
     disposeLive(stored.id);
     live.delete(stored.id);
     // 只删注册表记录；pi jsonl 保留（会话正文的权威源，误删可从文件恢复）
@@ -2498,6 +2510,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       wakeRounds();
       deps.store.flush();
       await client.shutdown(timeoutMs);
+      unattendedSessions.clear();
       failDescribes(translate('agent.workerUnavailable'));
       failCompletions(translate('agent.workerUnavailable'));
       for (const [sessionId, state] of live) {
@@ -2753,6 +2766,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       return () => {
         observers.delete(observer);
       };
+    },
+    setUnattended(sessionId, enabled) {
+      if (enabled) unattendedSessions.add(sessionId);
+      else unattendedSessions.delete(sessionId);
     },
   };
 }

@@ -407,6 +407,14 @@ export const IPC_CHANNELS = {
   BOTS_NEW_SESSION: 'bots:new-session',
   /** `{ id }`：确保 Bot 的资料文件夹存在并用系统文件管理器打开 */
   BOTS_OPEN_KNOWLEDGE: 'bots:open-knowledge',
+  /** `{ botId? }` → `{ schedules }`：列出指定 Bot 或全部定时任务 */
+  BOTS_SCHEDULES_LIST: 'bots:schedules-list',
+  /** `{ id?, botId, name, prompt, when, deliver, enabled }` → `{ schedule }`：新建或修改定时任务 */
+  BOTS_SCHEDULE_SAVE: 'bots:schedule-save',
+  /** `{ id }`：删除定时任务 */
+  BOTS_SCHEDULE_REMOVE: 'bots:schedule-remove',
+  /** `{ id }`：立即运行一次定时任务 */
+  BOTS_SCHEDULE_RUN_NOW: 'bots:schedule-run-now',
   /** Main → Renderer：Bot 数据或连接器状态变了 */
   BOTS_CHANGED: 'bots:changed',
 } as const;

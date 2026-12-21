@@ -1,6 +1,7 @@
 import type { Bot, BotChat } from '@fynvra/core';
 import {
   ChevronRight,
+  Clock,
   Ellipsis,
   FolderOpen,
   MessageSquarePlus,
@@ -32,6 +33,7 @@ import { useWorkspacesStore } from '@/stores/workspaces';
 import { BotAvatar } from './BotAvatar';
 import { BotDialog } from './BotDialog';
 import { BotGroupsDialog } from './BotGroupsDialog';
+import { BotSchedulesDialog } from './BotSchedulesDialog';
 import {
   canRemoveBot,
   groupChatTitle,
@@ -53,6 +55,7 @@ export function BotsSection() {
   const toggleSection = useBotsStore((state) => state.toggleSection);
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
+  const [schedulesBot, setSchedulesBot] = useState<Bot | null>(null);
   const t = useT();
   const anyExpanded = useBotsStore((state) => Object.values(state.expanded).some(Boolean));
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -126,6 +129,7 @@ export function BotsSection() {
                 bot={bot}
                 chats={view.chats}
                 onEdit={() => setDialog({ bot })}
+                onSchedules={() => setSchedulesBot(bot)}
                 onGroups={() => setGroupsOpen(true)}
               />
             ))}
@@ -134,6 +138,9 @@ export function BotsSection() {
       )}
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
       {groupsOpen && <BotGroupsDialog onClose={() => setGroupsOpen(false)} />}
+      {schedulesBot && (
+        <BotSchedulesDialog bot={schedulesBot} onClose={() => setSchedulesBot(null)} />
+      )}
       <BulkRemoveDialog owns={owns} />
     </section>
   );
@@ -143,11 +150,13 @@ function BotItem({
   bot,
   chats,
   onEdit,
+  onSchedules,
   onGroups,
 }: {
   bot: Bot;
   chats: BotChat[];
   onEdit: () => void;
+  onSchedules: () => void;
   onGroups: () => void;
 }) {
   const t = useT();
@@ -208,7 +217,11 @@ function BotItem({
     if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
   };
 
-  const subtitle = [roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId), workspaceLabel]
+  const subtitle = [
+    roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
+    workspaceLabel,
+    !bot.builtin && bot.groups ? t('bots.groupsMentionBadge') : undefined,
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -277,6 +290,10 @@ function BotItem({
             <DropdownMenuItem onClick={() => void openKnowledge()}>
               <FolderOpen />
               {t('bots.knowledgeFolder')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onSchedules}>
+              <Clock />
+              {t('bots.schedules.menu')}
             </DropdownMenuItem>
             {bot.builtin && (
               <DropdownMenuItem onClick={onGroups}>

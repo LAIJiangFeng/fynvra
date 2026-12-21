@@ -532,5 +532,16 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyUnavailable: 'Unable to handle this right now. Please try again later.',
     statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
     knowledgeOpenFailed: 'Failed to open knowledge folder: {error}',
+    scheduleNotFound: 'Schedule not found',
+    scheduleAlreadyRunning: 'This schedule is already running',
+    scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',
+    groupNameConflict:
+      'This name conflicts with the built-in assistant or another bot enabled for groups; rename it first',
+    replyNeedTask: 'Please write what you want the Bot to do after its name',
+    replyBotRemoved: 'This Bot has been deleted and cannot handle this message',
+    replyBotGroupsDisabled:
+      'Group mentions are turned off for this Bot, so it cannot handle this message',
+    replyBotNoWorkspace: 'This Bot currently has no available workspace; choose one for it first',
+    replyBotRoleMissing: "This Bot's role was deleted; choose a role again",
   },
 };

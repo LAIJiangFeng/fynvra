@@ -183,4 +183,170 @@ describe('parseBotsData', () => {
     expect(BOT_AVATAR_PRESETS).toContain(first.id);
     expect(BOT_AVATAR_COLORS).toContain(first.color);
   });
+
+  it('schedules 逐条校验：合法条目保留（weekdays 去重排序/空视为每天），不合法只丢弃自己', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [{ id: 'b1', name: 'Bot', roleId: 'worker' }],
+      chats: [],
+      candidates: [],
+      schedules: [
+        {
+          id: 's1',
+          botId: 'b1',
+          name: ' 晨报 ',
+          prompt: '汇总今天待办',
+          when: { kind: 'daily', time: '09:00', weekdays: [5, 1, 3, 1] },
+          deliver: {
+            desktop: true,
+            chats: [
+              { pluginId: 'p1', chatId: 'c1' },
+              { pluginId: 'p1', chatId: 'c1' },
+            ],
+          },
+          enabled: true,
+          lastRunAt: 1000,
+          lastStatus: 'ok',
+          lastSessionId: 'sess-1',
+        },
+        {
+          id: 's2',
+          botId: 'b1',
+          name: '巡检',
+          prompt: '检查 CI',
+          when: { kind: 'interval', minutes: 60 },
+          deliver: { desktop: false, chats: [] },
+          enabled: false,
+        },
+        // 重复 id 丢弃第二条
+        {
+          id: 's2',
+          botId: 'b1',
+          name: 'dup',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: 15 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        // 不合法时间
+        {
+          id: 's-bad-time',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'daily', time: '24:00' },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        // 间隔低于 15 分钟
+        {
+          id: 's-bad-min',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: 10 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        // 提示词空白或超长
+        {
+          id: 's-bad-prompt',
+          botId: 'b1',
+          name: 'x',
+          prompt: '   ',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        // 星期越界
+        {
+          id: 's-bad-day',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'daily', time: '09:00', weekdays: [7] },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        // 推送群超过 20 个
+        {
+          id: 's-too-many-chats',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: {
+            desktop: false,
+            chats: Array.from({ length: 21 }, (_, idx) => ({ pluginId: 'p', chatId: `c${idx}` })),
+          },
+          enabled: true,
+        },
+        // 运行状态字段损坏只丢弃该字段，保留条目本身
+        {
+          id: 's3',
+          botId: 'b1',
+          name: '每天',
+          prompt: 'ok',
+          when: { kind: 'daily', time: '18:30', weekdays: [] },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+          lastRunAt: 'bad',
+          lastStatus: 'unknown',
+          lastSessionId: '',
+        },
+      ],
+    });
+    expect(parsed?.schedules).toEqual([
+      {
+        id: 's1',
+        botId: 'b1',
+        name: '晨报',
+        prompt: '汇总今天待办',
+        when: { kind: 'daily', time: '09:00', weekdays: [1, 3, 5] },
+        deliver: { desktop: true, chats: [{ pluginId: 'p1', chatId: 'c1' }] },
+        enabled: true,
+        lastRunAt: 1000,
+        lastStatus: 'ok',
+        lastSessionId: 'sess-1',
+      },
+      {
+        id: 's2',
+        botId: 'b1',
+        name: '巡检',
+        prompt: '检查 CI',
+        when: { kind: 'interval', minutes: 60 },
+        deliver: { desktop: false, chats: [] },
+        enabled: false,
+      },
+      {
+        id: 's3',
+        botId: 'b1',
+        name: '每天',
+        prompt: 'ok',
+        when: { kind: 'daily', time: '18:30' },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      },
+    ]);
+  });
+
+  it('groups 只保留自建 Bot 的 true；内置小助理和非法值不保留', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [
+        { id: 'assistant', name: '小助理', roleId: 'assistant', groups: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'b2', name: 'Off', roleId: 'worker', groups: false },
+        { id: 'b3', name: 'Bad', roleId: 'worker', groups: 'yes' },
+      ],
+      chats: [],
+      candidates: [],
+    });
+    expect(parsed?.bots).toEqual([
+      { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
+      { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+      { id: 'b2', name: 'Off', roleId: 'worker' },
+      { id: 'b3', name: 'Bad', roleId: 'worker' },
+    ]);
+  });
 });
