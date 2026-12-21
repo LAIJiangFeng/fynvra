@@ -395,11 +395,8 @@ export function parseBotsData(
 
   let defaultBotId: string | undefined;
   if (record.defaultBotId === undefined) {
-    const legacyEntry =
-      rawBots.find(
-        ({ bot, raw: rawBot }) =>
-          bot.id === ASSISTANT_BOT_ID && (rawBot.builtin === true || rawBot.groups !== true)
-      ) ?? rawBots.find(({ raw: rawBot }) => rawBot.builtin === true);
+    // 只迁移原始记录里带 builtin: true 的那一条，避免后续用户关掉 groups 后再次被默认开启
+    const legacyEntry = rawBots.find(({ raw: rawBot }) => rawBot.builtin === true);
     if (legacyEntry) {
       const target = legacyEntry.bot;
       const targetKey = target.name.trim().toLowerCase();

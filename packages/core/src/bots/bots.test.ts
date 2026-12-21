@@ -88,15 +88,19 @@ describe('parseBotsData', () => {
       defaultBotId: 'assistant',
     });
 
-    // 无 builtin 字段但 id 为 assistant 且未开启 groups 的旧数据同样迁移
-    const legacyById = parseBotsData({
+    // 没有 builtin、没有 groups、也没有 defaultBotId 时保持原样，既不开 groups 也不设默认
+    const plainAssistant = parseBotsData({
       version: 1,
       bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant' }],
       chats: [],
       candidates: [],
     });
-    expect(legacyById?.defaultBotId).toBe('assistant');
-    expect(legacyById?.bots[0]?.groups).toBe(true);
+    expect(plainAssistant).toEqual({
+      version: 1,
+      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant' }],
+      chats: [],
+      candidates: [],
+    });
 
     // 非 assistant id 但带 builtin: true 的旧记录同样迁移，并忽略 builtin 字段
     const legacyByFlag = parseBotsData({
