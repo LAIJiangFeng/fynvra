@@ -1337,7 +1337,6 @@ export const en: MessagesShape<typeof zhCN> = {
         revoked: 'The installed version was revoked: {reason}',
         updateAvailable: 'Update available',
         readme: 'Readme',
-        hideReadme: 'Hide readme',
         readmeLoading: 'Loading readme…',
         installTitle: 'Install "{name}" {version}',
         updateTitle: 'Update "{name}" {from} → {version}',
@@ -2179,9 +2178,9 @@ export const en: MessagesShape<typeof zhCN> = {
     openFailed: 'Failed to open session',
     dedicatedWorkspace:
       'Bind the assistant to a dedicated workspace (for example a separate clone): group sessions change files in the workspace directly',
-    groupsMention: 'Allow mentioning by name in Feishu / Telegram groups',
+    groupsMention: 'Allow mentioning by name in group chats',
     groupsMentionHint:
-      'In a group, write the Bot name right after @bot, e.g. "@bot <name> help me…"; allow the group first in the assistant\'s Groups panel',
+      'In a group connected via a connector plugin, write the Bot name right after @bot, e.g. "@bot <name> help me…"; allow the group first in the assistant\'s Groups panel',
     groupsMentionBadge: 'Group mentions',
     form: {
       createTitle: 'New bot',
@@ -2216,7 +2215,7 @@ export const en: MessagesShape<typeof zhCN> = {
     groupPanel: {
       title: 'Assistant groups',
       connectors: 'Connectors',
-      noConnectors: 'No Feishu or Telegram connector plugin installed',
+      noConnectors: 'No connector plugin installed',
       connected: 'Connected',
       disconnected: 'Not connected',
       candidates: 'New groups and direct chats',
