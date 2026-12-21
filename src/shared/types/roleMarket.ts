@@ -807,12 +807,22 @@ export interface RolePublishPreview {
   instructionFileDropped: boolean;
 }
 
+/** 市场索引里可用于关联发布的角色摘要 */
+export interface RolePublishMarketRole {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+}
+
 export interface RolePublishCheck {
   /** false：对话框提示「注册表仓库未配置」，禁用提交 */
   repositoryConfigured: boolean;
   name: string;
   /** 来自 Role.market */
   market?: { id: string; version: string };
+  /** 本机未关联市场时：索引里名称相同的已上架角色（去首尾空白、不分大小写） */
+  sameNameMarket?: RolePublishMarketRole[];
   /** 为空表示可以发布 */
   issues: RolePublishIssue[];
   /** 只在 issues 为空时有 */
@@ -827,6 +837,8 @@ export interface RolePublishInput {
   changelog: string;
   /** true：生成新的市场 id，作为新角色发布 */
   asNew: boolean;
+  /** 本机角色未关联市场时：指定要更新的已有市场角色 id */
+  linkMarketId?: string;
   /** 可发布检查返回的 digest（64 位小写 hex） */
   digest: string;
 }
@@ -847,6 +859,7 @@ export type RolePublishErrorCode =
   | 'ghMissing'
   | 'ghLoggedOut'
   | 'contentChanged'
+  | 'linkNotFound'
   | 'otherAuthor'
   | 'unsafeClone'
   | 'notFork'
@@ -921,15 +934,26 @@ export function parseRolePublishCheckInput(raw: unknown): { roleId: string } | n
   return isValidRoleId(record.roleId) ? { roleId: record.roleId } : null;
 }
 
-/** `roles:market-publish` 入参：`{ roleId, version, changelog, asNew, digest }`，拒绝多余键 */
+/** `roles:market-publish` 入参：`{ roleId, version, changelog, asNew, linkMarketId?, digest }`，拒绝多余键 */
 export function parseRolePublishInput(raw: unknown): RolePublishInput | null {
   const record = asRecord(raw);
-  if (!record || !onlyKeys(record, ['roleId', 'version', 'changelog', 'asNew', 'digest'])) {
+  if (
+    !record ||
+    !onlyKeys(record, ['roleId', 'version', 'changelog', 'asNew', 'linkMarketId', 'digest'])
+  ) {
     return null;
   }
-  const { roleId, version, changelog, asNew, digest } = record;
+  const { roleId, version, changelog, asNew, linkMarketId, digest } = record;
   if (!isValidRoleId(roleId) || !isRoleMarketVersion(version)) return null;
   if (!isText(changelog, 0, MAX_ROLE_CHANGELOG_LENGTH) || typeof asNew !== 'boolean') return null;
+  if (linkMarketId !== undefined && !isRoleMarketId(linkMarketId)) return null;
   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return null;
-  return { roleId, version, changelog, asNew, digest };
+  return {
+    roleId,
+    version,
+    changelog,
+    asNew,
+    ...(linkMarketId !== undefined ? { linkMarketId } : {}),
+    digest,
+  };
 }

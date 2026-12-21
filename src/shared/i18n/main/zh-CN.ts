@@ -194,6 +194,7 @@ export const mainZhCN = {
     publishSaveFailed: 'PR 已创建，但记录市场 id 失败：{error}',
     publishFailed: '发布失败：{error}',
     publishContentChanged: '要发布的内容已变化，请重新检查',
+    publishLinkNotFound: '市场索引里没有找到要更新的角色「{id}」，请刷新市场或选择作为新角色发布',
     publishOtherAuthor: '这个市场角色属于其他作者，请选择作为新角色发布',
     publishUnsafeClone: '注册表仓库里的 roles 目录含符号链接或类型不对，已停止发布',
     publishNotFork: '{repo} 不是注册表仓库的 fork，已停止推送；请改名或删除这个仓库后重试',

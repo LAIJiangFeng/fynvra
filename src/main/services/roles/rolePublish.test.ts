@@ -824,6 +824,7 @@ function fakeExec(
     if (custom) return { stdout: '', stderr: '', ...custom };
     if (cmd === 'gh' && args[0] === 'api') return { code: 0, stdout: 'octocat\n', stderr: '' };
     if (cmd === 'gh' && args[0] === 'repo' && args[1] === 'view') {
+      if (args.includes('viewerPermission')) return { code: 0, stdout: 'READ\n', stderr: '' };
       return { code: 0, stdout: FORK_VIEW, stderr: '' };
     }
     if (cmd === 'gh' && args[0] === 'pr') {
@@ -884,6 +885,7 @@ describe('发布流程（假执行器）', () => {
       plugins: { list: async () => [] },
       knownSecrets: async () => [],
       localInfo: async () => ({ paths: [] }),
+      marketRoles: async () => [],
       exec,
       tmpRoot: () => tmp,
       onRoleSaved: () => {
@@ -934,6 +936,16 @@ describe('发布流程（假执行器）', () => {
       ['gh', '--version'],
       ['gh', 'auth', 'status', '--hostname', 'github.com'],
       ['gh', 'api', 'user', '--jq', '.login'],
+      [
+        'gh',
+        'repo',
+        'view',
+        'fynvra/roles',
+        '--json',
+        'viewerPermission',
+        '--jq',
+        '.viewerPermission',
+      ],
       ['gh', 'repo', 'fork', 'fynvra/roles', '--clone=false'],
       ['gh', 'repo', 'view', 'octocat/roles', '--json', 'parent,nameWithOwner'],
       [
@@ -1740,6 +1752,200 @@ describe('发布流程（假执行器）', () => {
       expect(fake.calls.some((call) => call.args.includes('push'))).toBe(false);
       expect(saved()).toBe(0);
     }
+  });
+
+  it('viewerPermission 为 ADMIN 等写权限时跳过 fork，直推上游且 PR head 不带 owner 前缀', async () => {
+    for (const permission of ['ADMIN', 'MAINTAIN', 'WRITE']) {
+      const fake = fakeExec((call) =>
+        call.args[1] === 'view' && call.args.includes('viewerPermission')
+          ? { code: 0, stdout: `${permission}\n` }
+          : undefined
+      );
+      const { publisher, roles, saved } = await setup(fake.exec);
+      const result = await publisher.publish(input);
+      expect(result, permission).toEqual({
+        ok: true,
+        url: 'https://github.com/fynvra/roles/pull/7',
+        market: { id: 'my-dev-3f9a1c', version: '1.1.0' },
+      });
+      expect(
+        fake.calls.some((call) => call.args[1] === 'fork'),
+        permission
+      ).toBe(false);
+      expect(
+        fake.calls.some((call) => call.args[1] === 'view' && call.args[2] === 'octocat/roles'),
+        permission
+      ).toBe(false);
+      const push = fake.calls.find((call) => call.args.includes('push'));
+      expect(push?.args.slice(-2), permission).toEqual([
+        'https://github.com/fynvra/roles.git',
+        `HEAD:refs/heads/${branch}`,
+      ]);
+      const pr = fake.calls.find((call) => call.args[0] === 'pr');
+      expect(pr?.args[(pr?.args.indexOf('--head') ?? -2) + 1], permission).toBe(branch);
+      expect(roles.current().market).toEqual({ id: 'my-dev-3f9a1c', version: '1.1.0' });
+      expect(saved()).toBe(1);
+    }
+  });
+
+  it('viewerPermission 为 READ（或 TRIAGE / 空 / 查询失败）时照旧走 fork 流程', async () => {
+    for (const reply of [
+      { code: 0, stdout: 'READ\n' },
+      { code: 0, stdout: 'TRIAGE\n' },
+      { code: 0, stdout: '' },
+      { code: 1, stderr: 'HTTP 403' },
+    ]) {
+      const fake = fakeExec((call) =>
+        call.args[1] === 'view' && call.args.includes('viewerPermission') ? reply : undefined
+      );
+      const { publisher } = await setup(fake.exec);
+      expect(await publisher.publish(input)).toMatchObject({ ok: true });
+      expect(fake.calls.some((call) => call.args[1] === 'fork')).toBe(true);
+      const push = fake.calls.find((call) => call.args.includes('push'));
+      expect(push?.args.slice(-2)).toEqual([
+        'https://github.com/octocat/roles.git',
+        `HEAD:refs/heads/${branch}`,
+      ]);
+      const pr = fake.calls.find((call) => call.args[0] === 'pr');
+      expect(pr?.args[(pr?.args.indexOf('--head') ?? -2) + 1]).toBe(`octocat:${branch}`);
+    }
+  });
+
+  it('check：未关联 market 时返回去首尾空白、不分大小写同名的市场条目；已有 market 时不返回', async () => {
+    const fake = fakeExec();
+    const index = [
+      {
+        id: 'feishu-assistant-823646',
+        name: 'feishu assistant',
+        version: '1.0.0',
+        author: 'LAIJiangFeng',
+      },
+      { id: 'other-123456', name: 'Other Role', version: '2.0.0', author: 'someone' },
+    ];
+    const unlinked = await setup(
+      fake.exec,
+      { marketRoles: async () => index },
+      { ...baseRole, name: '  Feishu Assistant ' }
+    );
+    const checked = await unlinked.publisher.check('my-dev');
+    expect(checked).toMatchObject({
+      ok: true,
+      check: {
+        sameNameMarket: [index[0]],
+      },
+    });
+    expect(checked.ok ? checked.check.market : undefined).toBeUndefined();
+
+    // 读索引失败时降级为空数组，不影响检查
+    const failed = await setup(
+      fake.exec,
+      {
+        marketRoles: async () => {
+          throw new Error('offline');
+        },
+      },
+      baseRole
+    );
+    expect(await failed.publisher.check('my-dev')).toMatchObject({
+      ok: true,
+      check: { sameNameMarket: [] },
+    });
+
+    // 已有 market 时不附带 sameNameMarket
+    const linked = await setup(fake.exec, { marketRoles: async () => index }, published);
+    const linkedCheck = await linked.publisher.check('my-dev');
+    expect(linkedCheck.ok && linkedCheck.check.sameNameMarket).toBeUndefined();
+  });
+
+  it('linkMarketId：在索引里时使用它的 id 并要求版本更大；不在索引里时拒绝', async () => {
+    const index = [
+      {
+        id: 'feishu-assistant-823646',
+        name: '飞书助手',
+        version: '1.0.0',
+        author: 'octocat',
+      },
+    ];
+    const notNewer = fakeExec();
+    const a = await setup(notNewer.exec, { marketRoles: async () => index }, baseRole);
+    expect(
+      await a.publisher.publish({
+        ...input,
+        version: '1.0.0',
+        linkMarketId: 'feishu-assistant-823646',
+      })
+    ).toMatchObject({
+      ok: false,
+      step: 'check',
+      error: '版本号必须比上次发布的 1.0.0 新',
+    });
+    expect(notNewer.calls).toEqual([]);
+
+    const missing = fakeExec();
+    const b = await setup(missing.exec, { marketRoles: async () => index }, baseRole);
+    expect(
+      await b.publisher.publish({
+        ...input,
+        version: '1.1.0',
+        linkMarketId: 'missing-123456',
+      })
+    ).toMatchObject({
+      ok: false,
+      step: 'check',
+      code: 'linkNotFound',
+      error: expect.stringContaining('missing-123456'),
+    });
+    expect(missing.calls).toEqual([]);
+
+    const okExec = fakeExec();
+    const c = await setup(okExec.exec, { marketRoles: async () => index }, baseRole);
+    const result = await c.publisher.publish({
+      ...input,
+      version: '1.1.0',
+      linkMarketId: 'feishu-assistant-823646',
+    });
+    expect(result).toEqual({
+      ok: true,
+      url: 'https://github.com/fynvra/roles/pull/7',
+      market: { id: 'feishu-assistant-823646', version: '1.1.0' },
+    });
+    expect(okExec.calls.find((call) => call.args[2] === 'add')?.args.at(-1)).toBe(
+      'roles/feishu-assistant-823646'
+    );
+    expect(c.roles.current().market).toEqual({
+      id: 'feishu-assistant-823646',
+      version: '1.1.0',
+    });
+
+    // asNew 为 true 时忽略 linkMarketId，照旧生成新 id
+    const asNewExec = fakeExec();
+    const d = await setup(asNewExec.exec, { marketRoles: async () => index }, baseRole);
+    const asNewResult = await d.publisher.publish({
+      ...input,
+      version: '1.0.0',
+      asNew: true,
+      linkMarketId: 'missing-123456',
+    });
+    expect(asNewResult).toMatchObject({
+      ok: true,
+      market: { id: 'role-abcdef', version: '1.0.0' },
+    });
+  });
+
+  it('角色已有 market 时忽略 linkMarketId', async () => {
+    const fake = fakeExec();
+    const { publisher, roles } = await setup(fake.exec, { marketRoles: async () => [] }, published);
+    const result = await publisher.publish({
+      ...input,
+      version: '1.1.0',
+      linkMarketId: 'nonexistent-999999',
+    });
+    expect(result).toEqual({
+      ok: true,
+      url: 'https://github.com/fynvra/roles/pull/7',
+      market: { id: 'my-dev-3f9a1c', version: '1.1.0' },
+    });
+    expect(roles.current().market).toEqual({ id: 'my-dev-3f9a1c', version: '1.1.0' });
   });
 });
 

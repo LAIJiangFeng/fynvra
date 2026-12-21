@@ -244,6 +244,7 @@ describe('roles IPC', () => {
       { ...ok, repository: 'evil/repo' },
       { ...ok, version: 'latest' },
       { ...ok, asNew: 1 },
+      { ...ok, linkMarketId: 'feishu' },
       { ...ok, digest: 'xyz' },
       { roleId: 'tester', version: '1.0.0' },
     ]) {

@@ -21,6 +21,7 @@ import {
   type RolePublishCheck,
   type RolePublishInput,
   type RolePublishIssue,
+  type RolePublishMarketRole,
   type RolePublishOutcome,
   type RolePublishPreview,
   rolePackagePathKey,
@@ -514,6 +515,8 @@ export interface RolePublisherDeps {
   knownSecrets: () => Promise<readonly string[]>;
   /** 本机信息（生产为 collectLocalInfo） */
   localInfo: () => Promise<LocalInfoContext>;
+  /** 读取当前已验签市场索引里的角色列表；取不到时返回空数组 */
+  marketRoles: () => Promise<readonly RolePublishMarketRole[]>;
   exec: RolePublishExec;
   tmpRoot: () => string;
   /** 角色的 market 写回后广播 */
@@ -549,24 +552,46 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
     return { known, local };
   }
 
+  async function readMarketRoles(): Promise<readonly RolePublishMarketRole[]> {
+    try {
+      return await deps.marketRoles();
+    } catch {
+      return [];
+    }
+  }
+
   async function check(roleId: string) {
     const role = await deps.roles.get(roleId);
     if (!role) return { ok: false as const, error: translate('roles.notFound') };
+    const [sourceData, gateData, marketList] = await Promise.all([
+      sources(),
+      gate(),
+      role.market ? Promise.resolve<readonly RolePublishMarketRole[]>([]) : readMarketRoles(),
+    ]);
+    const targetName = role.name.trim().toLowerCase();
+    const sameNameMarket = role.market
+      ? undefined
+      : targetName === ''
+        ? []
+        : marketList
+            .filter((item) => item.name.trim().toLowerCase() === targetName)
+            .map(({ id, name, version, author }) => ({ id, name, version, author }));
     const built = await buildRolePublication(
       role,
-      await sources(),
+      sourceData,
       {
         id: role.market?.id ?? generateRoleMarketId(role.name, '000000'),
         version: nextRoleVersion(role.market?.version),
         changelog: '',
         author: PENDING_AUTHOR,
       },
-      await gate()
+      gateData
     );
     const result: RolePublishCheck = {
       repositoryConfigured: configured(),
       name: role.name,
       ...(role.market ? { market: { ...role.market } } : {}),
+      ...(sameNameMarket !== undefined ? { sameNameMarket } : {}),
       issues: built.issues,
       ...(built.issues.length === 0 && built.digest
         ? { preview: built.preview, digest: built.digest }
@@ -586,8 +611,37 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
     }
     const role = await deps.roles.get(input.roleId);
     if (!role) return { ok: false, step: 'check', error: translate('roles.notFound') };
-    const update = !input.asNew && role.market !== undefined;
-    const previous = update ? role.market?.version : undefined;
+
+    let marketId: string;
+    let previous: string | undefined;
+    let update: boolean;
+
+    if (role.market) {
+      // 角色已关联市场来源时忽略 linkMarketId；除非选「作为新角色发布」，否则沿用已有 market.id
+      update = !input.asNew;
+      previous = update ? role.market.version : undefined;
+      marketId = update ? role.market.id : generateRoleMarketId(role.name, randomHex());
+    } else if (!input.asNew && input.linkMarketId !== undefined) {
+      // 未关联角色指定关联已有市场角色：必须在当前已验签索引里
+      const marketList = await readMarketRoles();
+      const linked = marketList.find((item) => item.id === input.linkMarketId);
+      if (!linked) {
+        return {
+          ok: false,
+          step: 'check',
+          code: 'linkNotFound',
+          error: translate('roles.publishLinkNotFound', { id: input.linkMarketId }),
+        };
+      }
+      update = true;
+      marketId = linked.id;
+      previous = linked.version;
+    } else {
+      update = false;
+      previous = undefined;
+      marketId = generateRoleMarketId(role.name, randomHex());
+    }
+
     const versionError = rolePublishVersionError(input.version, previous);
     if (versionError) {
       return {
@@ -599,8 +653,6 @@ export function createRolePublisher(deps: RolePublisherDeps): RolePublisher {
             : translate('roles.publishVersionNotNewer', { version: previous ?? '' }),
       };
     }
-    const marketId =
-      update && role.market ? role.market.id : generateRoleMarketId(role.name, randomHex());
     const publishGate = await gate();
     const built = await buildRolePublication(
       role,
