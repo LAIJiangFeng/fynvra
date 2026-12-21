@@ -28,12 +28,12 @@ import { EmptyState, InlineMessage, SettingsCard, SettingsRow, SettingsSection }
 import { MemorySettings } from './MemorySettings';
 import { useSettingsViewStore } from './settingsViewStore';
 
-/** 计算 Bot 展示所需的角色名、工作区标签与列表副标题 */
+/** 计算 Bot 展示所需的角色名、工作区标签、基本信息文件夹名与路径、列表副标题 */
 function resolveBotMeta(
   bot: Bot,
   roles: readonly { id: string; name: string }[],
   rolesLoaded: boolean,
-  workspaces: readonly { id: string; name: string; hidden?: boolean }[],
+  workspaces: readonly { id: string; name: string; displayPath?: string; hidden?: boolean }[],
   t: T
 ) {
   const roleName = roles.find((role) => role.id === bot.roleId)?.name;
@@ -41,15 +41,14 @@ function resolveBotMeta(
   const workspace = bot.workspaceId
     ? workspaces.find((item) => item.id === bot.workspaceId)
     : undefined;
-  const workspaceLabel = workspace
-    ? workspace.hidden
-      ? t('bots.standalone')
-      : workspace.name
-    : !bot.workspaceId
-      ? t('bots.standalone')
-      : undefined;
+  const isOwnFolder = workspace ? Boolean(workspace.hidden) : !bot.workspaceId;
+  const workspaceLabel = isOwnFolder ? t('bots.standalone') : workspace?.name;
+  const workspaceTitle = isOwnFolder ? t('bots.form.workspaceNone') : workspace?.name;
+  const workspaceTarget = workspace?.displayPath
+    ? { id: workspace.id, path: workspace.displayPath }
+    : undefined;
   const subtitle = [roleLabel, workspaceLabel].filter(Boolean).join(' · ');
-  return { roleLabel, workspaceLabel, subtitle };
+  return { roleLabel, workspaceLabel, workspaceTitle, workspaceTarget, subtitle };
 }
 
 /** 设置 → Bot：顶部的全局群聊设置与默认 Bot，下方为每个 Bot 的基本资料、定时任务、资料文件夹与记忆 */
@@ -59,6 +58,7 @@ export function BotsSettings() {
   const roles = useRolesStore((state) => state.roles);
   const rolesLoaded = useRolesStore((state) => state.loaded);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const openIn = useWorkspacesStore((state) => state.openIn);
   const t = useT();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -119,6 +119,7 @@ export function BotsSettings() {
   const selectedMeta = selectedBot
     ? resolveBotMeta(selectedBot, roles, rolesLoaded, workspaces, t)
     : null;
+  const selectedWorkspace = selectedMeta?.workspaceTarget;
 
   return (
     <div className="grid gap-8">
@@ -202,15 +203,22 @@ export function BotsSettings() {
                   <SettingsRow
                     label={t('bots.form.workspace')}
                     control={
-                      selectedMeta.workspaceLabel ? (
-                        <span className="text-sm">{selectedMeta.workspaceLabel}</span>
+                      selectedMeta.workspaceTitle ? (
+                        <span className="text-sm">{selectedMeta.workspaceTitle}</span>
                       ) : (
                         <span className="text-muted-foreground text-sm">
                           {t('bots.form.missing', { id: selectedBot.workspaceId ?? '' })}
                         </span>
                       )
                     }
-                  />
+                  >
+                    {selectedWorkspace && (
+                      <WorkspacePathRow
+                        path={selectedWorkspace.path}
+                        onOpen={() => void openIn(selectedWorkspace.id, 'explorer')}
+                      />
+                    )}
+                  </SettingsRow>
                   <SettingsRow
                     label={t('bots.settings.groupsMentionLabel')}
                     control={
@@ -311,6 +319,27 @@ export function BotsSettings() {
       )}
 
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+function WorkspacePathRow({ path, onOpen }: { path: string; onOpen: () => void }) {
+  const t = useT();
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="min-w-0 truncate font-mono text-muted-foreground text-xs" title={path}>
+        {path}
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-6 shrink-0 gap-1 px-2 text-xs has-[>svg]:px-2"
+        onClick={onOpen}
+      >
+        <FolderOpen className="size-3" />
+        {t('bots.settings.open')}
+      </Button>
     </div>
   );
 }

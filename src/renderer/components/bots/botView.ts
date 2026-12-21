@@ -4,6 +4,7 @@ import {
   type Bot,
   type BotAvatar,
   type BotChat,
+  MAX_BOT_NAME_CHARS,
   normalizeBotName,
   resolveBotAvatar,
   sameBotAvatar,
@@ -109,6 +110,29 @@ export function botIdOfSession(
   if (!botId) return undefined;
   if (bots && !bots.some((bot) => bot.id === botId)) return undefined;
   return botId;
+}
+
+/** 角色名用作 Bot 默认名时的规范化：去首尾空白并截断到 MAX_BOT_NAME_CHARS（40）字符 */
+export function botNameFromRole(roleName: string): string {
+  return roleName.trim().slice(0, MAX_BOT_NAME_CHARS).trimEnd();
+}
+
+/**
+ * 切换角色时计算 Bot 名称：
+ * 当前名称为空（去首尾空白后）或等于切换前角色名时，改为新角色名（截断到 40 字）；否则保留原名称
+ */
+export function nextBotNameForRoleChange(
+  currentName: string,
+  prevRoleName: string | undefined,
+  nextRoleName: string | undefined
+): string {
+  const nextDefault = nextRoleName ? botNameFromRole(nextRoleName) : '';
+  if (!nextDefault) return currentName;
+  const prevDefault = prevRoleName ? botNameFromRole(prevRoleName) : '';
+  if (currentName.trim() === '' || (prevDefault !== '' && currentName === prevDefault)) {
+    return nextDefault;
+  }
+  return currentName;
 }
 
 /** 表单能否提交：名称 1–40 字符、选了角色 */

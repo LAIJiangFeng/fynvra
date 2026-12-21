@@ -59,9 +59,11 @@ import { BotRoleDialog } from './BotRoleDialog';
 import {
   type BotForm,
   botFormValid,
+  botNameFromRole,
   botUpdateInput,
   filterVisibleWorkspaces,
   initialBotWorkspaceId,
+  nextBotNameForRoleChange,
   stepBotAvatarPreset,
 } from './botView';
 
@@ -74,7 +76,7 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
 /** 角色下拉末尾「＋ 新建角色…」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
 const NEW_ROLE_OPTION = ':new';
 
-/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、关联项目。新建默认「无（独立）」 */
+/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、工作文件夹。新建默认「Bot 专属文件夹」 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
   const roles = useRolesStore((state) => state.roles);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -85,6 +87,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   const initialAvatar = bot ? resolveBotAvatar(bot) : DEFAULT_CREATE_AVATAR;
   const initialPresetIndex =
     initialAvatar.kind === 'preset' ? BOT_AVATAR_PRESETS.indexOf(initialAvatar.id) : 0;
+  const initialRole = roles[0];
   const [form, setForm] = useState<BotForm>(() =>
     bot
       ? {
@@ -95,8 +98,8 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
           groups: bot.groups === true,
         }
       : {
-          name: t('bots.defaultName'),
-          roleId: roles[0]?.id ?? '',
+          name: initialRole ? botNameFromRole(initialRole.name) : '',
+          roleId: initialRole?.id ?? '',
           workspaceId: '',
           avatar: initialAvatar,
           groups: false,
@@ -168,6 +171,20 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   // 引用的角色已被删时仍列出来，免得下拉框显示空白
   if (form.roleId && !roles.some((role) => role.id === form.roleId))
     roleItems.push({ value: form.roleId, label: t('bots.form.missing', { id: form.roleId }) });
+
+  /** 切换角色（含新建角色后自动选中）：名称为空或仍等于切换前角色名时，跟随新角色名 */
+  const selectRole = (nextRoleId: string, explicitNextName?: string) => {
+    setForm((prev) => {
+      if (prev.roleId === nextRoleId) return prev;
+      const prevRoleName = roles.find((role) => role.id === prev.roleId)?.name;
+      const nextRoleName = explicitNextName ?? roles.find((role) => role.id === nextRoleId)?.name;
+      return {
+        ...prev,
+        roleId: nextRoleId,
+        name: nextBotNameForRoleChange(prev.name, prevRoleName, nextRoleName),
+      };
+    });
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -372,7 +389,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
                   return;
                 }
                 if (typeof value === 'string' && value) {
-                  setForm((prev) => ({ ...prev, roleId: value }));
+                  selectRole(value);
                 }
               }}
             >
@@ -442,7 +459,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
         <BotRoleDialog
           onClose={() => setRoleDialogOpen(false)}
           onCreated={(role) => {
-            setForm((prev) => ({ ...prev, roleId: role.id }));
+            selectRole(role.id, role.name);
           }}
         />
       )}
@@ -450,7 +467,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   );
 }
 
-/** 关联项目的可搜索下拉：第一项为「无（独立）」，底部固定「添加项目…」 */
+/** 工作文件夹的可搜索下拉：第一项为「Bot 专属文件夹」，底部固定「添加项目…」 */
 function BotWorkspacePicker({
   id,
   workspaces,
