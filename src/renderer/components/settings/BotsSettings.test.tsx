@@ -8,17 +8,39 @@ import { translatorOf } from '../../i18n';
 const data = vi.hoisted(() => ({
   view: null as BotsView | null,
   error: null as string | null,
-  workspaces: [] as Array<{ id: string; name: string; hidden?: true }>,
+  workspaces: [] as Array<{ id: string; name: string; displayPath?: string; hidden?: true }>,
   roles: [{ id: 'general', name: '通用' }],
   memoryScopeIds: [] as Array<string | undefined>,
   scheduleBotIds: [] as string[],
   onSelectDefault: null as ((value: string | null) => void) | null,
   setDefaultCalls: [] as Array<string | null>,
+  openInCalls: [] as Array<{ workspaceId: string; appId: string }>,
+  buttonClicks: new Map<string, (() => void) | undefined>(),
   refresh: vi.fn(async () => {}),
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 vi.mock('@/hooks/useNow', () => ({ useNow: () => 10_000 }));
+vi.mock('@/components/ui/button', async () => {
+  const { createElement } = await import('react');
+  return {
+    Button: ({
+      children,
+      onClick,
+      disabled,
+    }: {
+      children?: ReactNode;
+      onClick?: () => void;
+      disabled?: boolean;
+    }) => {
+      const label = (Array.isArray(children) ? children : [children])
+        .filter((item) => typeof item === 'string')
+        .join('');
+      if (label) data.buttonClicks.set(label, onClick);
+      return createElement('button', { type: 'button', disabled }, children);
+    },
+  };
+});
 vi.mock('@/components/ui/select', async () => {
   const { createElement } = await import('react');
   return {
@@ -72,7 +94,10 @@ vi.mock('@/stores/roles', () => {
   };
 });
 vi.mock('@/stores/workspaces', () => {
-  const state = () => ({ workspaces: data.workspaces });
+  const openIn = async (workspaceId: string, appId: string) => {
+    data.openInCalls.push({ workspaceId, appId });
+  };
+  const state = () => ({ workspaces: data.workspaces, openIn });
   return {
     useWorkspacesStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
   };
@@ -114,13 +139,15 @@ beforeEach(() => {
   data.view = null;
   data.error = null;
   data.workspaces = [
-    { id: 'ws-1', name: 'Fynvra' },
-    { id: 'ws-priv', name: 'private', hidden: true },
+    { id: 'ws-1', name: 'Fynvra', displayPath: '/projects/fynvra' },
+    { id: 'ws-priv', name: 'private', displayPath: '/userData/bots/b1', hidden: true },
   ];
   data.memoryScopeIds = [];
   data.scheduleBotIds = [];
   data.onSelectDefault = null;
   data.setDefaultCalls = [];
+  data.openInCalls = [];
+  data.buttonClicks.clear();
   data.refresh.mockClear();
 });
 
@@ -174,12 +201,61 @@ describe('BotsSettings 设置页', () => {
     expect(html).toContain('允许在群聊里使用');
     expect(html).toContain('已开启');
     expect(html).toContain('删除');
+    // 专属文件夹在列表副标题显示「专属文件夹」，基本信息显示「Bot 专属文件夹」、路径及「打开」按钮
+    expect(html).toContain('通用 · 专属文件夹');
+    expect(html).toContain('工作文件夹');
+    expect(html).toContain('Bot 专属文件夹');
+    expect(html).toContain('title="/userData/bots/b1"');
+    expect(html).toContain('/userData/bots/b1');
+    expect(html).not.toContain('通用 · 独立');
+    data.buttonClicks.get('打开')?.();
+    expect(data.openInCalls).toEqual([{ workspaceId: 'ws-priv', appId: 'explorer' }]);
     expect(html).toContain('/projects/docs');
     expect(html).toContain('自定义');
     expect(html).toContain('资料文件夹不存在');
     expect(html).toContain('恢复默认');
     expect(html).toContain('Bot 每次对话会看到文件清单，需要时读取；群聊里只读');
     expect(html).toContain('群里的对话不读写记忆');
+  });
+
+  it('关联项目的 Bot 在基本信息显示项目名与路径并可打开；找不到工作区时不显示路径行与打开按钮', () => {
+    data.view = {
+      bots: [assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+
+    const projectHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(projectHtml).toContain('通用 · Fynvra');
+    expect(projectHtml).toContain('工作文件夹');
+    expect(projectHtml).toContain('title="/projects/fynvra"');
+    expect(projectHtml).toContain('/projects/fynvra');
+    data.buttonClicks.get('打开')?.();
+    expect(data.openInCalls).toEqual([{ workspaceId: 'ws-1', appId: 'explorer' }]);
+
+    data.buttonClicks.clear();
+    data.view = {
+      bots: [{ id: 'b-missing', name: 'Missing', roleId: 'general', workspaceId: 'ws-gone' }],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const missingHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(missingHtml).toContain('ws-gone（已删除）');
+    expect(data.buttonClicks.has('打开')).toBe(false);
+
+    data.buttonClicks.clear();
+    data.view = {
+      bots: [{ id: 'b-none', name: 'Legacy', roleId: 'general' }],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const legacyHtml = renderToStaticMarkup(<BotsSettings />);
+    expect(legacyHtml).toContain('通用 · 专属文件夹');
+    expect(legacyHtml).toContain('Bot 专属文件夹');
+    expect(data.buttonClicks.has('打开')).toBe(false);
   });
 
   it('未设默认 Bot 时显示「不设置」，切换下拉项可设置与清除默认 Bot', async () => {

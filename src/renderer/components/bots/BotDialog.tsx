@@ -74,7 +74,7 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
 /** 角色下拉末尾「＋ 新建角色…」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
 const NEW_ROLE_OPTION = ':new';
 
-/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、关联项目。新建默认「无（独立）」 */
+/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、工作文件夹。新建默认「Bot 专属文件夹」 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
   const roles = useRolesStore((state) => state.roles);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -450,7 +450,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   );
 }
 
-/** 关联项目的可搜索下拉：第一项为「无（独立）」，底部固定「添加项目…」 */
+/** 工作文件夹的可搜索下拉：第一项为「Bot 专属文件夹」，底部固定「添加项目…」 */
 function BotWorkspacePicker({
   id,
   workspaces,

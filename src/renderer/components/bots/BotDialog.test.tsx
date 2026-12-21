@@ -40,7 +40,8 @@ vi.mock('@/stores/workspaces', () => {
 vi.mock('@/components/settings/common', async () => {
   const { createElement } = await import('react');
   return {
-    Field: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    Field: ({ label, children }: { label?: ReactNode; children?: ReactNode }) =>
+      createElement('div', null, label, children),
     InlineMessage: ({ children }: { children?: ReactNode }) => createElement('p', null, children),
   };
 });
@@ -79,10 +80,11 @@ vi.mock('@/components/ui/select', async () => {
   };
 });
 
-describe('BotDialog 关联项目选择器与群聊开关', () => {
-  it('所有 Bot 都包含「无（独立）」、可见真实项目与「添加项目…」，不含隐藏工作区', () => {
+describe('BotDialog 工作文件夹选择器与群聊开关', () => {
+  it('所有 Bot 都包含「Bot 专属文件夹」、可见真实项目与「添加项目…」，不含隐藏工作区', () => {
     const html = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
-    expect(html).toContain('无（独立）');
+    expect(html).toContain('工作文件夹');
+    expect(html).toContain('Bot 专属文件夹');
     expect(html).toContain('Repo A');
     expect(html).toContain('添加项目…');
     expect(html).not.toContain('PrivateDir');
@@ -90,7 +92,7 @@ describe('BotDialog 关联项目选择器与群聊开关', () => {
 
     const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
-    expect(assistantHtml).toContain('无（独立）');
+    expect(assistantHtml).toContain('Bot 专属文件夹');
     expect(assistantHtml).toContain('Repo A');
     expect(assistantHtml).toContain('添加项目…');
     expect(assistantHtml).not.toContain('PrivateDir');
