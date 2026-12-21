@@ -531,6 +531,9 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyViolation: "Sorry, I can't help with that request here.",
     replyUnavailable: 'Unable to handle this right now. Please try again later.',
     statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
+    scheduleNotFound: 'Schedule not found',
+    scheduleAlreadyRunning: 'This schedule is already running',
+    scheduleTimedOut: 'Scheduled run timed out (exceeded 30 minutes)',
     groupNameConflict:
       'This name conflicts with the built-in assistant or another bot enabled for groups; rename it first',
     replyNeedTask: 'Please write what you want the Bot to do after its name',

@@ -72,7 +72,19 @@ vi.mock('@/stores/sessions', () => {
   useSessionsStore.getState = state;
   return { useSessionsStore, selectStatusOf: () => () => 'idle' };
 });
-// 会话行和删除确认框来自工作区会话列表（另有用例）：这里只记下 Bot 分区交给它们的参数
+vi.mock('@/components/ui/dropdown-menu', async () => {
+  const { createElement } = await import('react');
+  const pass = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    DropdownMenu: pass,
+    DropdownMenuTrigger: pass,
+    DropdownMenuContent: pass,
+    DropdownMenuItem: ({ children }: { children?: React.ReactNode }) =>
+      createElement('div', { role: 'menuitem' }, children),
+    DropdownMenuSeparator: () => null,
+  };
+});
 vi.mock('@/components/chat/SessionList', () => ({
   SessionRow: (props: Row) => {
     data.rows.push(props);
@@ -86,6 +98,7 @@ vi.mock('@/components/chat/SessionList', () => ({
 vi.mock('./useBotIds', () => ({ useBotIds: () => data.botIds }));
 vi.mock('./BotDialog', () => ({ BotDialog: () => null }));
 vi.mock('./BotGroupsDialog', () => ({ BotGroupsDialog: () => null }));
+vi.mock('./BotSchedulesDialog', () => ({ BotSchedulesDialog: () => null }));
 
 const HINT = translatorOf('zh-CN')('bots.noWorkspace');
 const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general', builtin: true };
@@ -153,6 +166,7 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
     expect(html).toContain('size-8');
     expect(html).toContain('background-color:#26262E');
     expect(html).toContain('<img');
+    expect(html).toContain('定时任务…');
   });
 
   it('开启群里点名后自建 Bot 副标题显示「可在群里点名」，未开启与小助理不显示', () => {

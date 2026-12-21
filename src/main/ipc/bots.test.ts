@@ -1,6 +1,7 @@
 import { MAX_BOT_AVATAR_DATA_URL_CHARS } from '@fynvra/core';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
+import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
@@ -22,10 +23,27 @@ function fakeService() {
   };
 }
 
+function fakeScheduler() {
+  return {
+    list: vi.fn(async () => []),
+    save: vi.fn(async () => ({ ok: true })),
+    remove: vi.fn(async () => ({ ok: true })),
+    runNow: vi.fn(async () => ({ ok: true })),
+  };
+}
+
 function setup() {
   const service = fakeService();
-  const handlers = createBotHandlers(() => service as unknown as BotService);
-  return { service, invoke: (channel: string, raw?: unknown) => handlers[channel]?.(raw) };
+  const scheduler = fakeScheduler();
+  const handlers = createBotHandlers(
+    () => service as unknown as BotService,
+    () => scheduler as unknown as BotScheduler
+  );
+  return {
+    service,
+    scheduler,
+    invoke: (channel: string, raw?: unknown) => handlers[channel]?.(raw),
+  };
 }
 
 describe('bots IPC', () => {
@@ -39,7 +57,7 @@ describe('bots IPC', () => {
   });
 
   it('合法入参收窄后交给服务', async () => {
-    const { service, invoke } = setup();
+    const { service, scheduler, invoke } = setup();
     expect(await invoke(IPC_CHANNELS.BOTS_LIST)).toMatchObject({ ok: true, view: { bots: [] } });
     await invoke(IPC_CHANNELS.BOTS_CREATE, {
       name: ' Docs ',
@@ -97,10 +115,36 @@ describe('bots IPC', () => {
     expect(service.allowCandidate).toHaveBeenCalledWith({ pluginId: 'p', chatId: 'g' });
     await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
     expect(service.openSession).toHaveBeenCalledWith('assistant');
+
+    expect(await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST)).toEqual({ ok: true, schedules: [] });
+    expect(scheduler.list).toHaveBeenLastCalledWith(undefined);
+    await invoke(IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1' });
+    expect(scheduler.list).toHaveBeenLastCalledWith('bot-1');
+
+    await invoke(IPC_CHANNELS.BOTS_SCHEDULE_SAVE, {
+      botId: 'bot-1',
+      name: ' 晨报 ',
+      prompt: '汇总待办',
+      when: { kind: 'daily', time: '09:00', weekdays: [5, 1, 1] },
+      deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'g' }] },
+      enabled: true,
+    });
+    expect(scheduler.save).toHaveBeenCalledWith({
+      botId: 'bot-1',
+      name: '晨报',
+      prompt: '汇总待办',
+      when: { kind: 'daily', time: '09:00', weekdays: [1, 5] },
+      deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'g' }] },
+      enabled: true,
+    });
+    await invoke(IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id: 'sched-1' });
+    expect(scheduler.remove).toHaveBeenCalledWith('sched-1');
+    await invoke(IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id: 'sched-1' });
+    expect(scheduler.runNow).toHaveBeenCalledWith('sched-1');
   });
 
   it('拒绝多余键、非法值与空改动，不调服务', async () => {
-    const { service, invoke } = setup();
+    const { service, scheduler, invoke } = setup();
     const bad: [string, unknown][] = [
       [IPC_CHANNELS.BOTS_LIST, { x: 1 }],
       [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', builtin: true }],
@@ -163,15 +207,119 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
       [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
+      [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'a/b' }],
+      [IPC_CHANNELS.BOTS_SCHEDULES_LIST, { botId: 'bot-1', extra: 1 }],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+          lastRunAt: 1000,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+          lastStatus: 'ok',
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+          lastSessionId: 's1',
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'daily', time: '09:00', extra: true },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 14 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 1441 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'x'.repeat(8001),
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 30 },
+          deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'g', extra: 1 }] },
+          enabled: true,
+        },
+      ],
+      [IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id: '../x' }],
+      [IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id: 's1', extra: 1 }],
+      [IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id: '' }],
+      [IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, 's1'],
     ];
     for (const [channel, raw] of bad) {
-      expect(await invoke(channel, raw)).toMatchObject({ ok: false });
+      expect(await invoke(channel, raw), channel).toMatchObject({ ok: false });
     }
     for (const fn of Object.values(service)) expect(fn).not.toHaveBeenCalled();
+    for (const fn of Object.values(scheduler)) expect(fn).not.toHaveBeenCalled();
   });
 
   it('服务未接线时返回错误', async () => {
-    const handlers = createBotHandlers(() => undefined);
+    const handlers = createBotHandlers(
+      () => undefined,
+      () => undefined
+    );
     expect(await handlers[IPC_CHANNELS.BOTS_LIST]?.(undefined)).toMatchObject({ ok: false });
+    expect(await handlers[IPC_CHANNELS.BOTS_SCHEDULES_LIST]?.(undefined)).toMatchObject({
+      ok: false,
+    });
   });
 });

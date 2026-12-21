@@ -2545,6 +2545,61 @@ describe('createAgentHost approvals', () => {
     expect(env.events(session.id)).toEqual([]);
     expect(env.host.list('ws-1')[0]?.status).toBe('idle');
   });
+
+  it('无人值守期间审批请求自动以 deny 拒绝且不推给 Renderer，关闭后恢复正常审批', async () => {
+    const env = setup();
+    const session = await createSession(env);
+    const observed = vi.fn();
+    env.host.observe({ approval: observed });
+
+    await env.host.prompt(session.id, 'scheduled run');
+    const identity = { sessionId: session.id, generation: 1 };
+
+    env.host.setUnattended(session.id, true);
+    env.worker().emit({
+      type: 'approval-request',
+      identity,
+      request: request({ requestId: 'req-unattended' }),
+    });
+
+    expect(env.pushed(IPC_CHANNELS.SESSIONS_APPROVAL_REQUEST)).toEqual([]);
+    expect(observed).not.toHaveBeenCalled();
+    expect(env.sent('respond-approval')).toEqual([
+      {
+        type: 'respond-approval',
+        identity,
+        requestId: 'req-unattended',
+        decision: 'deny',
+      },
+    ]);
+    // 不记入待审批表
+    expect(
+      await env.host.respondApproval({
+        sessionId: session.id,
+        requestId: 'req-unattended',
+        decision: 'allow',
+      })
+    ).toMatchObject({ ok: false });
+
+    // 关闭无人值守后恢复正常弹出
+    env.host.setUnattended(session.id, false);
+    env.worker().emit({
+      type: 'approval-request',
+      identity,
+      request: request({ requestId: 'req-normal' }),
+    });
+    expect(env.pushed(IPC_CHANNELS.SESSIONS_APPROVAL_REQUEST)).toEqual([
+      [expect.objectContaining({ id: 'req-normal', sessionId: session.id })],
+    ]);
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(
+      await env.host.respondApproval({
+        sessionId: session.id,
+        requestId: 'req-normal',
+        decision: 'allow',
+      })
+    ).toEqual({ ok: true });
+  });
 });
 
 describe('createAgentHost model choice', () => {

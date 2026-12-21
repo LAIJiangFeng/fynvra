@@ -145,6 +145,36 @@ export interface BotCandidate {
   lastSeenAt: number;
 }
 
+/** Bot 定时任务的触发规则（按本机本地时间）。 */
+export type BotScheduleWhen =
+  | { kind: 'daily'; time: string; weekdays?: number[] }
+  | { kind: 'interval'; minutes: number };
+
+/** Bot 定时任务的推送目标。 */
+export interface BotScheduleDeliver {
+  desktop: boolean;
+  chats: { pluginId: string; chatId: string }[];
+}
+
+/** Bot 定时任务最近一次运行结果。 */
+export type BotScheduleStatus = 'ok' | 'failed' | 'skipped';
+
+/** Bot 定时任务（§7.17）。 */
+export interface BotSchedule {
+  id: string;
+  botId: string;
+  /** 名称，1–40 字。 */
+  name: string;
+  /** 提示词，1–8000 字。 */
+  prompt: string;
+  when: BotScheduleWhen;
+  deliver: BotScheduleDeliver;
+  enabled: boolean;
+  lastRunAt?: number;
+  lastStatus?: BotScheduleStatus;
+  lastSessionId?: string;
+}
+
 /**
  * 会话档位（只由 Main 写入）：triage / restricted 是已停用的旧渠道档位，只用来标识旧会话（只读，不能继续对话）；
  * group 是小助理的群会话与它派出的 worker：照常用角色能力，加安全提示词与执行兜底，审批档位取角色自己的。

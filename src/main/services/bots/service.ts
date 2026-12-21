@@ -26,13 +26,7 @@ import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
 import type { AgentHostService } from '../agentHost/agentHost';
 import { loadAttachments } from '../channels/attachments';
-import {
-  type LocalInfoContext,
-  REDACTED_SECRET,
-  redactSecrets,
-  sanitizeLocalInfo,
-  scanSecrets,
-} from '../secrets';
+import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
 import {
   PRECHECK_MAX_TOKENS,
@@ -42,12 +36,11 @@ import {
   precheckPrompt,
 } from './precheck';
 import { cleanLabel, formatChatMessage, withAttachmentBlocks } from './prompt';
+import { filterBotOutbound, runBotRound } from './runtime';
 import type { BotStore } from './store';
 
 /** 小助理排队等待处理的群消息上限（不含正在处理的那条） */
 export const MAX_BOT_QUEUE = 50;
-/** 等会话空闲时的定时重查间隔（兜底，正常靠事件唤醒） */
-const IDLE_RECHECK_MS = 1000;
 /** 连接器报错里 URL 携带的凭据：Telegram 的 `/bot<token>`（前面没有词边界，通用格式匹配不到）与查询参数值 */
 const URL_CREDENTIALS = /(\/bot)\d{6,12}:[\w-]{35}|([?&][\w-]+=)[^&\s#]+/g;
 
@@ -106,7 +99,10 @@ export interface BotService {
   removeChat(ref: BotChatRefInput): Promise<IpcResult>;
   /** 最近一次桌面会话（不含群会话，角色与工作区须与 Bot 当前一致），没有就新建 */
   openSession(botId: string): Promise<IpcResult<{ session: SessionSummary }>>;
-  newSession(botId: string): Promise<IpcResult<{ session: SessionSummary }>>;
+  newSession(
+    botId: string,
+    options?: { title?: string }
+  ): Promise<IpcResult<{ session: SessionSummary }>>;
   /** 插件交来的群消息（已在 API 入口收窄）；接受后异步处理 */
   inbound(pluginId: string, message: BotInboundMessage, dataDir: string): Promise<BotInboundResult>;
   /** error 先用已知密钥与常见密钥格式脱敏再存 */
@@ -125,12 +121,6 @@ interface Job {
   dataDir: string;
   /** 点名路由到的自建 Bot（缺省表示交给内置小助理） */
   targetBot?: { id: string; name: string; text: string };
-}
-
-interface RoundResult {
-  aborted: boolean;
-  failed: boolean;
-  text: string;
 }
 
 const sameChat = (a: BotChatRefInput, b: BotChatRefInput) =>
@@ -325,22 +315,24 @@ export function createBotService(deps: BotServiceDeps): BotService {
   async function createSession(
     bot: Bot,
     target: { roleId: string; workspaceId: string },
-    chat?: BotChat
+    chat?: BotChat,
+    title?: string
   ): Promise<IpcResult<{ session: SessionSummary }>> {
     const ref: SessionBotRef = chat
       ? { id: bot.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } }
       : { id: bot.id };
     // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名（去掉控制字符）；
     // 带 chat 的会话由 agentHost.create 写入 group 档位
+    const resolvedTitle = chat ? cleanLabel(chat.title) || chat.chatId : title;
     return agentHost.create({
       workspaceId: target.workspaceId,
       roleId: target.roleId,
       bot: ref,
-      ...(chat ? { title: cleanLabel(chat.title) || chat.chatId } : {}),
+      ...(resolvedTitle ? { title: resolvedTitle } : {}),
     });
   }
 
-  async function desktopSession(botId: string, reuse: boolean) {
+  async function desktopSession(botId: string, reuse: boolean, title?: string) {
     await store.load();
     let bot = store.data().bots.find((item) => item.id === botId);
     if (!bot) return fail(translate('bots.notFound'));
@@ -353,136 +345,20 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (!target.ok) return target;
     const existing = reuse ? latestSession(bot.id, target) : undefined;
     const session = existing ? agentHost.get(existing) : undefined;
-    return session ? { ok: true as const, session } : createSession(bot, target);
+    return session ? { ok: true as const, session } : createSession(bot, target, undefined, title);
   }
 
   /** 含密钥返回 null；读不到本机信息时抛错（fail-closed：不发原文，回通用提示） */
-  async function filterOutbound(text: string): Promise<string | null> {
-    let info: LocalInfoContext;
-    try {
-      info = await deps.localInfo();
-    } catch (error) {
-      throw new Error(`读取本机信息失败，不发送回复：${errorMessage(error)}`);
-    }
-    const sanitized = sanitizeLocalInfo(text, info);
-    let known: readonly string[] = [];
-    try {
-      known = await deps.knownSecrets();
-    } catch (error) {
-      // 读不到已知密钥时仍按通用模式扫描
-      log(`读取已知密钥失败：${errorMessage(error)}`);
-    }
-    return scanSecrets(sanitized, known).hit ? null : sanitized;
-  }
-
-  /**
-   * 订阅一个会话的下一轮：记下最后一段助手文字，agent_settled 时结算（正常路径）。
-   * 没有 agent_settled 也要能结束，结果为 null（按失败处理）：
-   * - 会话被删除（get 为 undefined）、状态变成 error（回合开始前失败、worker 里会话启动失败都只置 error）、
-   *   收到 activity abort（桌面端中止、删除）：立即结束；
-   * - 状态回到 idle：只有 start() 之后观察到过 running / waiting-approval 才算结束，
-   *   避免 prompt 刚返回、这一轮还没真正开始时把 idle 误判成「已结束」。
-   * worker 总是先发 agent_settled 再改状态，正常的一轮总是先走 settled，Promise 只认第一次结果。
-   * error 状态没有 activity 通知，靠 start() 后每秒重查兜底。
-   */
-  function watchRound(sessionId: string) {
-    let finish: (result: RoundResult | null) => void = () => undefined;
-    const done = new Promise<RoundResult | null>((resolve) => {
-      finish = resolve;
-    });
-    let started = false;
-    let sawBusy = false;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    let text = '';
-    let failed = false;
-    const check = () => {
-      if (!started) return;
-      const status = agentHost.get(sessionId)?.status;
-      if (status === undefined || status === 'error') finish(null);
-      else if (status === 'running' || status === 'waiting-approval') sawBusy = true;
-      else if (sawBusy) finish(null);
-    };
-    const unsubscribe = agentHost.observe({
-      event: ({ sessionId: id, event }) => {
-        if (id !== sessionId) return;
-        if (event.type === 'message_end' && event.role === 'assistant') {
-          // 带 errorMessage 的是中途失败的那次请求，可能被同轮重试救回：只不取文字，失败只看 error 事件与 aborted
-          if (!event.errorMessage && event.text.trim()) text = event.text;
-        } else if (event.type === 'error' && event.source !== 'compaction') {
-          failed = true;
-        } else if (event.type === 'agent_settled') {
-          finish({ aborted: event.aborted, failed, text });
-        }
-      },
-      activity: (id, action) => {
-        if (id !== sessionId) return;
-        if (action === 'abort') finish(null);
-        else if (action === 'idle') check();
-      },
-    });
-    return {
-      done,
-      /** prompt 成功后调用：先按当前状态判一次，再开始兜底重查 */
-      start() {
-        started = true;
-        check();
-        timer = setInterval(check, IDLE_RECHECK_MS);
-      },
-      stop() {
-        clearInterval(timer);
-        unsubscribe();
-      },
-    };
-  }
-
-  const isBusy = (sessionId: string) => {
-    const status = agentHost.get(sessionId)?.status;
-    return status === 'running' || status === 'waiting-approval';
-  };
-
-  /**
-   * 等会话不忙：agent_settled、activity idle/abort（压缩结束只回 idle、删除只发 abort）任一到达后
-   * 以实际状态为准重查；另有定时重查兜底，避免信号与状态更新的先后顺序导致漏醒
-   */
-  async function waitIdle(sessionId: string): Promise<void> {
-    while (isBusy(sessionId)) {
-      let stop: () => void = () => undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, IDLE_RECHECK_MS);
-        stop = agentHost.observe({
-          event: ({ sessionId: id, event }) => {
-            if (id === sessionId && event.type === 'agent_settled') resolve();
-          },
-          activity: (id, action) => {
-            if (id === sessionId && (action === 'idle' || action === 'abort')) resolve();
-          },
-        });
-      });
-      clearTimeout(timer);
-      stop();
-      // 让 settled 之后的状态更新先落地再重查
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+  function filterOutbound(text: string): Promise<string | null> {
+    return filterBotOutbound(
+      { localInfo: deps.localInfo, knownSecrets: deps.knownSecrets, log },
+      text
+    );
   }
 
   /** 等会话空闲后投递，再等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
-  async function runRound(sessionId: string, text: string, images: ChatImage[]) {
-    await waitIdle(sessionId);
-    const round = watchRound(sessionId);
-    try {
-      const sent = await agentHost.prompt(sessionId, text, images.length > 0 ? images : undefined);
-      if (!sent.ok) throw new Error(sent.error);
-      round.start();
-      const result = await round.done;
-      if (!result) throw new Error('round ended without agent_settled');
-      if (result.aborted) throw new Error('round aborted');
-      if (result.failed) throw new Error('round failed');
-      if (!result.text.trim()) throw new Error('round ended without a reply');
-      return result.text;
-    } finally {
-      round.stop();
-    }
+  function runRound(sessionId: string, text: string, images: ChatImage[]) {
+    return runBotRound(agentHost, sessionId, text, images);
   }
 
   /**
@@ -831,6 +707,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const saved = await save((data) => ({
         ...data,
         bots: data.bots.filter((item) => item.id !== id),
+        ...(data.schedules
+          ? { schedules: data.schedules.filter((item) => item.botId !== id) }
+          : {}),
       }));
       if (!saved.ok) return saved;
       // 移除独立 Bot 的私有工作区登记（保留磁盘上的目录和文件）
@@ -891,7 +770,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       }));
     },
     openSession: (botId) => desktopSession(botId, true),
-    newSession: (botId) => desktopSession(botId, false),
+    newSession: (botId, options) => desktopSession(botId, false, options?.title),
     async inbound(pluginId, message, dataDir) {
       await store.load();
       const data = store.data();
