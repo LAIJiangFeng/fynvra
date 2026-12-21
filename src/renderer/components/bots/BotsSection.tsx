@@ -201,7 +201,11 @@ function BotItem({
     void useBotsStore.getState().refresh();
   };
 
-  const subtitle = [roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId), workspaceLabel]
+  const subtitle = [
+    roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
+    workspaceLabel,
+    !bot.builtin && bot.groups ? t('bots.groupsMentionBadge') : undefined,
+  ]
     .filter(Boolean)
     .join(' · ');
 

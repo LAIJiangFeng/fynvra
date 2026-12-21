@@ -183,4 +183,24 @@ describe('parseBotsData', () => {
     expect(BOT_AVATAR_PRESETS).toContain(first.id);
     expect(BOT_AVATAR_COLORS).toContain(first.color);
   });
+
+  it('groups 只保留自建 Bot 的 true；内置小助理和非法值不保留', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [
+        { id: 'assistant', name: '小助理', roleId: 'assistant', groups: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'b2', name: 'Off', roleId: 'worker', groups: false },
+        { id: 'b3', name: 'Bad', roleId: 'worker', groups: 'yes' },
+      ],
+      chats: [],
+      candidates: [],
+    });
+    expect(parsed?.bots).toEqual([
+      { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
+      { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+      { id: 'b2', name: 'Off', roleId: 'worker' },
+      { id: 'b3', name: 'Bad', roleId: 'worker' },
+    ]);
+  });
 });

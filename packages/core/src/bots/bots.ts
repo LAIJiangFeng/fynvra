@@ -192,14 +192,16 @@ function parseBot(raw: unknown): Bot | null {
   if (workspaceId !== undefined && !isBotRef(workspaceId)) return null;
   // avatar 不合法时只丢掉这个字段，Bot 本身保留
   const avatar = record.avatar !== undefined ? parseBotAvatar(record.avatar) : null;
+  const isBuiltin = record.id === ASSISTANT_BOT_ID;
   return {
     id: record.id,
     name,
     roleId: record.roleId,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(avatar ? { avatar } : {}),
-    // 内置身份按 id 判定，不信任文件里的标记
-    ...(record.id === ASSISTANT_BOT_ID ? { builtin: true as const } : {}),
+    // 内置身份按 id 判定，不信任文件里的标记；内置小助理不使用 groups 字段
+    ...(isBuiltin ? { builtin: true as const } : {}),
+    ...(!isBuiltin && record.groups === true ? { groups: true as const } : {}),
   };
 }
 
