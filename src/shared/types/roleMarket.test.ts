@@ -701,6 +701,14 @@ describe('发布 IPC 入参', () => {
       digest: 'a'.repeat(64),
     };
     expect(parseRolePublishInput(ok)).toEqual(ok);
+    expect(parseRolePublishInput({ ...ok, linkMarketId: 'feishu-assistant-823646' })).toEqual({
+      ...ok,
+      linkMarketId: 'feishu-assistant-823646',
+    });
+    expect(parseRolePublishInput({ ...ok, linkMarketId: undefined })).toEqual(ok);
+    for (const linkMarketId of ['feishu', 'Dev-123456', null, 123]) {
+      expect(parseRolePublishInput({ ...ok, linkMarketId })).toBeNull();
+    }
     expect(parseRolePublishInput({ ...ok, repository: 'evil/repo' })).toBeNull();
     expect(parseRolePublishInput({ ...ok, version: 'v1' })).toBeNull();
     expect(parseRolePublishInput({ ...ok, changelog: 'x'.repeat(2001) })).toBeNull();

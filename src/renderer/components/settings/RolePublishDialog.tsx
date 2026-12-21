@@ -1,3 +1,5 @@
+import { Radio } from '@base-ui/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
 import {
   nextRoleVersion,
   type RolePublishCheck,
@@ -142,6 +144,9 @@ function IssueList({ issues }: { issues: readonly RolePublishIssue[] }) {
   );
 }
 
+/** 单选「作为新角色发布」的值；市场 id 不会以双下划线开头，不会冲突 */
+const NEW_ROLE_CHOICE = '__new__';
+
 function PublishForm({
   roleId,
   check,
@@ -158,9 +163,16 @@ function PublishForm({
 }) {
   const marketPublish = useRolesStore((state) => state.marketPublish);
   const market = check.market;
+  const matches = !market ? (check.sameNameMarket ?? []) : [];
+  const hasSameName = matches.length > 0;
   const [asNew, setAsNew] = useState(false);
-  const previous = market && !asNew ? market.version : undefined;
-  const [version, setVersion] = useState(() => nextRoleVersion(market?.version));
+  // 本机未关联但市场已有同名角色时默认选中第一个同名条目
+  const [selectedLink, setSelectedLink] = useState<string>(() => matches[0]?.id ?? NEW_ROLE_CHOICE);
+  const linked = hasSameName ? matches.find((item) => item.id === selectedLink) : undefined;
+  const previous = market ? (!asNew ? market.version : undefined) : linked?.version;
+  const [version, setVersion] = useState(() =>
+    nextRoleVersion(market?.version ?? matches[0]?.version)
+  );
   const [changelog, setChangelog] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -179,12 +191,20 @@ function PublishForm({
         ? t('settings.roles.publish.versionNotNewer', { version: previous ?? '' })
         : undefined;
   const stepLabel = (step: RolePublishStep) => t(`settings.roles.publish.steps.${step}`);
+  const effectiveMarketId = market ? (!asNew ? market.id : undefined) : linked?.id;
 
   const submit = async () => {
     setBusy(true);
     onBusyChange(true);
     setError(null);
-    const result = await marketPublish({ roleId, version: trimmed, changelog, asNew, digest });
+    const result = await marketPublish({
+      roleId,
+      version: trimmed,
+      changelog,
+      asNew: market ? asNew : hasSameName ? linked === undefined : false,
+      ...(linked ? { linkMarketId: linked.id } : {}),
+      digest,
+    });
     setBusy(false);
     onBusyChange(false);
     if (result.ok) {
@@ -238,6 +258,40 @@ function PublishForm({
         <InlineMessage tone="error">{t('settings.roles.publish.notConfigured')}</InlineMessage>
       )}
 
+      {hasSameName && (
+        <div className="grid gap-1.5 text-sm">
+          <span className="font-medium">{t('settings.roles.publish.targetLabel')}</span>
+          <RadioGroup
+            aria-label={t('settings.roles.publish.targetLabel')}
+            value={selectedLink}
+            disabled={busy}
+            onValueChange={(value) => {
+              if (typeof value !== 'string') return;
+              setSelectedLink(value);
+              const nextMatch = matches.find((item) => item.id === value);
+              setVersion(nextRoleVersion(nextMatch?.version));
+            }}
+            className="grid gap-1.5"
+          >
+            {matches.map((item) => (
+              <PublishTargetOption
+                key={item.id}
+                value={item.id}
+                label={t('settings.roles.publish.asLinkOption', {
+                  name: item.name,
+                  id: item.id,
+                  version: item.version,
+                })}
+              />
+            ))}
+            <PublishTargetOption
+              value={NEW_ROLE_CHOICE}
+              label={t('settings.roles.publish.asNewOption')}
+            />
+          </RadioGroup>
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
           label={t('settings.roles.publish.version')}
@@ -256,7 +310,7 @@ function PublishForm({
         <div className="grid content-start gap-1.5 text-sm">
           <span className="font-medium">{t('settings.roles.publish.marketId')}</span>
           <span className="break-all font-mono text-xs">
-            {market && !asNew ? market.id : t('settings.roles.publish.newId')}
+            {effectiveMarketId ?? t('settings.roles.publish.newId')}
           </span>
           {market && (
             <label htmlFor={`${id}-as-new`} className="flex items-center gap-2 text-sm">
@@ -327,6 +381,23 @@ function PublishForm({
         </Button>
       </DialogFooter>
     </div>
+  );
+}
+
+function PublishTargetOption({ value, label }: { value: string; label: string }) {
+  return (
+    <Radio.Root
+      value={value}
+      className="group flex cursor-pointer select-none items-start gap-2.5 rounded-md border px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:border-primary/60 data-[checked]:bg-accent"
+    >
+      <span
+        aria-hidden
+        className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input group-data-[checked]:border-primary"
+      >
+        <Radio.Indicator className="size-2 rounded-full bg-primary" />
+      </span>
+      <span className="min-w-0 flex-1 break-all leading-snug">{label}</span>
+    </Radio.Root>
   );
 }
 

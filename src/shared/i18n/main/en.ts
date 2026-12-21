@@ -214,6 +214,8 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     publishSaveFailed: 'The PR was created, but saving the market id failed: {error}',
     publishFailed: 'Publishing failed: {error}',
     publishContentChanged: 'The content to publish has changed; run the check again',
+    publishLinkNotFound:
+      'Market role "{id}" was not found in the current index; refresh the market or publish as a new role instead',
     publishOtherAuthor:
       'This market role belongs to another author; publish it as a new role instead',
     publishUnsafeClone:

@@ -1,5 +1,5 @@
-// 「发布到市场」的 gh / git 流程（ARCHITECTURE「角色市场 · 发布」）：fork 注册表仓库 → 确认 fork → 从上游浅克隆到临时目录 →
-// 建分支 → 写入 roles/<市场 id>/ → 提交 → 推送到 fork → gh pr create。
+// 「发布到市场」的 gh / git 流程（ARCHITECTURE「角色市场 · 发布」）：检查上游仓库权限，有写权限时直推上游，
+// 否则 fork 注册表仓库并确认 fork → 从上游浅克隆到临时目录 → 建分支 → 写入 roles/<市场 id>/ → 提交 → 推送 → gh pr create。
 // 所有命令都以参数数组执行（execFile，不经 shell），cwd 一律是专属的空工作目录：Windows 找可执行文件时会先查 cwd，
 // 克隆下来的上游内容不可信，绝不当 cwd。工作目录和克隆目录成功失败都清理。
 import { execFile } from 'node:child_process';
@@ -19,6 +19,8 @@ const REPOSITORY = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const LOGIN = /^(?=.{1,39}$)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 const PUSH_ATTEMPTS = 3;
 const PUSH_RETRY_MS = 3000;
+/** 对上游具备写权限的 GitHub 仓库权限级别 */
+const DIRECT_PUSH_PERMISSIONS = new Set(['ADMIN', 'MAINTAIN', 'WRITE']);
 
 export function isRoleRegistryRepository(value: string): boolean {
   return REPOSITORY.test(value);
@@ -251,23 +253,42 @@ export async function submitRolePullRequest(
     const login = user.stdout.trim();
     if (user.code !== 0 || !LOGIN.test(login)) return failed('gh', 'gh api user', user);
 
-    const fork = await run('gh', ['repo', 'fork', repository, '--clone=false']);
-    // fork 已存在也算成功
-    if (fork.code !== 0 && !/already exists/i.test(`${fork.stderr}\n${fork.stdout}`)) {
-      return failed('fork', 'gh repo fork', fork);
-    }
-    // 确认 <login>/<仓库名> 确实是上游的 fork，不是同名的别的仓库
-    const expected = `${login}/${repoName}`;
-    const view = await run('gh', ['repo', 'view', expected, '--json', 'parent,nameWithOwner']);
-    if (view.code !== 0) return failed('fork', 'gh repo view', view);
-    const forkName = forkNameOf(view.stdout, repository);
-    if (forkName === null) {
-      return {
-        ok: false,
-        step: 'fork',
-        code: 'notFork',
-        error: translate('roles.publishNotFork', { repo: expected }),
-      };
+    // 对上游仓库有写权限时直接推分支到上游；其他结果（READ / TRIAGE / 空 / 命令失败）照旧走 fork
+    const permission = await run('gh', [
+      'repo',
+      'view',
+      repository,
+      '--json',
+      'viewerPermission',
+      '--jq',
+      '.viewerPermission',
+    ]);
+    const directPush =
+      permission.code === 0 && DIRECT_PUSH_PERMISSIONS.has(permission.stdout.trim());
+
+    let pushTarget = `https://github.com/${repository}.git`;
+    let prHead = branch;
+    if (!directPush) {
+      const fork = await run('gh', ['repo', 'fork', repository, '--clone=false']);
+      // fork 已存在也算成功
+      if (fork.code !== 0 && !/already exists/i.test(`${fork.stderr}\n${fork.stdout}`)) {
+        return failed('fork', 'gh repo fork', fork);
+      }
+      // 确认 <login>/<仓库名> 确实是上游的 fork，不是同名的别的仓库
+      const expected = `${login}/${repoName}`;
+      const view = await run('gh', ['repo', 'view', expected, '--json', 'parent,nameWithOwner']);
+      if (view.code !== 0) return failed('fork', 'gh repo view', view);
+      const forkName = forkNameOf(view.stdout, repository);
+      if (forkName === null) {
+        return {
+          ok: false,
+          step: 'fork',
+          code: 'notFork',
+          error: translate('roles.publishNotFork', { repo: expected }),
+        };
+      }
+      pushTarget = `https://github.com/${forkName}.git`;
+      prHead = `${forkName.slice(0, forkName.indexOf('/'))}:${branch}`;
     }
 
     try {
@@ -338,7 +359,6 @@ export async function submitRolePullRequest(
     );
     if (commit.code !== 0) return failed('commit', 'git commit', commit);
 
-    const forkUrl = `https://github.com/${forkName}.git`;
     let push = { code: -1, stdout: '', stderr: '' };
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       // 凭据只借 gh：先用空的 credential.helper 清掉其他助手（不弹别的凭据窗口），再用 gh 的。
@@ -351,7 +371,7 @@ export async function submitRolePullRequest(
         '-c',
         'credential.helper=!gh auth git-credential',
         'push',
-        forkUrl,
+        pushTarget,
         `HEAD:refs/heads/${branch}`,
       ]);
       if (push.code === 0) break;
@@ -367,7 +387,7 @@ export async function submitRolePullRequest(
       '--repo',
       repository,
       '--head',
-      `${forkName.slice(0, forkName.indexOf('/'))}:${branch}`,
+      prHead,
       '--title',
       title,
       '--body',

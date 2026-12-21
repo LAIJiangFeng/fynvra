@@ -16,6 +16,7 @@ import {
   parseRoleMarketVersionInput,
   parseRolePublishCheckInput,
   parseRolePublishInput,
+  type RolePublishMarketRole,
 } from '@shared/types/roleMarket';
 import { app, ipcMain } from 'electron';
 import type {
@@ -122,6 +123,20 @@ function publishLocalInfo() {
   });
 }
 
+/** 从角色市场当前已验签索引里读取角色摘要；未配置、离线或验签失败时返回空数组 */
+async function readMarketRoles(): Promise<RolePublishMarketRole[]> {
+  try {
+    const state = await getRoleMarket().refresh();
+    return state.roles.flatMap((role) =>
+      role.latest
+        ? [{ id: role.id, name: role.name, version: role.latest.version, author: role.author }]
+        : []
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** 发布到市场：仓库地址与临时目录都由 Main 决定，外部命令用 execFile（不经 shell） */
 function getRolePublisher(): RolePublisher {
   publisher ??= createRolePublisher({
@@ -132,6 +147,7 @@ function getRolePublisher(): RolePublisher {
     plugins: { list: () => getPluginRegistry().list() },
     knownSecrets: collectAppSecrets,
     localInfo: publishLocalInfo,
+    marketRoles: readMarketRoles,
     exec: rolePublishExec,
     tmpRoot: tmpdir,
     onRoleSaved: () => sendToAllWindows(IPC_CHANNELS.ROLES_CHANGED),
