@@ -861,8 +861,8 @@ interface MemoryHost {
   - 桌面会话：普通角色会话，`roleId` 为 Bot 的角色、cwd 为工作区主检出目录（不建 worktree，工作区不必是 git），带 `bot: { id }`。
   - 群会话：同上，带 `bot: { id, chat: { pluginId, chatId } }`，标题固定为群名；每个群 / 私聊一个会话。桌面端 `sessions:prompt` / `sessions:steer` 对群会话由 Main 拒绝。
   - 复用：只复用角色与工作区都和 Bot 当前一致的最近会话（桌面会话另须未归档），换角色 / 工作区后下一次打开或下一条群消息新建，旧会话保留；删除 Bot 不删会话。
-  - 界面隔离（打开 Bot 会话不展开工作区）：在桌面选中 Bot 会话时，仍把 `selectedId` 设为它所在的工作区以保持右侧文件面板同步，但不展开左栏工作区列表（不改 `expandedWorkspaces`），左栏工作区条目也不显示选中高亮；聊天区「新建会话」在当前为 Bot 会话时直接走 `bots.newSession`。
-  - 没有工作区（或已被移除）：自建 Bot 报错「先选工作区」，小助理不接群消息。角色被删：小助理回退内置 `assistant`，自建 Bot 报错「重新选角色」。
+  - 界面隔离（打开 Bot 会话不展开工作区）：在桌面选中 Bot 会话时，仍把 `selectedId` 设为它所在的工作区以保持右侧文件面板同步，但不展开左栏工作区列表（不改 `expandedWorkspaces`），左栏工作区条目也不显示选中高亮；当前为 Bot 会话时，聊天区「新建会话」（含顶部「对话」标签旁「+」与新建会话快捷键）直接走 `bots.newSession`，不弹角色选择框（侧栏工作区行的「+」仍建该工作区的普通会话）。
+  - 没有工作区（或已被移除）：未设 `workspaceId` 的非内置 Bot 在打开或新建桌面会话前懒创建并写回私有 `hidden` 工作区，不再报「先选工作区」；关联工作区已被移除或小助理无工作区时仍报错 / 不接群消息。角色被删：小助理回退内置 `assistant`，自建 Bot 报错「重新选角色」。
 - **群消息**（只给内置小助理）：
   1. 插件调 `bots.inbound`，入参收窄（见下）。
   2. 不在 chats：加入或更新 candidates，返回 `{ accepted: false, reason: 'candidate' }`；已停用：`inactive`；小助理没有（可用的）工作区：`no-workspace`。

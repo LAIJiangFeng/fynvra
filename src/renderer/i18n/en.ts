@@ -2189,7 +2189,6 @@ export const en: MessagesShape<typeof zhCN> = {
       workspaceSearchPlaceholder: 'Search projects…',
       workspaceAdd: 'Add project…',
       workspaceNoMatch: 'No matching projects',
-      noWorkspace: 'No workspace',
       missing: '{id} (deleted)',
       create: 'Create',
       save: 'Save',

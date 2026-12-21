@@ -4,6 +4,7 @@ import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import {
   botFormValid,
+  botIdOfSession,
   botUpdateInput,
   canApplyRole,
   canRemoveBot,
@@ -176,6 +177,15 @@ describe('按钮与表单', () => {
       id: 'b2',
       workspaceId: 'ws-real',
     });
+  });
+
+  it('botIdOfSession：识别仍存在的 Bot 会话（Bot 列表未加载前也先识别，已删 Bot 回退 undefined）', () => {
+    const botSession = session('s-bot', { bot: { id: 'b1' } });
+    expect(botIdOfSession(botSession, [custom])).toBe('b1');
+    expect(botIdOfSession(botSession, null)).toBe('b1');
+    expect(botIdOfSession(botSession, [assistant])).toBeUndefined();
+    expect(botIdOfSession(session('plain'), [custom])).toBeUndefined();
+    expect(botIdOfSession(undefined, [custom])).toBeUndefined();
   });
 
   it('名称按去掉首尾空白后的长度算：1 和 40 个字符可以，0 和 41 个不行', () => {

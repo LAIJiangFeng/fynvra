@@ -163,7 +163,9 @@ function BotItem({
     ? workspace.hidden
       ? t('bots.standalone')
       : workspace.name
-    : undefined;
+    : !bot.builtin && !bot.workspaceId
+      ? t('bots.standalone')
+      : undefined;
   const lists = useSessionsStore((state) => state.sessionsByWorkspace);
   const sessions = useMemo(
     () => (expanded ? sessionsOfBot(lists, bot.id) : []),

@@ -176,7 +176,23 @@ function setup(
     store: createBotStore({ filePath }),
     agentHost: agentHost as never,
     sessions: () => sessions,
-    workspaces: { get: (id) => workspaces.get(id) },
+    workspaces: {
+      get: (id) => workspaces.get(id),
+      ensureForBot: async (botId, name) => {
+        const existing = [...workspaces.values()].find((item) => item.botId === botId);
+        if (existing) return existing;
+        const privateWs: Workspace = {
+          id: `ws-bot-${botId}`,
+          name,
+          repoPath: join(dir, 'bots', botId),
+          vcs: 'none',
+          hidden: true,
+          botId,
+        };
+        workspaces.set(privateWs.id, privateWs);
+        return privateWs;
+      },
+    },
     roles: { get: async (id) => roles.get(id) },
     connectors: async () => [
       { id: PLUGIN, name: 'Feishu' },
@@ -1312,15 +1328,25 @@ describe('桌面会话', () => {
     });
   });
 
-  it('自建 Bot：没有工作区或角色被删时报错', async () => {
+  it('自建 Bot 无 workspaceId 时懒创建私有工作区并打开；内置小助理无工作区或角色被删时报错', async () => {
     const t = setup();
+    await t.service.pluginStarted(PLUGIN, ['bot']);
+    expect(await t.service.openSession('assistant')).toEqual({
+      ok: false,
+      error: '请先为 Bot 选择工作区',
+    });
+
     const created = await t.service.create({ name: 'Docs', roleId: 'tester' });
     const id = created.ok ? created.bot.id : '';
-    expect(await t.service.openSession(id)).toEqual({ ok: false, error: '请先为 Bot 选择工作区' });
+    expect(await t.service.openSession(id)).toMatchObject({
+      ok: true,
+      session: { workspaceId: `ws-bot-${id}`, roleId: 'tester', bot: { id } },
+    });
+
     await t.service.update({ id, workspaceId: 'ws-1' });
     expect(await t.service.openSession(id)).toMatchObject({
       ok: true,
-      session: { roleId: 'tester', bot: { id } },
+      session: { workspaceId: 'ws-1', roleId: 'tester', bot: { id } },
     });
     t.roles.delete('tester');
     expect(await t.service.openSession(id)).toEqual({
@@ -1531,6 +1557,55 @@ describe('独立 Bot（私有工作区）', () => {
     expect(workspaceService.get(privateWsId)).toBeUndefined();
     expect(existsSync(userNote)).toBe(true);
     expect(await readFile(userNote, 'utf8')).toBe('keep me');
+
+    // 5. 旧数据中没有 workspaceId 的非内置 Bot：打开或新建会话前懒创建并保存私有工作区
+    const legacyPath = join(dir, 'legacy-bots.json');
+    await writeFile(
+      legacyPath,
+      JSON.stringify({
+        version: 1,
+        bots: [{ id: 'legacy-bot', name: 'Legacy', roleId: 'worker' }],
+        chats: [],
+        candidates: [],
+      }),
+      'utf8'
+    );
+    const legacyService = createBotService({
+      store: createBotStore({ filePath: legacyPath }),
+      agentHost: agentHost as never,
+      sessions: () => sessions,
+      workspaces: {
+        get: (id) => workspaceService.get(id),
+        ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+      },
+      roles: { get: async (id) => roles.get(id) },
+      connectors: async () => [],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit: vi.fn(),
+      onChanged: vi.fn(),
+    });
+    const legacyOpened = await legacyService.openSession('legacy-bot');
+    expect(legacyOpened.ok).toBe(true);
+    const legacyWs = workspaceService.findByBotId('legacy-bot');
+    expect(legacyWs).toMatchObject({
+      hidden: true,
+      botId: 'legacy-bot',
+      vcs: 'none',
+      repoPath: join(botsDir, 'legacy-bot'),
+    });
+    expect(existsSync(join(botsDir, 'legacy-bot'))).toBe(true);
+    expect(legacyOpened).toMatchObject({
+      ok: true,
+      session: { workspaceId: legacyWs?.id, cwd: join(botsDir, 'legacy-bot') },
+    });
+    expect((await legacyService.view()).bots[0]?.workspaceId).toBe(legacyWs?.id);
+    // 再次新建对话复用同一个私有工作区
+    const legacyFresh = await legacyService.newSession('legacy-bot');
+    expect(legacyFresh).toMatchObject({
+      ok: true,
+      session: { workspaceId: legacyWs?.id },
+    });
     settings.flush();
   });
 });

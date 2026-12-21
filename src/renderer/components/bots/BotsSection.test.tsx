@@ -134,7 +134,8 @@ describe('Bot 分区：小助理没选工作区的提示', () => {
     expect(render([{ ...assistant, workspaceId: 'ws' }, custom])).not.toContain(HINT);
   });
 
-  it('独立 Bot（hidden 工作区）副标题显示「独立」，不显示私有目录名', () => {
+  it('独立 Bot（hidden 工作区或尚无 workspaceId 的旧自建 Bot）副标题显示「独立」，不显示私有目录名', () => {
+    expect(render([custom])).toContain('通用 · 独立');
     data.workspaces = [
       { id: 'ws', name: 'repo' },
       { id: 'ws-private', name: 'secret-private-dir-name', hidden: true },

@@ -2107,7 +2107,6 @@ export const zhCN = {
       workspaceSearchPlaceholder: '搜索项目…',
       workspaceAdd: '添加项目…',
       workspaceNoMatch: '没有匹配的项目',
-      noWorkspace: '不选工作区',
       missing: '{id}（已删除）',
       create: '创建',
       save: '保存',

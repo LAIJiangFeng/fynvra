@@ -196,7 +196,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return { kind: 'image', dataUrl: reencoded, color: parsed.color };
   }
 
-  /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant；自建 Bot 报错 */
+  /** Bot 实际用的角色与工作区：小助理的角色被删时回退内置 assistant，自建 Bot 报错 */
   async function targetOf(bot: Bot): Promise<IpcResult<{ roleId: string; workspaceId: string }>> {
     let role = await deps.roles.get(bot.roleId);
     if (!role && bot.builtin) role = await deps.roles.get(ASSISTANT_ROLE_ID);
@@ -204,6 +204,29 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const workspace = bot.workspaceId ? deps.workspaces.get(bot.workspaceId) : undefined;
     if (!workspace) return fail(translate('bots.noWorkspace'));
     return { ok: true, roleId: role.id, workspaceId: workspace.id };
+  }
+
+  /** 为没有 workspaceId 的非内置 Bot 懒创建私有工作区并写回 bots.json，避免旧数据报错 */
+  async function ensureStandaloneWorkspace(bot: Bot): Promise<IpcResult<{ bot: Bot }>> {
+    if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
+    if (!deps.workspaces.ensureForBot) return fail(translate('bots.noWorkspace'));
+    let privateWorkspace: Workspace;
+    try {
+      privateWorkspace = await deps.workspaces.ensureForBot(bot.id, bot.name);
+    } catch (reason) {
+      return fail(translate('bots.saveFailed', { error: errorMessage(reason) }));
+    }
+    const saved = await save((data) => ({
+      ...data,
+      bots: data.bots.map((item) =>
+        item.id === bot.id && !item.workspaceId
+          ? { ...item, workspaceId: privateWorkspace.id }
+          : item
+      ),
+    }));
+    if (!saved.ok) return saved;
+    const updated = store.data().bots.find((item) => item.id === bot.id);
+    return updated ? { ok: true, bot: updated } : fail(translate('bots.notFound'));
   }
 
   /**
@@ -248,8 +271,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   async function desktopSession(botId: string, reuse: boolean) {
     await store.load();
-    const bot = store.data().bots.find((item) => item.id === botId);
+    let bot = store.data().bots.find((item) => item.id === botId);
     if (!bot) return fail(translate('bots.notFound'));
+    if (!bot.builtin && !bot.workspaceId) {
+      const ensured = await ensureStandaloneWorkspace(bot);
+      if (!ensured.ok) return ensured;
+      bot = ensured.bot;
+    }
     const target = await targetOf(bot);
     if (!target.ok) return target;
     const existing = reuse ? latestSession(bot.id, target) : undefined;

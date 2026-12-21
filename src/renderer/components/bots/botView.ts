@@ -97,6 +97,17 @@ export function stepBotAvatarPreset(index: number, delta: -1 | 1): number {
   return (((index + delta) % count) + count) % count;
 }
 
+/** 当前选中的会话若属于仍存在的 Bot，返回它的 botId；Bot 列表尚未加载时暂认 session.bot.id */
+export function botIdOfSession(
+  session: Pick<SessionSummary, 'bot'> | undefined,
+  bots: readonly Pick<Bot, 'id'>[] | null
+): string | undefined {
+  const botId = session?.bot?.id;
+  if (!botId) return undefined;
+  if (bots && !bots.some((bot) => bot.id === botId)) return undefined;
+  return botId;
+}
+
 /** 表单能否提交：名称 1–40 字符、选了角色；内置小助理必须绑定真实工作区 */
 export function botFormValid(form: BotForm, requiresWorkspace = false): boolean {
   return (
