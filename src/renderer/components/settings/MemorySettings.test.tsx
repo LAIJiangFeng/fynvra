@@ -128,4 +128,18 @@ describe('MemorySettings：Bot 专属记忆作用域', () => {
     renderToStaticMarkup(<MemorySettings />);
     expect(data.selectProps?.value).toBeNull();
   });
+
+  it('传入固定范围时，只显示该范围的记忆列表，不显示范围选择与全局设置', () => {
+    data.workspaces = [{ id: 'ws-1', name: 'repo' }];
+    data.selectedId = 'ws-1';
+    data.view = { bots: [assistant, custom], chats: [], candidates: [], connectors: [] };
+
+    const html = renderToStaticMarkup(<MemorySettings scopeId="bot:b1" />);
+    expect(data.selectProps).toBeNull();
+    expect(html).not.toContain('data-scope=');
+    expect(html).not.toContain('多少天没用就过期');
+    expect(html).toContain('记忆列表');
+    expect(html).toContain('添加');
+    expect(html).toContain('清空');
+  });
 });

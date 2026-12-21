@@ -24,9 +24,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useT } from '@/i18n/I18nProvider';
-import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
-import { callBots, startBotSession, useBotsStore } from '@/stores/bots';
+import { callBots, confirmRemoveBot, startBotSession, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
@@ -198,18 +197,7 @@ function BotItem({
     }
   };
 
-  const remove = async () => {
-    const confirmed = await confirmDialog({
-      message: t('bots.removeConfirm', { name: bot.name }),
-      detail: workspace?.hidden ? t('bots.removeStandaloneDetail') : t('bots.removeDetail'),
-      confirmLabel: t('bots.remove'),
-      destructive: true,
-    });
-    if (!confirmed) return;
-    const result = await callBots((api) => api.remove(bot.id));
-    if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
-    void useBotsStore.getState().refresh();
-  };
+  const remove = () => confirmRemoveBot(bot);
 
   // 打开当前 Bot 的资料文件夹（不存在时由主进程自动创建）
   const openKnowledge = async () => {

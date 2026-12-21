@@ -949,6 +949,7 @@ export const zhCN = {
       notifications: '通知',
       providers: '模型服务',
       roles: '角色',
+      bots: 'Bot',
       workflows: '工作流',
       instructions: '指令文件',
       skills: '技能',
@@ -2216,6 +2217,24 @@ export const zhCN = {
         create: '创建',
         save: '保存',
       },
+    },
+    settings: {
+      emptyHint: '新建一个 Bot，帮你在项目里或独立工作',
+      basicTitle: '基本信息',
+      groupsMentionLabel: '群聊点名',
+      enabled: '已开启',
+      disabled: '未开启',
+      groupsTitle: '群聊',
+      groupsHint: '管理连接器状态，并选择允许小助理回复的群或私聊',
+      manageGroups: '管理群',
+      schedulesTitle: '定时任务',
+      knowledgeTitle: '资料文件夹',
+      knowledgeHint:
+        '你自己放进去的文件，比如模板、规范、往期报告。Bot 每次对话都会看到文件清单，需要时去读；在群里也能读，但不能改',
+      openFolder: '打开文件夹',
+      memoryTitle: '记忆',
+      memoryHint:
+        'Bot 在桌面对话里自己记下的偏好和约定，和工作区的项目记忆分开；群里的对话不读写记忆',
     },
   },
 };

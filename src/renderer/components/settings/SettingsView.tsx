@@ -1,6 +1,7 @@
 import {
   BarChart3,
   Bell,
+  Bot,
   Boxes,
   Brain,
   FileText,
@@ -24,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { AppearanceSettings } from './AppearanceSettings';
+import { BotsSettings } from './BotsSettings';
 import { ChatSettings } from './ChatSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { GitSettings } from './GitSettings';
@@ -66,6 +68,7 @@ const GROUPS: { group?: 'agents' | 'extensions' | 'code'; sections: SectionSpec[
     sections: [
       { value: 'providers', icon: Boxes, Component: ProvidersSettings },
       { value: 'roles', icon: UserCog, Component: RolesSettings, wide: true },
+      { value: 'bots', icon: Bot, Component: BotsSettings, wide: true },
       { value: 'workflows', icon: Workflow, Component: WorkflowsSettings, wide: true },
       { value: 'instructions', icon: FileText, Component: InstructionsSettings },
       { value: 'skills', icon: Sparkles, Component: SkillsSettings },
