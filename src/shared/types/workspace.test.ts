@@ -51,6 +51,16 @@ describe('parseWorkspace', () => {
     }
   });
 
+  it('独立 Bot 的 hidden 与 botId 可选：旧数据无这两个字段照常读，合法值保留，非法值丢弃', () => {
+    expect(parseWorkspace({ ...valid, hidden: true, botId: 'bot-1' })).toEqual({
+      ...valid,
+      hidden: true,
+      botId: 'bot-1',
+    });
+    expect(parseWorkspace({ ...valid, hidden: false, botId: '../bad' })).toEqual(valid);
+    expect(parseWorkspace({ ...valid, hidden: 'true', botId: 123 })).toEqual(valid);
+  });
+
   it.each([
     ['缺 repoPath', { ...valid, repoPath: undefined }],
     ['空名称', { ...valid, name: '' }],

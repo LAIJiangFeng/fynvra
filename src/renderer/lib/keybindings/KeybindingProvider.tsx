@@ -49,9 +49,10 @@ function useSessionListFallback(): void {
   const sessionsCollapsed = useWorkspacesStore(
     (state) => !state.selectedId || !state.expandedWorkspaces[state.selectedId]
   );
-  const workspaceSelected = useWorkspacesStore(
-    (state) => selectSelectedWorkspace(state) !== undefined
-  );
+  const workspaceSelected = useWorkspacesStore((state) => {
+    const selected = selectSelectedWorkspace(state);
+    return selected !== undefined && !selected.hidden;
+  });
   const hidden = sessionListHidden({ workspaceSelected, sidebarOpen, sessionsCollapsed });
   useActionHandler('new-session', () => revealSessionListThen('new-session', revealer), hidden);
   useActionHandler(

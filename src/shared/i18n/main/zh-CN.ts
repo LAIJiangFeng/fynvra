@@ -485,6 +485,7 @@ export const mainZhCN = {
     invalid: '无效的 Bot 参数',
     notFound: 'Bot 不存在',
     builtinUndeletable: '内置小助理不能删除',
+    builtinRequiresWorkspace: '内置小助理必须绑定工作区',
     noWorkspace: '请先为 Bot 选择工作区',
     roleMissing: 'Bot 的角色已被删除，请重新选择角色',
     chatNotFound: '群不存在',

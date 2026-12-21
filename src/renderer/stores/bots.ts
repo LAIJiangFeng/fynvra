@@ -1,6 +1,10 @@
 import { errorMessage } from '@shared/guards';
 import type { BotsView } from '@shared/types/bots';
 import { create } from 'zustand';
+import { translate } from '../i18n';
+import { messageBox } from '../lib/appDialog';
+import { useSessionsStore } from './sessions';
+import { useWorkspacesStore } from './workspaces';
 
 export interface BotsState {
   /** Main 给的视图；null = 还没读到 */
@@ -58,6 +62,34 @@ export const useBotsStore = create<BotsState>()((set) => ({
     }));
   },
 }));
+
+/** 打开或新建 Bot 桌面会话：展开 Bot、必要时刷新隐藏工作区列表并选中会话 */
+export async function startBotSession(
+  botId: string,
+  { fresh }: { fresh: boolean }
+): Promise<boolean> {
+  const result = await callBots((botsApi) =>
+    fresh ? botsApi.newSession(botId) : botsApi.openSession(botId)
+  );
+  if (!result.ok) {
+    void messageBox({
+      type: 'error',
+      title: translate('bots.openFailed'),
+      message: result.error,
+      buttons: [translate('common.close')],
+    });
+    return false;
+  }
+  useBotsStore.getState().toggle(botId, true);
+  const { session } = result;
+  if (!useWorkspacesStore.getState().workspaces.some((item) => item.id === session.workspaceId)) {
+    await useWorkspacesStore.getState().refresh();
+  }
+  const sessions = useSessionsStore.getState();
+  await sessions.loadSessions(session.workspaceId);
+  await sessions.selectSession(session.id, session.workspaceId);
+  return true;
+}
 
 api.onChanged(() => {
   void useBotsStore.getState().refresh();

@@ -53,6 +53,18 @@ describe('bots IPC', () => {
       workspaceId: 'ws-1',
       avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
     });
+    expect(
+      await invoke(IPC_CHANNELS.BOTS_CREATE, {
+        name: 'Standalone',
+        roleId: 'worker',
+        workspaceId: null,
+      })
+    ).toEqual({ ok: true });
+    expect(service.create).toHaveBeenLastCalledWith({
+      name: 'Standalone',
+      roleId: 'worker',
+      workspaceId: null,
+    });
     await invoke(IPC_CHANNELS.BOTS_UPDATE, {
       id: 'assistant',
       workspaceId: null,

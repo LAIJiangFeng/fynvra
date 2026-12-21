@@ -15,7 +15,7 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-react';
-import { Fragment, useId, useState } from 'react';
+import { Fragment, useId, useMemo, useState } from 'react';
 import { BotsSection } from '@/components/bots/BotsSection';
 import { SessionList } from '@/components/chat/SessionList';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
@@ -36,13 +36,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useT } from '@/i18n/I18nProvider';
 import { initGitWorkspace } from '@/lib/gitInit';
 import { cn } from '@/lib/utils';
+import { useSessionsStore } from '@/stores/sessions';
+import { findSession } from '@/stores/sessions/selectors';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { CustomAppDialog } from './CustomAppDialog';
 
 /** 左栏：工作区独立展开会话列表；选中工作区仍只有一个。 */
 export function Sidebar() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
+  const workspaces = useMemo(
+    () => allWorkspaces.filter((workspace) => !workspace.hidden),
+    [allWorkspaces]
+  );
   const selectedId = useWorkspacesStore((state) => state.selectedId);
+  const botSessionActive = useSessionsStore((state) =>
+    state.activeSessionId ? findSession(state, state.activeSessionId)?.bot !== undefined : false
+  );
   const expandedWorkspaces = useWorkspacesStore((state) => state.expandedWorkspaces);
   const adding = useWorkspacesStore((state) => state.adding);
   const add = useWorkspacesStore((state) => state.add);
@@ -85,7 +94,7 @@ export function Sidebar() {
         ) : (
           <ul className="flex flex-col gap-0.5 px-2 pb-2">
             {workspaces.map((workspace) => {
-              const selected = workspace.id === selectedId;
+              const selected = workspace.id === selectedId && !botSessionActive;
               const expanded = expandedWorkspaces[workspace.id] === true;
               return (
                 <Fragment key={workspace.id}>

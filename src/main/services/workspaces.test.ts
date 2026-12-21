@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -282,6 +282,46 @@ describe('createWorkspaceService', () => {
     expect(workspaces.remove('ws-404')).toBe(false);
     expect(workspaces.remove('ws-1')).toBe(true);
     expect(workspaces.list()).toEqual([]);
+  });
+
+  it('ensureForBot 为独立 Bot 建私有目录与 hidden 普通工作区，按 botId 复用且 summary 不带 botId', async () => {
+    const botsDir = join(dir, 'bots');
+    const onChanged = vi.fn();
+    let next = 0;
+    const workspaces = createWorkspaceService({
+      settings,
+      botsDir,
+      newId: () => `ws-${++next}`,
+      onChanged,
+      platform: 'linux',
+    });
+    const first = await workspaces.ensureForBot('bot-1', '代码审查');
+    expect(first).toEqual({
+      id: 'ws-1',
+      name: '代码审查',
+      repoPath: join(botsDir, 'bot-1'),
+      vcs: 'none',
+      hidden: true,
+      botId: 'bot-1',
+    });
+    expect(existsSync(first.repoPath)).toBe(true);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(workspaces.list()).toEqual([
+      {
+        id: 'ws-1',
+        name: '代码审查',
+        displayPath: first.repoPath,
+        vcs: 'none',
+        hidden: true,
+      },
+    ]);
+    expect(workspaces.list()[0]).not.toHaveProperty('botId');
+
+    // 同一个 Bot 再次调用复用同一个工作区，不重复创建也不重复广播
+    const reused = await workspaces.ensureForBot('bot-1', '改名');
+    expect(reused.id).toBe('ws-1');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(workspaces.findByBotId('bot-1')?.id).toBe('ws-1');
   });
 });
 

@@ -6,7 +6,19 @@ import {
   normalizeBotName,
   resolveBotAvatar,
 } from '@fynvra/core';
-import { ChevronLeft, ChevronRight, Pencil, Upload } from 'lucide-react';
+import type { WorkspaceSummary } from '@shared/types/workspace';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Folder,
+  FolderGit2,
+  Pencil,
+  Plus,
+  Search,
+  Upload,
+} from 'lucide-react';
 import {
   type ChangeEvent,
   type FormEvent,
@@ -26,6 +38,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
   SelectContent,
@@ -40,7 +53,14 @@ import { useRolesStore } from '@/stores/roles';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { readBotAvatarFile } from './avatarImage';
 import { BotAvatar } from './BotAvatar';
-import { type BotForm, botFormValid, botUpdateInput, stepBotAvatarPreset } from './botView';
+import {
+  type BotForm,
+  botFormValid,
+  botUpdateInput,
+  filterVisibleWorkspaces,
+  initialBotWorkspaceId,
+  stepBotAvatarPreset,
+} from './botView';
 
 const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
   kind: 'preset',
@@ -48,13 +68,15 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
   color: BOT_AVATAR_COLORS[0],
 };
 
-/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、工作区。新建时工作区必选，编辑时可清除 */
+/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、关联项目。新建默认「无（独立）」，内置小助理须绑定真实工作区 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
   const roles = useRolesStore((state) => state.roles);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const addingWorkspace = useWorkspacesStore((state) => state.adding);
   const t = useT();
   const id = useId();
   const creating = bot === null;
+  const requiresWorkspace = bot?.builtin === true;
   const initialAvatar = bot ? resolveBotAvatar(bot) : DEFAULT_CREATE_AVATAR;
   const initialPresetIndex =
     initialAvatar.kind === 'preset' ? BOT_AVATAR_PRESETS.indexOf(initialAvatar.id) : 0;
@@ -63,13 +85,13 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
       ? {
           name: bot.name,
           roleId: bot.roleId,
-          workspaceId: bot.workspaceId ?? '',
+          workspaceId: initialBotWorkspaceId(bot, workspaces),
           avatar: initialAvatar,
         }
       : {
           name: t('bots.defaultName'),
           roleId: roles[0]?.id ?? '',
-          workspaceId: useWorkspacesStore.getState().selectedId ?? workspaces[0]?.id ?? '',
+          workspaceId: '',
           avatar: initialAvatar,
         }
   );
@@ -135,27 +157,17 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   };
 
   const roleItems = roles.map((role) => ({ value: role.id, label: role.name }));
-  // 引用的角色 / 工作区已被删时仍列出来，免得下拉框显示空白
+  // 引用的角色已被删时仍列出来，免得下拉框显示空白
   if (form.roleId && !roles.some((role) => role.id === form.roleId))
     roleItems.push({ value: form.roleId, label: t('bots.form.missing', { id: form.roleId }) });
-  const workspaceItems = workspaces.map((workspace) => ({
-    value: workspace.id,
-    label: workspace.name,
-  }));
-  if (form.workspaceId && !workspaces.some((workspace) => workspace.id === form.workspaceId))
-    workspaceItems.push({
-      value: form.workspaceId,
-      label: t('bots.form.missing', { id: form.workspaceId }),
-    });
-  if (!creating) workspaceItems.unshift({ value: '', label: t('bots.form.noWorkspace') });
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const name = normalizeBotName(form.name);
-    if (busy || !name || !botFormValid(form, creating)) return;
+    if (busy || addingWorkspace || !name || !botFormValid(form, requiresWorkspace)) return;
     let result: { ok: boolean; error?: string };
     if (bot) {
-      const input = botUpdateInput(bot, form);
+      const input = botUpdateInput(bot, form, workspaces);
       if (!input) {
         onClose();
         return;
@@ -168,7 +180,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
         api.create({
           name,
           roleId: form.roleId,
-          workspaceId: form.workspaceId,
+          workspaceId: form.workspaceId || null,
           ...(form.avatar ? { avatar: form.avatar } : {}),
         })
       );
@@ -178,6 +190,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
       setError(result.error ?? t('bots.actionFailed'));
       return;
     }
+    if (!form.workspaceId) void useWorkspacesStore.getState().refresh();
     void useBotsStore.getState().refresh();
     onClose();
   };
@@ -186,7 +199,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy && !addingWorkspace) onClose();
       }}
     >
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
@@ -365,27 +378,20 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
             htmlFor={`${id}-workspace`}
             hint={bot?.builtin ? t('bots.dedicatedWorkspace') : undefined}
           >
-            <Select
-              items={workspaceItems}
+            <BotWorkspacePicker
+              id={`${id}-workspace`}
+              workspaces={workspaces}
               value={form.workspaceId}
+              builtin={requiresWorkspace}
               disabled={busy}
-              onValueChange={(value) => {
-                if (typeof value === 'string') {
-                  setForm((prev) => ({ ...prev, workspaceId: value }));
-                }
+              adding={addingWorkspace}
+              onChange={(workspaceId) => setForm((prev) => ({ ...prev, workspaceId }))}
+              onAdd={async () => {
+                // 只把新项目填进表单，不在侧栏选中或展开它
+                const added = await useWorkspacesStore.getState().add({ select: false });
+                if (added) setForm((prev) => ({ ...prev, workspaceId: added.id }));
               }}
-            >
-              <SelectTrigger id={`${id}-workspace`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {workspaceItems.map((item) => (
-                  <SelectItem key={item.value || 'none'} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
           </Field>
           {error && (
             <InlineMessage tone="error" className="break-all">
@@ -393,15 +399,192 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
             </InlineMessage>
           )}
           <DialogFooter>
-            <DialogClose disabled={busy} render={<Button size="sm" variant="outline" />}>
+            <DialogClose
+              disabled={busy || addingWorkspace}
+              render={<Button size="sm" variant="outline" />}
+            >
               {t('common.cancel')}
             </DialogClose>
-            <Button size="sm" type="submit" disabled={busy || !botFormValid(form, creating)}>
+            <Button
+              size="sm"
+              type="submit"
+              disabled={busy || addingWorkspace || !botFormValid(form, requiresWorkspace)}
+            >
               {t(creating ? 'bots.form.create' : 'bots.form.save')}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** 关联项目的可搜索下拉：自建 Bot 第一项为「无（独立）」，底部固定「添加项目…」 */
+function BotWorkspacePicker({
+  id,
+  workspaces,
+  value,
+  builtin,
+  disabled,
+  adding,
+  onChange,
+  onAdd,
+}: {
+  id: string;
+  workspaces: readonly WorkspaceSummary[];
+  value: string;
+  builtin: boolean;
+  disabled: boolean;
+  adding: boolean;
+  onChange: (workspaceId: string) => void;
+  onAdd: () => Promise<void>;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+
+  const visible = filterVisibleWorkspaces(workspaces, query);
+  const selected = value ? workspaces.find((item) => !item.hidden && item.id === value) : undefined;
+  const missing = value !== '' && !selected;
+  const needle = query.trim().toLowerCase();
+  const standaloneLabel = t('bots.form.workspaceNone');
+  const showStandalone = !builtin && (!needle || standaloneLabel.toLowerCase().includes(needle));
+  const showMissing = missing && (!needle || value.toLowerCase().includes(needle));
+
+  const pick = (next: string) => {
+    onChange(next);
+    setOpen(false);
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setQuery('');
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger
+        id={id}
+        disabled={disabled || adding}
+        render={
+          <button
+            type="button"
+            className="flex h-9 w-full min-w-0 items-center justify-between gap-2 whitespace-nowrap rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50"
+          />
+        }
+      >
+        <span className="min-w-0 truncate text-left">
+          {value === '' ? (
+            builtin ? (
+              <span className="text-muted-foreground">{t('bots.form.workspacePlaceholder')}</span>
+            ) : (
+              standaloneLabel
+            )
+          ) : selected ? (
+            selected.name
+          ) : (
+            t('bots.form.missing', { id: value })
+          )}
+        </span>
+        <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent
+        sideOffset={4}
+        className="flex w-(--anchor-width) flex-col p-0"
+        initialFocus={search}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b px-3">
+          <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={search}
+            value={query}
+            aria-label={t('bots.form.workspaceSearch')}
+            placeholder={t('bots.form.workspaceSearchPlaceholder')}
+            spellCheck={false}
+            className="h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              // 阻止提交外层表单，改为选中第一条匹配项
+              event.preventDefault();
+              if (showStandalone) pick('');
+              else if (visible[0]) pick(visible[0].id);
+              else if (showMissing) pick(value);
+            }}
+          />
+        </div>
+        <div className="max-h-60 min-h-0 flex-1 overflow-y-auto p-1">
+          {showStandalone && (
+            <button
+              type="button"
+              aria-current={value === '' ? 'true' : undefined}
+              onClick={() => pick('')}
+              className="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
+            >
+              <span className="min-w-0 flex-1 truncate">{standaloneLabel}</span>
+              <Check
+                aria-hidden
+                className={cn('size-4 shrink-0', value === '' ? 'opacity-100' : 'opacity-0')}
+              />
+            </button>
+          )}
+          {visible.map((workspace) => {
+            const Icon = workspace.vcs === 'none' ? Folder : FolderGit2;
+            const active = value === workspace.id;
+            return (
+              <button
+                key={workspace.id}
+                type="button"
+                title={workspace.displayPath}
+                aria-current={active ? 'true' : undefined}
+                onClick={() => pick(workspace.id)}
+                className="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
+              >
+                <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                <Check
+                  aria-hidden
+                  className={cn('size-4 shrink-0', active ? 'opacity-100' : 'opacity-0')}
+                />
+              </button>
+            );
+          })}
+          {showMissing && (
+            <button
+              type="button"
+              aria-current="true"
+              onClick={() => pick(value)}
+              className="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {t('bots.form.missing', { id: value })}
+              </span>
+              <Check aria-hidden className="size-4 shrink-0 opacity-100" />
+            </button>
+          )}
+          {!showStandalone && visible.length === 0 && !showMissing && (
+            <p className="px-2 py-4 text-center text-muted-foreground text-xs">
+              {t('bots.form.workspaceNoMatch')}
+            </p>
+          )}
+        </div>
+        <div className="shrink-0 border-t p-1">
+          <button
+            type="button"
+            disabled={disabled || adding}
+            onClick={() => {
+              setOpen(false);
+              void onAdd();
+            }}
+            className="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50"
+          >
+            <Plus aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{t('bots.form.workspaceAdd')}</span>
+          </button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

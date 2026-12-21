@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,8 @@ import { MAX_CHAT_FILES_TOTAL_CHARS, type SessionSummary } from '@shared/types/c
 import type { Workspace } from '@shared/types/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionObserver } from '../agentHost/agentHost';
+import { createSettingsFile } from '../settingsFile';
+import { createWorkspaceService } from '../workspaces';
 import { createBotService, MAX_BOT_QUEUE } from './service';
 import { createBotStore } from './store';
 
@@ -258,9 +261,9 @@ describe('小助理与插件', () => {
       bot: { id: 'assistant', name: '值班', roleId: 'tester', workspaceId: 'ws-2', builtin: true },
     });
     expect(await t.service.update({ id: 'assistant', workspaceId: null })).toMatchObject({
-      ok: true,
+      ok: false,
     });
-    expect((await t.service.view()).bots[0]).not.toHaveProperty('workspaceId');
+    expect((await t.service.view()).bots[0]?.workspaceId).toBe('ws-2');
 
     const created = await t.service.create({ name: 'Docs', roleId: 'worker', workspaceId: 'ws-2' });
     expect(created).toMatchObject({
@@ -1408,5 +1411,126 @@ describe('bots.json', () => {
     // update 传 null 清除 avatar（恢复默认）
     expect(await t.service.update({ id, avatar: null })).toMatchObject({ ok: true });
     expect((await t.service.view()).bots[0]).not.toHaveProperty('avatar');
+  });
+});
+
+describe('独立 Bot（私有工作区）', () => {
+  it('用 workspaceId: null 创建、改绑后改回复用、内置小助理传 null 被拒、删除移除登记但保留目录', async () => {
+    const settings = createSettingsFile({ filePath: join(dir, 'settings.json') });
+    const botsDir = join(dir, 'bots');
+    const realRepo = join(dir, 'real-repo');
+    await mkdir(realRepo, { recursive: true });
+    const workspaceService = createWorkspaceService({
+      settings,
+      botsDir,
+      inspect: async (root) => ({ ok: true, vcs: 'none', root, name: 'real-repo' }),
+      platform: 'linux',
+    });
+    const addedReal = await workspaceService.addDirectory(realRepo);
+    expect(addedReal.ok).toBe(true);
+    const realWsId = addedReal.ok ? addedReal.workspace.id : '';
+
+    const sessions: SessionSummary[] = [];
+    let nextSessionId = 0;
+    const roles = new Map<string, Role>([
+      ['worker', getBuiltinRole('worker') as Role],
+      ['assistant', getBuiltinRole('assistant') as Role],
+    ]);
+    const agentHost = {
+      create: vi.fn(async (input: { workspaceId: string; roleId: string; bot?: SessionBotRef }) => {
+        const ws = workspaceService.get(input.workspaceId);
+        if (!ws) return { ok: false as const, error: 'workspace not found' };
+        nextSessionId += 1;
+        const session: SessionSummary = {
+          id: `s${nextSessionId}`,
+          workspaceId: ws.id,
+          roleId: input.roleId,
+          title: input.roleId,
+          cwd: ws.repoPath,
+          status: 'idle',
+          createdAt: nextSessionId,
+          updatedAt: nextSessionId,
+          approvalMode: 'full',
+          ...(input.bot ? { bot: input.bot } : {}),
+        };
+        sessions.push(session);
+        return { ok: true as const, session };
+      }),
+      get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+      prompt: vi.fn(),
+      observe: vi.fn(() => () => {}),
+      completeText: vi.fn(),
+    };
+    const removedIds: string[] = [];
+    const botService = createBotService({
+      store: createBotStore({ filePath: join(dir, 'bots.json') }),
+      agentHost: agentHost as never,
+      sessions: () => sessions,
+      workspaces: {
+        get: (id) => workspaceService.get(id),
+        ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+        removeForBot: async (botId) => {
+          const ws = workspaceService.findByBotId(botId);
+          if (ws) {
+            removedIds.push(ws.id);
+            workspaceService.remove(ws.id);
+          }
+        },
+      },
+      roles: { get: async (id) => roles.get(id) },
+      connectors: async () => [],
+      knownSecrets: async () => [],
+      localInfo: async () => ({ paths: [] }),
+      emit: vi.fn(),
+      onChanged: vi.fn(),
+    });
+
+    // 1. 内置小助理传 workspaceId: null 被拒
+    await botService.pluginStarted(PLUGIN, ['bot']);
+    expect(await botService.update({ id: 'assistant', workspaceId: null })).toMatchObject({
+      ok: false,
+    });
+
+    // 2. 用 workspaceId: null 创建 Bot 时，生成私有目录和 hidden 工作区
+    const created = await botService.create({ name: 'Solo', roleId: 'worker', workspaceId: null });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const bot = created.bot;
+    expect(bot.workspaceId).toBeTruthy();
+    const privateWsId = bot.workspaceId ?? '';
+    const privateWs = workspaceService.get(privateWsId);
+    expect(privateWs).toMatchObject({
+      id: privateWsId,
+      repoPath: join(botsDir, bot.id),
+      vcs: 'none',
+      hidden: true,
+      botId: bot.id,
+    });
+    expect(existsSync(join(botsDir, bot.id))).toBe(true);
+    // 私有目录里放一个文件，删除 Bot 后验证仍在磁盘
+    const userNote = join(botsDir, bot.id, 'note.txt');
+    await writeFile(userNote, 'keep me', 'utf8');
+    // 能按常规路径打开会话
+    const opened = await botService.openSession(bot.id);
+    expect(opened).toMatchObject({
+      ok: true,
+      session: { workspaceId: privateWsId, cwd: join(botsDir, bot.id), bot: { id: bot.id } },
+    });
+
+    // 3. 改绑到真实工作区：私有工作区保留；下次改回独立时复用同一个私有工作区
+    const rebound = await botService.update({ id: bot.id, workspaceId: realWsId });
+    expect(rebound).toMatchObject({ ok: true, bot: { workspaceId: realWsId } });
+    expect(workspaceService.get(privateWsId)).toBeDefined();
+    const backToStandalone = await botService.update({ id: bot.id, workspaceId: null });
+    expect(backToStandalone).toMatchObject({ ok: true, bot: { workspaceId: privateWsId } });
+    expect(workspaceService.list().filter((item) => item.hidden)).toHaveLength(1);
+
+    // 4. 删除独立 Bot 时移除 hidden 工作区的登记，但目录和文件还在磁盘上
+    expect(await botService.remove(bot.id)).toEqual({ ok: true });
+    expect(removedIds).toEqual([privateWsId]);
+    expect(workspaceService.get(privateWsId)).toBeUndefined();
+    expect(existsSync(userNote)).toBe(true);
+    expect(await readFile(userNote, 'utf8')).toBe('keep me');
+    settings.flush();
   });
 });

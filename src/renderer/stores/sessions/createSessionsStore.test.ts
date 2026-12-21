@@ -376,7 +376,10 @@ describe('createSessionsStore · 列表与选择', () => {
 
     const selectingOther = store.getState().selectSession('other');
     expect(store.getState()).toMatchObject({ workspaceId: 'ws-2', activeSessionId: 'other' });
-    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2');
+    expect(onSelectSession).toHaveBeenLastCalledWith(
+      'ws-2',
+      expect.objectContaining({ id: 'other' })
+    );
     await store.getState().selectSession('s1');
     slowList.resolve({ ok: true, sessions: [summary('other', { workspaceId: 'ws-2' })] });
     slowHistory.resolve({ ok: false, error: '旧项目读取失败' });
@@ -388,7 +391,10 @@ describe('createSessionsStore · 列表与选择', () => {
       activeSessionId: 's1',
       notice: null,
     });
-    expect(onSelectSession.mock.calls).toEqual([['ws-2'], [WS]]);
+    expect(onSelectSession.mock.calls).toEqual([
+      ['ws-2', expect.objectContaining({ id: 'other' })],
+      [WS, expect.objectContaining({ id: 's1' })],
+    ]);
   });
 
   it('非当前分组新建使用该项目及其模型，并同步选中新会话所在项目', async () => {
@@ -407,7 +413,7 @@ describe('createSessionsStore · 列表与选择', () => {
     });
     expect(store.getState()).toMatchObject({ workspaceId: 'ws-2', activeSessionId: 's2' });
     expect(store.getState().lastModelByWorkspace).toEqual({ 'ws-2': GPT });
-    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2');
+    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2', expect.objectContaining({ id: 's2' }));
   });
 
   it('创建在途时用户切走又切回，晚到的新会话保留在目标列表但不抢回选中', async () => {

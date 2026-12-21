@@ -35,11 +35,12 @@ export interface BotsView {
 export interface BotCreateInput {
   name: string;
   roleId: string;
-  workspaceId?: string;
+  /** null 表示独立 Bot（由 Main 创建私有目录工作区） */
+  workspaceId?: string | null;
   avatar?: BotAvatar;
 }
 
-/** workspaceId 为 null 时清除工作区；avatar 为 null 时恢复默认头像；不带的字段不改 */
+/** workspaceId 为 null 时切回独立模式（内置小助理不允许传 null）；avatar 为 null 时恢复默认头像；不带的字段不改 */
 export interface BotUpdateInput {
   id: string;
   name?: string;
@@ -78,16 +79,19 @@ function parseStrictBotAvatar(raw: unknown): BotAvatar | null {
   return parseBotAvatar(record);
 }
 
-/** `{ name, roleId, workspaceId?, avatar? }` */
+/** `{ name, roleId, workspaceId?: string | null, avatar? }` */
 export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
   const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar']);
   const name = normalizeBotName(record?.name);
   if (!record || !name || !isValidRoleId(record.roleId)) return null;
   const input: BotCreateInput = { name, roleId: record.roleId };
   if (record.workspaceId !== undefined) {
-    const workspaceId = parseWorkspaceId(record.workspaceId);
-    if (!workspaceId) return null;
-    input.workspaceId = workspaceId;
+    if (record.workspaceId === null) input.workspaceId = null;
+    else {
+      const workspaceId = parseWorkspaceId(record.workspaceId);
+      if (!workspaceId) return null;
+      input.workspaceId = workspaceId;
+    }
   }
   if (record.avatar !== undefined) {
     const avatar = parseStrictBotAvatar(record.avatar);

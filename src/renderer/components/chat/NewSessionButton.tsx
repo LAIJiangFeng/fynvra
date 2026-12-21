@@ -19,8 +19,9 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useT } from '@/i18n/I18nProvider';
 import { useActionHandler } from '@/lib/keybindings';
+import { startBotSession, useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
-import { selectModelProviders, useSessionsStore } from '@/stores/sessions';
+import { findSession, selectModelProviders, useSessionsStore } from '@/stores/sessions';
 import { chooseModel, defaultModelChoice, findModel } from '@/stores/sessions/modelChoice';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { ModelSelect, ThinkingLevelPicker, ThinkingSourceBadge } from './ModelPicker';
@@ -53,6 +54,16 @@ export function NewSessionButton({
   const optionsError = useSessionsStore((state) => state.modelOptionsError);
   const selectedWorkspaceId = useWorkspacesStore((state) => state.selectedId);
   const workspaceId = groupWorkspaceId ?? selectedWorkspaceId;
+  // 聊天区的「新建会话」在当前打开的是 Bot 会话时直接为该 Bot 开新对话（侧栏工作区分组内的新建按钮除外）
+  const activeBotId = useSessionsStore((state) => {
+    if (groupWorkspaceId !== undefined || !state.activeSessionId) return undefined;
+    return findSession(state, state.activeSessionId)?.bot?.id;
+  });
+  const botId = useBotsStore((state) =>
+    activeBotId !== undefined && state.view?.bots.some((bot) => bot.id === activeBotId)
+      ? activeBotId
+      : undefined
+  );
   const lastUsed = useSessionsStore((state) =>
     workspaceId ? state.lastModelByWorkspace[workspaceId] : undefined
   );
@@ -87,6 +98,12 @@ export function NewSessionButton({
   };
 
   const changeOpen = (next: boolean) => {
+    if (next && botId) {
+      if (creating) return;
+      setCreating(true);
+      void startBotSession(botId, { fresh: true }).finally(() => setCreating(false));
+      return;
+    }
     setOpen(next);
     if (!next) return;
     setError(null);

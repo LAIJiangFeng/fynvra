@@ -10,6 +10,7 @@ import {
 } from '@fynvra/core';
 import type { BotUpdateInput } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
+import type { WorkspaceSummary } from '@shared/types/workspace';
 
 /**
  * 仍存在的 Bot 的 id。Bot 列表还没读到时返回 null：先把带 bot 的会话都当成 Bot 的，免得在工作区列表里闪一下；
@@ -96,22 +97,52 @@ export function stepBotAvatarPreset(index: number, delta: -1 | 1): number {
   return (((index + delta) % count) + count) % count;
 }
 
-/** 表单能否提交：名称 1–40 字符、选了角色；新建时工作区必选 */
-export function botFormValid(form: BotForm, creating: boolean): boolean {
+/** 表单能否提交：名称 1–40 字符、选了角色；内置小助理必须绑定真实工作区 */
+export function botFormValid(form: BotForm, requiresWorkspace = false): boolean {
   return (
     normalizeBotName(form.name) !== null &&
     form.roleId !== '' &&
-    (!creating || form.workspaceId !== '')
+    (!requiresWorkspace || form.workspaceId !== '')
   );
 }
 
-/** 编辑时只带改了的字段；清空工作区传 null；没改任何东西时返回 null */
-export function botUpdateInput(bot: Bot, form: BotForm): BotUpdateInput | null {
+/** 过滤供用户挑选的可见项目：排除独立 Bot 的 hidden 工作区，并按关键词筛选名称或路径 */
+export function filterVisibleWorkspaces(
+  workspaces: readonly WorkspaceSummary[],
+  query = ''
+): WorkspaceSummary[] {
+  const visible = workspaces.filter((workspace) => !workspace.hidden);
+  const needle = query.trim().toLowerCase();
+  if (!needle) return visible;
+  return visible.filter(
+    (workspace) =>
+      workspace.name.toLowerCase().includes(needle) ||
+      workspace.displayPath.toLowerCase().includes(needle)
+  );
+}
+
+/** 编辑 Bot 表单里工作区字段的初始值：独立 Bot（指向 hidden 工作区）记为空串 */
+export function initialBotWorkspaceId(
+  bot: Pick<Bot, 'workspaceId'>,
+  workspaces: readonly Pick<WorkspaceSummary, 'id' | 'hidden'>[]
+): string {
+  if (!bot.workspaceId) return '';
+  return workspaces.find((workspace) => workspace.id === bot.workspaceId)?.hidden
+    ? ''
+    : bot.workspaceId;
+}
+
+/** 编辑时只带改了的字段；切回独立传 null；没改任何东西时返回 null */
+export function botUpdateInput(
+  bot: Bot,
+  form: BotForm,
+  workspaces: readonly Pick<WorkspaceSummary, 'id' | 'hidden'>[] = []
+): BotUpdateInput | null {
   const input: BotUpdateInput = { id: bot.id };
   const name = normalizeBotName(form.name);
   if (name && name !== bot.name) input.name = name;
   if (form.roleId && form.roleId !== bot.roleId) input.roleId = form.roleId;
-  if (form.workspaceId !== (bot.workspaceId ?? ''))
+  if (form.workspaceId !== initialBotWorkspaceId(bot, workspaces))
     input.workspaceId = form.workspaceId === '' ? null : form.workspaceId;
   if (form.avatar === null) {
     if (bot.avatar !== undefined) input.avatar = null;

@@ -11,6 +11,7 @@ import {
   useWorkspaceTabsStore,
 } from '../workspaceTabs';
 import { connectSessionsStore, createSessionsStore } from './createSessionsStore';
+import { findSession } from './selectors';
 
 export type {
   FileRejection,
@@ -29,12 +30,18 @@ let sessionNavigation = 0;
 
 /** 会话列表、选中、草稿与正文投影；Main 的推送经 reducer 归并。按字段订阅。 */
 export const useSessionsStore = createSessionsStore(api, {
-  onSelectSession(workspaceId): void {
+  onSelectSession(workspaceId, session): void {
     if (restoringSelection) return;
     rememberWorkspaceSession(workspaceId, useSessionsStore.getState().activeSessionId);
     sessionNavigation++;
     markWorkspaceInteraction(workspaceId);
-    useWorkspacesStore.getState().select(workspaceId);
+    const hidden = useWorkspacesStore
+      .getState()
+      .workspaces.some((workspace) => workspace.id === workspaceId && workspace.hidden);
+    // 选中的是 Bot 会话时只切右侧工作区上下文，不展开左侧工作区列表
+    useWorkspacesStore
+      .getState()
+      .select(workspaceId, { expand: session?.bot === undefined && !hidden });
     useTerminalsStore.getState().select(workspaceId, null);
     filesStoreFor(workspaceId, window.fynvra.files).getState().showChat();
   },
@@ -113,7 +120,14 @@ export function connectSessionsWorkspace(): () => void {
 // 点了桌面通知：通过与侧栏相同的选择入口同步会话、工作区及文件视图
 window.fynvra.notifications.onFocusSession(({ workspaceId, sessionId }) => {
   useSettingsViewStore.getState().close();
-  void useSessionsStore.getState().selectSession(sessionId, workspaceId);
+  const sessions = useSessionsStore.getState();
+  if (findSession(sessions, sessionId)) {
+    void sessions.selectSession(sessionId, workspaceId);
+    return;
+  }
+  void sessions.loadSessions(workspaceId).then(() => {
+    void useSessionsStore.getState().selectSession(sessionId, workspaceId);
+  });
 });
 
 // 屏幕上正看着的聊天报给 Main；设置、文件、差异或终端盖住时为 null。

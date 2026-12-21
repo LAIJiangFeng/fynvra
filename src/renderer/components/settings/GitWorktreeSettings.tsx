@@ -110,6 +110,15 @@ export function GitWorktreeSettings() {
   const refresh = useWorktreesRootStore((state) => state.refresh);
   const pick = useWorktreesRootStore((state) => state.pick);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const visibleWorkspaces =
+    info === null
+      ? null
+      : info.workspaces.filter(
+          (workspace) =>
+            !workspaces.some(
+              (candidate) => candidate.id === workspace.workspaceId && candidate.hidden
+            )
+        );
   const t = useT();
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
@@ -190,11 +199,11 @@ export function GitWorktreeSettings() {
             {error}
           </InlineMessage>
         )}
-        {info === null ? null : info.workspaces.length === 0 ? (
+        {visibleWorkspaces === null ? null : visibleWorkspaces.length === 0 ? (
           <EmptyState icon={FolderTree} title={t('settings.general.noWorkspaces')} />
         ) : (
           <SettingsCard>
-            {info.workspaces.map((workspace) => (
+            {visibleWorkspaces.map((workspace) => (
               <WorkspaceRow
                 key={workspace.workspaceId}
                 workspace={workspace}
