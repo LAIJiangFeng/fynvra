@@ -39,10 +39,10 @@ describe('parseBotsData', () => {
         'junk',
       ],
       chats: [
-        { pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', active: true },
-        { pluginId: 'p', chatId: 'c1', type: 'p2p', title: 'dup', active: false },
-        { pluginId: 'p', chatId: 'c2', type: 'room', title: 'G', active: true },
-        { pluginId: 'p', chatId: 'c3', type: 'group', title: 'G' },
+        { pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', botIds: ['b0'] },
+        { pluginId: 'p', chatId: 'c1', type: 'p2p', title: 'dup', botIds: [] },
+        { pluginId: 'p', chatId: 'c2', type: 'room', title: 'G', botIds: ['b0'] },
+        { pluginId: 'p', chatId: 'c3', type: 'group', title: 'G', botIds: 'bad' },
       ],
       candidates: [
         { pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', lastSeenAt: 1 },
@@ -56,9 +56,59 @@ describe('parseBotsData', () => {
         { id: 'b0', name: '助手', roleId: 'assistant', groups: true },
         { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1' },
       ],
-      chats: [{ pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', active: true }],
+      chats: [{ pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', botIds: ['b0'] }],
       candidates: [{ pluginId: 'p', chatId: 'c9', type: 'p2p', title: 'Ann', lastSeenAt: 2 }],
     });
+  });
+
+  it('群聊旧数据迁移与 botIds 过滤：无 botIds 按 active 迁移，不合法或重复的 botId 丢掉', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [
+        { id: 'b0', name: '助手', roleId: 'assistant', groups: true },
+        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'b2', name: 'Private', roleId: 'worker' },
+      ],
+      chats: [
+        // 旧数据 active: true 且无 botIds → 设为当时所有开了 groups 的 Bot
+        { pluginId: 'p', chatId: 'legacy-on', type: 'group', title: '旧活跃群', active: true },
+        // 旧数据既无 botIds 也无 active → 同样设为当时所有开了 groups 的 Bot
+        { pluginId: 'p', chatId: 'legacy-plain', type: 'p2p', title: '旧私聊' },
+        // 旧数据 active: false 且无 botIds → 设为 []
+        { pluginId: 'p', chatId: 'legacy-off', type: 'group', title: '旧停用群', active: false },
+        // 已有 botIds → 保留合法 id、去重并丢掉不合法 id
+        {
+          pluginId: 'p',
+          chatId: 'modern',
+          type: 'group',
+          title: '新群',
+          botIds: ['b1', '../evil', '', 123, 'b1', 'b0'],
+        },
+        // 已有 botIds 且带遗留 active: false → 以 botIds 为准并去掉 active
+        {
+          pluginId: 'p',
+          chatId: 'modern-empty',
+          type: 'group',
+          title: '空群',
+          botIds: [],
+          active: false,
+        },
+      ],
+      candidates: [],
+    });
+    expect(parsed?.chats).toEqual([
+      {
+        pluginId: 'p',
+        chatId: 'legacy-on',
+        type: 'group',
+        title: '旧活跃群',
+        botIds: ['b0', 'b1'],
+      },
+      { pluginId: 'p', chatId: 'legacy-plain', type: 'p2p', title: '旧私聊', botIds: ['b0', 'b1'] },
+      { pluginId: 'p', chatId: 'legacy-off', type: 'group', title: '旧停用群', botIds: [] },
+      { pluginId: 'p', chatId: 'modern', type: 'group', title: '新群', botIds: ['b1', 'b0'] },
+      { pluginId: 'p', chatId: 'modern-empty', type: 'group', title: '空群', botIds: [] },
+    ]);
   });
 
   it('旧内置记录迁移：未设 defaultBotId 时自动开启 groups 并设为默认，重名时不开也不设默认并记日志', () => {

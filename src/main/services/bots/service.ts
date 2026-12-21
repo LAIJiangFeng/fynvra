@@ -17,6 +17,8 @@ import type { ChatFileExtractors } from '@shared/chatFileText';
 import { errorMessage } from '@shared/guards';
 import type { BotInboundMessage, BotInboundResult } from '@shared/types/appPluginApi';
 import type {
+  BotAllowCandidateInput,
+  BotChatBotInput,
   BotChatRefInput,
   BotCreateInput,
   BotKnowledgeDirInfo,
@@ -127,11 +129,12 @@ export interface BotService {
   remove(id: string): Promise<IpcResult>;
   /** 设置或清除全局默认群聊 Bot（非 null 时须为存在且开启了群聊的 Bot） */
   setDefault(id: string | null): Promise<IpcResult>;
-  /** 候选 → 已允许（启用） */
-  allowCandidate(ref: BotChatRefInput): Promise<IpcResult>;
+  /** 候选 → 已允许（并把指定 Bot 加入其中） */
+  allowCandidate(input: BotAllowCandidateInput): Promise<IpcResult>;
   /** 从候选移除；再发消息会重新出现 */
   ignoreCandidate(ref: BotChatRefInput): Promise<IpcResult>;
-  setChatActive(ref: BotChatRefInput & { active: boolean }): Promise<IpcResult>;
+  /** 把 Bot 加入群或从群里移除；移除最后一个 Bot 后群仍保留 */
+  setChatBot(input: BotChatBotInput): Promise<IpcResult>;
   /** 移除已允许的群；再发消息会重新成为候选 */
   removeChat(ref: BotChatRefInput): Promise<IpcResult>;
   /** 最近一次桌面会话（不含群会话，角色与工作区须与 Bot 当前一致），没有就新建 */
@@ -182,6 +185,8 @@ class GroupNameConflictError extends Error {
 }
 /** 并发写入时发现 Bot 已被删除 */
 class BotNotFoundError extends Error {}
+/** 并发写入时发现群或候选已不存在 */
+class ChatNotFoundError extends Error {}
 /** 并发写入时目标 Bot 未开启群聊 */
 class DefaultRequiresGroupsError extends Error {}
 
@@ -290,6 +295,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
       }
       if (error instanceof BotNotFoundError) {
         return fail(translate('bots.notFound'));
+      }
+      if (error instanceof ChatNotFoundError) {
+        return fail(translate('bots.chatNotFound'));
       }
       if (error instanceof DefaultRequiresGroupsError) {
         return fail(translate('bots.defaultRequiresGroups'));
@@ -442,8 +450,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }: Job): Promise<string | undefined> {
     const data = store.data();
     const chat = data.chats.find((item) => sameChat(item, { pluginId, chatId: message.chatId }));
-    if (!chat?.active) {
-      log(`群 ${message.chatId} 在排队期间被停用或移除，跳过这条消息`);
+    if (!chat) {
+      log(`群 ${message.chatId} 在排队期间被移除，跳过这条消息`);
       return undefined;
     }
 
@@ -456,6 +464,10 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (!found.groups) {
       log(`目标 Bot ${found.id} 已关闭在群聊里使用，跳过这条消息`);
       return withBotPrefix(found.name, translate('bots.replyBotGroupsDisabled'));
+    }
+    if (!chat.botIds.includes(found.id)) {
+      log(`目标 Bot ${found.id} 在排队期间已从群 ${message.chatId} 移除，跳过这条消息`);
+      return undefined;
     }
 
     let bot = found;
@@ -864,12 +876,17 @@ export function createBotService(deps: BotServiceDeps): BotService {
       await loadStore();
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
-      // 删除默认 Bot 时，在同一次保存里一并清除默认设置
+      // 删除 Bot 时，在同一次保存里移除默认设置、定时任务，并把它从所有群的 botIds 中去掉
       const saved = await save((data) => {
         const base = data.defaultBotId === id ? withoutDefault(data) : data;
         return {
           ...base,
           bots: data.bots.filter((item) => item.id !== id),
+          chats: data.chats.map((chat) =>
+            chat.botIds.includes(id)
+              ? { ...chat, botIds: chat.botIds.filter((botId) => botId !== id) }
+              : chat
+          ),
           ...(data.schedules
             ? { schedules: data.schedules.filter((item) => item.botId !== id) }
             : {}),
@@ -900,22 +917,36 @@ export function createBotService(deps: BotServiceDeps): BotService {
         return { ...data, defaultBotId: id };
       });
     },
-    async allowCandidate(ref) {
+    async allowCandidate(input) {
       await loadStore();
-      const candidate = store.data().candidates.find((item) => sameChat(item, ref));
-      if (!candidate) return fail(translate('bots.chatNotFound'));
-      const chat: BotChat = {
-        pluginId: candidate.pluginId,
-        chatId: candidate.chatId,
-        type: candidate.type,
-        title: candidate.title,
-        active: true,
-      };
-      return save((data) => ({
-        ...data,
-        chats: [...data.chats.filter((item) => !sameChat(item, ref)), chat],
-        candidates: data.candidates.filter((item) => !sameChat(item, ref)),
-      }));
+      const current = store.data();
+      if (!current.bots.some((bot) => bot.id === input.botId)) {
+        return fail(translate('bots.notFound'));
+      }
+      if (!current.candidates.some((item) => sameChat(item, input))) {
+        return fail(translate('bots.chatNotFound'));
+      }
+      return save((data) => {
+        if (!data.bots.some((bot) => bot.id === input.botId)) {
+          throw new BotNotFoundError();
+        }
+        const candidate = data.candidates.find((item) => sameChat(item, input));
+        if (!candidate) {
+          throw new ChatNotFoundError();
+        }
+        const chat: BotChat = {
+          pluginId: candidate.pluginId,
+          chatId: candidate.chatId,
+          type: candidate.type,
+          title: candidate.title,
+          botIds: [input.botId],
+        };
+        return {
+          ...data,
+          chats: [...data.chats.filter((item) => !sameChat(item, input)), chat],
+          candidates: data.candidates.filter((item) => !sameChat(item, input)),
+        };
+      });
     },
     async ignoreCandidate(ref) {
       await loadStore();
@@ -927,17 +958,37 @@ export function createBotService(deps: BotServiceDeps): BotService {
         candidates: data.candidates.filter((item) => !sameChat(item, ref)),
       }));
     },
-    async setChatActive(input) {
+    async setChatBot(input) {
       await loadStore();
-      if (!store.data().chats.some((item) => sameChat(item, input))) {
-        return fail(translate('bots.chatNotFound'));
+      const current = store.data();
+      const existingChat = current.chats.find((item) => sameChat(item, input));
+      if (!existingChat) return fail(translate('bots.chatNotFound'));
+      const botExists = current.bots.some((bot) => bot.id === input.botId);
+      if (!botExists && (input.joined || !existingChat.botIds.includes(input.botId))) {
+        return fail(translate('bots.notFound'));
       }
-      return save((data) => ({
-        ...data,
-        chats: data.chats.map((item) =>
-          sameChat(item, input) ? { ...item, active: input.active } : item
-        ),
-      }));
+      return save((data) => {
+        const chat = data.chats.find((item) => sameChat(item, input));
+        if (!chat) throw new ChatNotFoundError();
+        const latestBotExists = data.bots.some((bot) => bot.id === input.botId);
+        if (!latestBotExists && (input.joined || !chat.botIds.includes(input.botId))) {
+          throw new BotNotFoundError();
+        }
+        return {
+          ...data,
+          chats: data.chats.map((item) => {
+            if (!sameChat(item, input)) return item;
+            if (input.joined) {
+              return item.botIds.includes(input.botId)
+                ? item
+                : { ...item, botIds: [...item.botIds, input.botId] };
+            }
+            return item.botIds.includes(input.botId)
+              ? { ...item, botIds: item.botIds.filter((botId) => botId !== input.botId) }
+              : item;
+          }),
+        };
+      });
     },
     async removeChat(ref) {
       await loadStore();
@@ -983,26 +1034,32 @@ export function createBotService(deps: BotServiceDeps): BotService {
         if (!saved.ok) log(saved.error);
         return { accepted: false, reason: 'candidate' };
       }
-      if (!chat.active) return { accepted: false, reason: 'inactive' };
-      const matched = matchGroupBot(data.bots, message.text);
+      const chatBotIds = new Set(chat.botIds);
+      const availableBots = data.bots.filter(
+        (bot) => chatBotIds.has(bot.id) && bot.groups === true
+      );
+      if (availableBots.length === 0) {
+        return { accepted: false, reason: 'candidate' };
+      }
+      const matched = matchGroupBot(availableBots, message.text);
       const defaultBot =
         !matched && data.defaultBotId
-          ? data.bots.find((item) => item.id === data.defaultBotId && item.groups === true)
+          ? availableBots.find((item) => item.id === data.defaultBotId)
           : undefined;
+      const singleBot =
+        !matched && !defaultBot && availableBots.length === 1 ? availableBots[0] : undefined;
+      const chosen = matched?.bot ?? defaultBot ?? singleBot;
       const targetBot = matched
         ? { id: matched.bot.id, name: matched.bot.name, text: matched.text, explicit: true }
-        : defaultBot
-          ? { id: defaultBot.id, name: defaultBot.name, text: message.text, explicit: false }
+        : chosen
+          ? { id: chosen.id, name: chosen.name, text: message.text, explicit: false }
           : undefined;
-      if (!targetBot) {
-        // 既没点名也没有可用的默认 Bot：直接发一句引导提示，不建会话、不进队列
-        const groupBots = data.bots.filter((item) => item.groups === true).slice(0, 10);
-        const hint =
-          groupBots.length > 0
-            ? translate('bots.replySelectBot', {
-                names: groupBots.map((item) => item.name).join(translate('bots.nameListSeparator')),
-              })
-            : translate('bots.replyNoGroupBots');
+      if (!targetBot || !chosen) {
+        // 群内有多个可用 Bot、既没点名也没有可用默认 Bot：直接发一句引导提示，不建会话、不进队列
+        const listed = availableBots.slice(0, 10);
+        const hint = translate('bots.replySelectBot', {
+          names: listed.map((item) => item.name).join(translate('bots.nameListSeparator')),
+        });
         deps.emit(pluginId, 'bots.reply', {
           chatId: message.chatId,
           text: hint,
@@ -1010,8 +1067,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
         });
         return { accepted: true };
       }
-      // 绑定了工作区但工作区已失效时直接拦截；没有 workspaceId 的旧独立 Bot 放行到执行阶段懒建
-      if (defaultBot?.workspaceId && !deps.workspaces.get(defaultBot.workspaceId)) {
+      // 选中的 Bot 绑定了工作区但工作区已失效时直接拦截；没有 workspaceId 的旧独立 Bot 放行到执行阶段懒建
+      if (chosen.workspaceId && !deps.workspaces.get(chosen.workspaceId)) {
         return { accepted: false, reason: 'no-workspace' };
       }
       if (queue.length >= MAX_BOT_QUEUE) {

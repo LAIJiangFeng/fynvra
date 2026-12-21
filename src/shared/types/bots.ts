@@ -79,6 +79,15 @@ export interface BotChatRefInput {
   chatId: string;
 }
 
+export interface BotAllowCandidateInput extends BotChatRefInput {
+  botId: string;
+}
+
+export interface BotChatBotInput extends BotChatRefInput {
+  botId: string;
+  joined: boolean;
+}
+
 export interface BotSchedulesListInput {
   botId?: string;
 }
@@ -203,14 +212,20 @@ export function parseBotChatRefInput(raw: unknown): BotChatRefInput | null {
     : null;
 }
 
-/** `{ pluginId, chatId, active }` */
-export function parseBotChatActiveInput(
-  raw: unknown
-): (BotChatRefInput & { active: boolean }) | null {
-  const record = strict(raw, ['pluginId', 'chatId', 'active']);
-  if (!record || typeof record.active !== 'boolean') return null;
+/** `{ pluginId, chatId, botId }`（允许候选群并把指定 Bot 加入其中） */
+export function parseBotAllowCandidateInput(raw: unknown): BotAllowCandidateInput | null {
+  const record = strict(raw, ['pluginId', 'chatId', 'botId']);
+  if (!record || !isValidBotId(record.botId)) return null;
   const ref = parseBotChatRefInput({ pluginId: record.pluginId, chatId: record.chatId });
-  return ref && { ...ref, active: record.active };
+  return ref && { ...ref, botId: record.botId };
+}
+
+/** `{ pluginId, chatId, botId, joined }`（把 Bot 加入群或从群里移除） */
+export function parseBotChatBotInput(raw: unknown): BotChatBotInput | null {
+  const record = strict(raw, ['pluginId', 'chatId', 'botId', 'joined']);
+  if (!record || !isValidBotId(record.botId) || typeof record.joined !== 'boolean') return null;
+  const ref = parseBotChatRefInput({ pluginId: record.pluginId, chatId: record.chatId });
+  return ref && { ...ref, botId: record.botId, joined: record.joined };
 }
 
 /** 无参、`{}` 或 `{ botId }` */

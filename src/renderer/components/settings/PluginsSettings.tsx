@@ -27,7 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -93,15 +93,38 @@ export function PluginsSettings() {
     openPi ? state.plugins.find((plugin) => plugin.id === openPi.id) : undefined
   );
   const piLoaded = usePluginsStore((state) => state.loaded);
-  const appPlugin = useAppPluginsStore((state) =>
-    openApp ? state.plugins.find((plugin) => plugin.id === openApp.id) : undefined
-  );
+  const appPlugins = useAppPluginsStore((state) => state.plugins);
+  const appPlugin = openApp ? appPlugins.find((plugin) => plugin.id === openApp.id) : undefined;
   const appLoaded = useAppPluginsStore((state) => state.loaded);
-  const openAppPlugin = (id: string, settings = false) =>
-    setOpenApp((prev) => ({
-      id,
-      settingsRequest: settings ? (prev?.id === id ? prev.settingsRequest : 0) + 1 : 0,
-    }));
+  const pendingPluginTarget = useSettingsViewStore((state) => state.pendingPluginTarget);
+  const clearPendingPluginTarget = useSettingsViewStore((state) => state.clearPendingPluginTarget);
+  const openAppPlugin = useCallback(
+    (id: string, settings = false) =>
+      setOpenApp((prev) => ({
+        id,
+        settingsRequest: settings ? (prev?.id === id ? prev.settingsRequest : 0) + 1 : 0,
+      })),
+    []
+  );
+
+  // 从「设置 → Bots」等入口跳转过来时，直达插件市场或对应连接器插件的设置页
+  useEffect(() => {
+    if (!pendingPluginTarget) return;
+    if (pendingPluginTarget.kind === 'market') {
+      setOpenApp(null);
+      setOpenPi(null);
+      setTab('market');
+      clearPendingPluginTarget();
+      return;
+    }
+    setOpenPi(null);
+    setTab('installed');
+    if (!appLoaded) return;
+    if (appPlugins.some((plugin) => plugin.id === pendingPluginTarget.pluginId)) {
+      openAppPlugin(pendingPluginTarget.pluginId, pendingPluginTarget.settings);
+    }
+    clearPendingPluginTarget();
+  }, [pendingPluginTarget, appLoaded, appPlugins, clearPendingPluginTarget, openAppPlugin]);
 
   // 看详情时插件被删除，回到插件列表
   useEffect(() => {

@@ -168,6 +168,7 @@ function setupScheduler(
   };
 
   const onChanged = vi.fn();
+  const log = vi.fn();
   const createSession = vi.fn(async (botId: string, title: string) => {
     seq += 1;
     const session: SessionSummary = {
@@ -208,7 +209,7 @@ function setupScheduler(
     emit: (pluginId, event, payload) => emitted.push({ pluginId, event, payload }),
     notifyDesktop: (n) => notifications.push(n),
     onChanged,
-    log: () => {},
+    log,
     newId: () => `sched-${++nextSchedSeq}`,
     now: () => clock.now,
     runTimeoutMs: options.runTimeoutMs,
@@ -227,6 +228,7 @@ function setupScheduler(
     notifications,
     emitted,
     onChanged,
+    log,
   };
 }
 
@@ -357,12 +359,24 @@ describe('BotScheduler 执行、无人值守与推送', () => {
     expect(list.find((item) => item.id === 's2')?.lastStatus).toBe('ok');
   });
 
-  it('推送只发给还存在且 active 的群，先过出站过滤再加【Bot 名】前缀，不带 replyToMessageId', async () => {
+  it('推送只发给这个 Bot 仍在其中的群，其余跳过并记日志，先过出站过滤再加【Bot 名】前缀，不带 replyToMessageId', async () => {
     const t = setupScheduler({
       bots: [{ id: 'b1', name: '值班助手', roleId: 'assistant', workspaceId: 'ws-1' }],
       chats: [
-        { pluginId: 'feishu', chatId: 'c-active', type: 'group', title: '研发群', active: true },
-        { pluginId: 'feishu', chatId: 'c-inactive', type: 'group', title: '停用群', active: false },
+        {
+          pluginId: 'feishu',
+          chatId: 'c-joined',
+          type: 'group',
+          title: '研发群',
+          botIds: ['b1', 'b2'],
+        },
+        {
+          pluginId: 'feishu',
+          chatId: 'c-other',
+          type: 'group',
+          title: '其他 Bot 群',
+          botIds: ['b2'],
+        },
       ],
       schedules: [
         {
@@ -374,8 +388,8 @@ describe('BotScheduler 执行、无人值守与推送', () => {
           deliver: {
             desktop: true,
             chats: [
-              { pluginId: 'feishu', chatId: 'c-active' },
-              { pluginId: 'feishu', chatId: 'c-inactive' },
+              { pluginId: 'feishu', chatId: 'c-joined' },
+              { pluginId: 'feishu', chatId: 'c-other' },
               { pluginId: 'feishu', chatId: 'c-removed' },
             ],
           },
@@ -398,10 +412,13 @@ describe('BotScheduler 执行、无人值守与推送', () => {
       pluginId: 'feishu',
       event: 'bots.reply',
       payload: {
-        chatId: 'c-active',
+        chatId: 'c-joined',
         text: expect.stringMatching(/^【值班助手】检查目录 <本机路径>\/repo 完成/),
       },
     });
+    // 未加入的群和已移除的群被跳过并记日志
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('c-other'));
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('c-removed'));
     // 确保不带 replyToMessageId
     expect(
       (t.emitted[0]?.payload as Record<string, unknown> | undefined)?.replyToMessageId
@@ -419,7 +436,7 @@ describe('BotScheduler 执行、无人值守与推送', () => {
         pluginId: 'feishu',
         event: 'bots.reply',
         payload: {
-          chatId: 'c-active',
+          chatId: 'c-joined',
           text: '【值班助手】回复里可能包含密钥，已拦截。',
         },
       },
@@ -441,7 +458,7 @@ describe('BotScheduler 执行、无人值守与推送', () => {
           enabled: true,
         },
       ],
-      chats: [{ pluginId: 'feishu', chatId: 'c1', type: 'group', title: '群', active: true }],
+      chats: [{ pluginId: 'feishu', chatId: 'c1', type: 'group', title: '群', botIds: ['b1'] }],
     });
     await t.initStore();
 

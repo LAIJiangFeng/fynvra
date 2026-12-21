@@ -76,7 +76,7 @@ export const DEFAULT_ASSISTANT_AVATAR_COLOR = BOT_AVATAR_COLORS[0];
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BOT_AVATAR_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
-/** `userData/bots.json` 的内容。chats / candidates 与 defaultBotId 为全局群聊配置；schedules 为各 Bot 的定时任务。 */
+/** `userData/bots.json` 的内容。defaultBotId 为默认群聊 Bot，chats 记录各群加入的 Bot，candidates 为候选群，schedules 为各 Bot 的定时任务。 */
 export interface BotsData {
   version: 1;
   bots: Bot[];
@@ -317,10 +317,26 @@ function parseChatBase(raw: unknown) {
   };
 }
 
-function parseChat(raw: unknown): BotChat | null {
+function parseChat(raw: unknown, legacyGroupBotIds: readonly string[]): BotChat | null {
   const parsed = parseChatBase(raw);
-  if (!parsed || typeof parsed.record.active !== 'boolean') return null;
-  return { ...parsed.base, active: parsed.record.active };
+  if (!parsed) return null;
+  const { botIds: rawBotIds, active } = parsed.record;
+  let botIds: string[];
+  if (rawBotIds === undefined) {
+    // 旧数据迁移：无 botIds 时，active: false 设为 []，其余设为当时全部开启群聊的 Bot
+    if (active !== undefined && typeof active !== 'boolean') return null;
+    botIds = active === false ? [] : [...legacyGroupBotIds];
+  } else {
+    if (!Array.isArray(rawBotIds)) return null;
+    const seenIds = new Set<string>();
+    botIds = [];
+    for (const item of rawBotIds) {
+      if (!isValidBotId(item) || seenIds.has(item)) continue;
+      seenIds.add(item);
+      botIds.push(item);
+    }
+  }
+  return { ...parsed.base, botIds };
 }
 
 function parseCandidate(raw: unknown): BotCandidate | null {
@@ -370,7 +386,8 @@ const chatKey = (item: { pluginId: string; chatId: string }) =>
 /**
  * 收窄 bots.json：顶层形状不对（不是 version 1 或缺数组）返回 null，调用方按损坏处理；
  * 坏的单条丢弃，重复的 id / 群只留第一条，已允许的群不再留在候选里；
- * 旧内置记录未设默认 Bot 时迁移为默认 Bot 并开启 groups（重名时放弃开启和设为默认并记日志）。永不抛异常。
+ * 旧内置记录未设默认 Bot 时迁移为默认 Bot 并开启 groups（重名时放弃开启和设为默认并记日志）；
+ * 旧群聊记录（无 botIds）按 active 迁移为 [] 或当时所有开启群聊的 Bot id，并丢弃不合法的 id。永不抛异常。
  */
 export function parseBotsData(
   raw: unknown,
@@ -425,10 +442,11 @@ export function parseBotsData(
     defaultBotId = record.defaultBotId;
   }
 
+  const legacyGroupBotIds = bots.filter((bot) => bot.groups === true).map((bot) => bot.id);
   const seen = new Set<string>();
   const chats: BotChat[] = [];
   for (const item of record.chats) {
-    const chat = parseChat(item);
+    const chat = parseChat(item, legacyGroupBotIds);
     if (!chat || seen.has(chatKey(chat))) continue;
     seen.add(chatKey(chat));
     chats.push(chat);

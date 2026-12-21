@@ -86,6 +86,11 @@ export function groupChatTitle(
     ?.title;
 }
 
+/** 指定 Bot 已加入的群 / 私聊列表 */
+export function joinedChatsOfBot(chats: readonly BotChat[], botId: string): BotChat[] {
+  return chats.filter((chat) => chat.botIds.includes(botId));
+}
+
 /** 新建 / 编辑表单；workspaceId 空字符串表示没选 */
 export interface BotForm {
   name: string;

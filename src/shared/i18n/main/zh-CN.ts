@@ -514,7 +514,6 @@ export const mainZhCN = {
     replyBotNoWorkspace: '这个 Bot 当前没有可用的工作区，请先为它选择工作区',
     replyBotRoleMissing: '这个 Bot 的角色已被删除，请重新选择角色',
     replySelectBot: '请在 @机器人 后面先写 Bot 名字，可用：{names}',
-    replyNoGroupBots: '还没有可以在群聊里使用的 Bot，请在 Fynvra「设置 → Bot」里开启',
     nameListSeparator: '、',
   },
 };

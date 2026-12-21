@@ -91,7 +91,7 @@ describe('会话按 Bot 分组与过滤', () => {
       chatId: 'c',
       type: 'group' as const,
       title: '研发群',
-      active: true,
+      botIds: ['assistant'],
     };
     expect(groupChatTitle(group, [chat])).toBe('研发群');
     expect(groupChatTitle(group, [])).toBeUndefined();

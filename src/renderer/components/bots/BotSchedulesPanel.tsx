@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import { callBots, useBotsStore } from '@/stores/bots';
 import { findSession, useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
+import { joinedChatsOfBot } from './botView';
 import {
   buildScheduleSaveInput,
   formatScheduleSummary,
@@ -75,7 +76,7 @@ export function BotSchedulesPanel({
   const refreshSchedules = useBotsStore((state) => state.refreshSchedules);
   const currentBot = view?.bots.find((item) => item.id === bot.id) ?? bot;
   const schedules = allSchedules.filter((item) => item.botId === currentBot.id);
-  const chats = view?.chats ?? [];
+  const chats = joinedChatsOfBot(view?.chats ?? [], currentBot.id);
   const connectors = view?.connectors ?? [];
   const now = useNow();
 
@@ -331,7 +332,7 @@ export function BotSchedulesPanel({
   );
 }
 
-function ScheduleForm({
+export function ScheduleForm({
   botId,
   editing,
   embedded,
@@ -575,11 +576,6 @@ function ScheduleForm({
                       <span className="shrink-0 text-muted-foreground text-xs">
                         {pluginName(chat.pluginId)}
                       </span>
-                      {!chat.active && (
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          {t('bots.schedules.form.chatInactive')}
-                        </Badge>
-                      )}
                     </label>
                   );
                 })}

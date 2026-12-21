@@ -2,22 +2,30 @@ import type { Bot } from '@fynvra/core';
 import { botMemoryScopeId } from '@shared/types/memory';
 import {
   Bot as BotIcon,
+  Ellipsis,
   Folder,
   FolderOpen,
   Pencil,
   Plus,
   RotateCcw,
+  Star,
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
 import { useState } from 'react';
 import { BotAvatar } from '@/components/bots/BotAvatar';
 import { BotDialog } from '@/components/bots/BotDialog';
-import { BotGroupsPanel } from '@/components/bots/BotGroupsPanel';
+import { BotGroupsPanel, ConnectorStatusButton } from '@/components/bots/BotGroupsPanel';
 import { BotSchedulesPanel } from '@/components/bots/BotSchedulesPanel';
 import { notifyBot } from '@/components/bots/notify';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
@@ -51,7 +59,7 @@ function resolveBotMeta(
   return { roleLabel, workspaceLabel, workspaceTitle, workspaceTarget, subtitle };
 }
 
-/** 设置 → Bot：顶部的全局群聊设置与默认 Bot，下方为每个 Bot 的基本资料、定时任务、资料文件夹与记忆 */
+/** 设置 → Bots：左侧 Bot 列表（含设为默认菜单）与右侧基本资料、群聊、定时任务、资料文件夹与记忆 */
 export function BotsSettings() {
   const view = useBotsStore((state) => state.view);
   const error = useBotsStore((state) => state.error);
@@ -108,6 +116,12 @@ export function BotsSettings() {
     if (removed && selectedId === bot.id) setSelectedId(null);
   };
 
+  const toggleDefault = async (bot: Bot, isDefault: boolean) => {
+    const result = await callBots((api) => api.setDefault(isDefault ? null : bot.id));
+    if (!result.ok) notifyBot('error', t('bots.actionFailed'), result.error);
+    void useBotsStore.getState().refresh();
+  };
+
   if (view === null) {
     return error ? (
       <EmptyState icon={BotIcon} title={t('bots.loadFailed', { error })} />
@@ -123,10 +137,6 @@ export function BotsSettings() {
 
   return (
     <div className="grid gap-8">
-      <SettingsSection title={t('bots.settings.groupsTitle')}>
-        <BotGroupsPanel />
-      </SettingsSection>
-
       {bots.length === 0 ? (
         <EmptyState
           icon={BotIcon}
@@ -148,13 +158,16 @@ export function BotsSettings() {
             <ul className="grid gap-0.5">
               {bots.map((bot) => {
                 const { subtitle } = resolveBotMeta(bot, roles, rolesLoaded, workspaces, t);
+                const isDefault = view.defaultBotId === bot.id && bot.groups === true;
                 return (
                   <li key={bot.id}>
                     <BotListItem
                       bot={bot}
                       subtitle={subtitle}
                       active={selectedBot?.id === bot.id}
+                      isDefault={isDefault}
                       onSelect={() => setSelectedId(bot.id)}
+                      onToggleDefault={() => void toggleDefault(bot, isDefault)}
                     />
                   </li>
                 );
@@ -228,6 +241,13 @@ export function BotsSettings() {
                     }
                   />
                 </SettingsCard>
+              </SettingsSection>
+
+              <SettingsSection
+                title={t('bots.settings.groupsTitle')}
+                actions={<ConnectorStatusButton connectors={view.connectors} />}
+              >
+                <BotGroupsPanel key={selectedBot.id} bot={selectedBot} />
               </SettingsSection>
 
               <SettingsSection title={t('bots.settings.schedulesTitle')}>
@@ -348,30 +368,77 @@ function BotListItem({
   bot,
   subtitle,
   active,
+  isDefault,
   onSelect,
+  onToggleDefault,
 }: {
   bot: Bot;
   subtitle: string;
   active: boolean;
+  isDefault: boolean;
   onSelect: () => void;
+  onToggleDefault: () => void;
 }) {
+  const t = useT();
+  const canSetDefault = bot.groups === true;
+
   return (
-    <button
-      type="button"
-      aria-current={active ? 'true' : undefined}
-      onClick={onSelect}
-      className={cn(
-        'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
-        active && 'bg-accent text-accent-foreground'
-      )}
-    >
-      <BotAvatar bot={bot} className="size-8 rounded-lg" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium text-sm">{bot.name}</span>
-        <span className="block truncate text-muted-foreground text-xs" title={subtitle}>
-          {subtitle}
+    <div className="group relative">
+      <button
+        type="button"
+        aria-current={active ? 'true' : undefined}
+        onClick={onSelect}
+        className={cn(
+          'flex w-full items-center gap-2.5 rounded-md py-1.5 pr-8 pl-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
+          active && 'bg-accent text-accent-foreground'
+        )}
+      >
+        <BotAvatar bot={bot} className="size-8 rounded-lg" />
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate font-medium text-sm">{bot.name}</span>
+            {isDefault && (
+              <Badge
+                variant="outline"
+                className="shrink-0 px-1 py-0 font-normal text-[10px] leading-4"
+              >
+                {t('common.default')}
+              </Badge>
+            )}
+          </span>
+          <span className="block truncate text-muted-foreground text-xs" title={subtitle}>
+            {subtitle}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t('bots.moreActions', { name: bot.name })}
+              className={cn(
+                'absolute top-1/2 right-1 -translate-y-1/2 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100',
+                active ? 'opacity-100' : 'opacity-0'
+              )}
+            />
+          }
+        >
+          <Ellipsis />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem disabled={!canSetDefault && !isDefault} onClick={onToggleDefault}>
+            <Star />
+            {t(isDefault ? 'bots.settings.unsetDefault' : 'bots.settings.setDefault')}
+          </DropdownMenuItem>
+          {!canSetDefault && !isDefault && (
+            <p className="px-2 pb-1 text-muted-foreground text-xs">
+              {t('bots.settings.defaultRequiresGroupsHint')}
+            </p>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }

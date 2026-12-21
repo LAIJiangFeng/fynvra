@@ -28,7 +28,7 @@ function fakeService() {
     setDefault: vi.fn(async () => ({ ok: true })),
     allowCandidate: vi.fn(async () => ({ ok: true })),
     ignoreCandidate: vi.fn(async () => ({ ok: true })),
-    setChatActive: vi.fn(async () => ({ ok: true })),
+    setChatBot: vi.fn(async () => ({ ok: true })),
     removeChat: vi.fn(async () => ({ ok: true })),
     openSession: vi.fn(async () => ({ ok: true })),
     newSession: vi.fn(async () => ({ ok: true })),
@@ -138,14 +138,28 @@ describe('bots IPC', () => {
     expect(service.setDefault).toHaveBeenCalledWith('bot-1');
     await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: null });
     expect(service.setDefault).toHaveBeenCalledWith(null);
-    await invoke(IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g', active: false });
-    expect(service.setChatActive).toHaveBeenCalledWith({
+    await invoke(IPC_CHANNELS.BOTS_SET_CHAT_BOT, {
       pluginId: 'p',
       chatId: 'g',
-      active: false,
+      botId: 'bot-1',
+      joined: false,
     });
-    await invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, { pluginId: 'p', chatId: 'g' });
-    expect(service.allowCandidate).toHaveBeenCalledWith({ pluginId: 'p', chatId: 'g' });
+    expect(service.setChatBot).toHaveBeenCalledWith({
+      pluginId: 'p',
+      chatId: 'g',
+      botId: 'bot-1',
+      joined: false,
+    });
+    await invoke(IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, {
+      pluginId: 'p',
+      chatId: 'g',
+      botId: 'bot-1',
+    });
+    expect(service.allowCandidate).toHaveBeenCalledWith({
+      pluginId: 'p',
+      chatId: 'g',
+      botId: 'bot-1',
+    });
     await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
     expect(service.openSession).toHaveBeenCalledWith('assistant');
     const openKnowledge = await invoke(IPC_CHANNELS.BOTS_OPEN_KNOWLEDGE, { id: 'assistant' });
@@ -294,7 +308,16 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 123 }],
       [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1', extra: 1 }],
       [IPC_CHANNELS.BOTS_SET_DEFAULT, { id: null, extra: 1 }],
-      [IPC_CHANNELS.BOTS_SET_CHAT_ACTIVE, { pluginId: 'p', chatId: 'g' }],
+      [IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, { pluginId: 'p', chatId: 'g' }],
+      [IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, { pluginId: 'p', chatId: 'g', botId: '../bad' }],
+      [IPC_CHANNELS.BOTS_ALLOW_CANDIDATE, { pluginId: 'p', chatId: 'g', botId: 'b1', extra: 1 }],
+      [IPC_CHANNELS.BOTS_SET_CHAT_BOT, { pluginId: 'p', chatId: 'g', botId: 'b1' }],
+      [IPC_CHANNELS.BOTS_SET_CHAT_BOT, { pluginId: 'p', chatId: 'g', botId: 'b1', joined: 'yes' }],
+      [IPC_CHANNELS.BOTS_SET_CHAT_BOT, { pluginId: 'p', chatId: 'g', botId: '', joined: true }],
+      [
+        IPC_CHANNELS.BOTS_SET_CHAT_BOT,
+        { pluginId: 'p', chatId: 'g', botId: 'b1', joined: true, extra: 1 },
+      ],
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
       [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
