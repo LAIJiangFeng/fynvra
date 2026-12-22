@@ -1,3 +1,4 @@
+import { isThinkingLevel } from '../guards';
 import { isValidRoleId } from '../roles/parseRole';
 import type {
   Bot,
@@ -6,6 +7,7 @@ import type {
   BotCandidate,
   BotChat,
   BotChatType,
+  BotModel,
   BotSchedule,
   BotScheduleDeliver,
   BotScheduleStatus,
@@ -30,9 +32,9 @@ export const MAX_BOT_REF_CHARS = 200;
 export const MAX_BOT_CANDIDATES = 200;
 /** 定时任务提示词长度上限。 */
 export const MAX_BOT_SCHEDULE_PROMPT_CHARS = 8_000;
-/** 定时任务间隔模式分钟数下限与上限。 */
-export const MIN_BOT_SCHEDULE_INTERVAL_MINUTES = 15;
-export const MAX_BOT_SCHEDULE_INTERVAL_MINUTES = 1_440;
+/** 定时任务间隔模式分钟数下限（1 分钟）与防异常上限（525 600 分钟，即一年）。 */
+export const MIN_BOT_SCHEDULE_INTERVAL_MINUTES = 1;
+export const MAX_BOT_SCHEDULE_INTERVAL_MINUTES = 525_600;
 /** 定时任务推送的群 / 私聊上限。 */
 export const MAX_BOT_SCHEDULE_CHATS = 20;
 
@@ -266,6 +268,32 @@ export function sameBotAvatar(a: BotAvatar, b: BotAvatar): boolean {
     : a.kind === 'image' && b.kind === 'image' && a.dataUrl === b.dataUrl;
 }
 
+/** 判断模型侧的 providerId / modelId：须含非空白字符且不超过外部引用上限。 */
+function isBotModelRef(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_BOT_REF_CHARS;
+}
+
+/**
+ * 解析 Bot 单独配置的模型；`strictKeys` 为 true 时拒绝多余键（IPC 入参用）。
+ * `providerId` 与 `modelId` 须为非空字符串且有长度上限，`thinking` 用 {@link isThinkingLevel} 校验。
+ */
+export function parseBotModel(raw: unknown, strictKeys = false): BotModel | null {
+  const record = asRecordOrNull(raw);
+  if (!record) return null;
+  if (strictKeys && !hasOnlyKeys(record, ['providerId', 'modelId', 'thinking', 'fastMode'])) {
+    return null;
+  }
+  if (!isBotModelRef(record.providerId) || !isBotModelRef(record.modelId)) return null;
+  if (record.thinking !== undefined && !isThinkingLevel(record.thinking)) return null;
+  if (record.fastMode !== undefined && typeof record.fastMode !== 'boolean') return null;
+  return {
+    providerId: record.providerId,
+    modelId: record.modelId,
+    ...(record.thinking !== undefined ? { thinking: record.thinking } : {}),
+    ...(record.fastMode !== undefined ? { fastMode: record.fastMode } : {}),
+  };
+}
+
 function parseBot(raw: unknown): Bot | null {
   const record = asRecordOrNull(raw);
   if (!record || !isValidBotId(record.id) || !isValidRoleId(record.roleId)) return null;
@@ -273,8 +301,9 @@ function parseBot(raw: unknown): Bot | null {
   if (!name) return null;
   const { workspaceId } = record;
   if (workspaceId !== undefined && !isBotRef(workspaceId)) return null;
-  // avatar 不合法时只丢掉对应字段，Bot 本身保留；旧文件里的 builtin 与 knowledgeDir 直接丢弃
+  // avatar / model 格式不对时只丢掉对应字段，Bot 本身保留；旧文件里的 builtin 与 knowledgeDir 直接丢弃
   const avatar = record.avatar !== undefined ? parseBotAvatar(record.avatar) : null;
+  const model = record.model !== undefined ? parseBotModel(record.model) : null;
   return {
     id: record.id,
     name,
@@ -282,6 +311,7 @@ function parseBot(raw: unknown): Bot | null {
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(avatar ? { avatar } : {}),
     ...(record.groups === true ? { groups: true as const } : {}),
+    ...(model ? { model } : {}),
   };
 }
 

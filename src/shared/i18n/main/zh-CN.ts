@@ -514,5 +514,6 @@ export const mainZhCN = {
     replyBotRoleMissing: '这个 Bot 的角色已被删除，请重新选择角色',
     replySelectBot: '请在 @机器人 后面先写 Bot 名字，可用：{names}',
     nameListSeparator: '、',
+    modelUnavailableFallback: 'Bot 选择的模型（{selected}）不可用，已改用 {actual}',
   },
 };

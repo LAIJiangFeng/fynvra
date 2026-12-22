@@ -498,11 +498,7 @@ export function ScheduleForm({
       )}
 
       {form.mode === 'interval' ? (
-        <Field
-          label={t('bots.schedules.form.minutes')}
-          htmlFor={`${id}-minutes`}
-          hint={t('bots.schedules.form.minutesHint')}
-        >
+        <Field label={t('bots.schedules.form.minutes')} htmlFor={`${id}-minutes`}>
           <Input
             id={`${id}-minutes`}
             type="number"

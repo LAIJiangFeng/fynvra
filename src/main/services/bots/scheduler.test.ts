@@ -533,4 +533,50 @@ describe('BotScheduler 执行、无人值守与推送', () => {
       },
     ]);
   });
+
+  it('间隔为 1 分钟时按每分钟触发，上一轮未结束仍跳过重叠触发', async () => {
+    const t = setupScheduler({
+      bots: [{ id: 'b1', name: '分钟助手', roleId: 'assistant', workspaceId: 'ws-1' }],
+      schedules: [
+        {
+          id: 's-1m',
+          botId: 'b1',
+          name: '每分钟巡检',
+          prompt: '检查状态',
+          when: { kind: 'interval', minutes: 1 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      initialNow: localMs(2026, 6, 15, 10, 0),
+    });
+    await t.initStore();
+
+    // 初始化：下一次落在 10:01
+    await t.scheduler.tick();
+    expect(t.pendingPrompts).toHaveLength(0);
+
+    // 到 10:01：触发第 1 次，保持未完成状态
+    t.clock.now = localMs(2026, 6, 15, 10, 1);
+    const firstTick = t.scheduler.tick();
+    await vi.waitFor(() => expect(t.pendingPrompts).toHaveLength(1));
+
+    // 到 10:02：第 1 次尚未结束，跳过重叠触发并记 skipped
+    t.clock.now = localMs(2026, 6, 15, 10, 2);
+    await t.scheduler.tick();
+    expect(t.pendingPrompts).toHaveLength(1);
+    expect((await t.scheduler.list('b1'))[0]?.lastStatus).toBe('skipped');
+
+    t.pendingPrompts[0]?.finish('第 1 次完成');
+    await firstTick;
+    expect((await t.scheduler.list('b1'))[0]?.lastStatus).toBe('ok');
+
+    // 到 10:03：触发第 2 次
+    t.clock.now = localMs(2026, 6, 15, 10, 3);
+    const thirdTick = t.scheduler.tick();
+    await vi.waitFor(() => expect(t.pendingPrompts).toHaveLength(2));
+    t.pendingPrompts[1]?.finish('第 2 次完成');
+    await thirdTick;
+    expect(t.notifications).toHaveLength(2);
+  });
 });

@@ -419,30 +419,56 @@ export function ThinkingLevelPicker({
   );
 }
 
-/** 新建会话弹层的模型下拉：按服务分组 */
+const FOLLOW_ROLE_SELECT_VALUE = '__follow_role__';
+
+/** 模型下拉：按服务分组；可选前置首项（如「跟随角色」），以及选中已失效模型时的占位显示 */
 export function ModelSelect({
   id,
   providers,
   value,
+  followOption,
+  unavailableLabel,
+  disabled,
+  triggerClassName,
   onChange,
 }: {
   id: string;
   providers: readonly ModelProviderOption[];
   value: SessionModelRef | undefined;
+  followOption?: { label: string; onSelect: () => void };
+  unavailableLabel?: string;
+  disabled?: boolean;
+  triggerClassName?: string;
   onChange: (found: FoundModel) => void;
 }) {
   const t = useT();
-  const items = providers.flatMap((provider) =>
+  const providerItems = providers.flatMap((provider) =>
     provider.models.map((model) => ({
       value: modelKey({ providerId: provider.providerId, modelId: model.id }),
       label: `${provider.name} · ${model.name}`,
     }))
   );
+  const selectedKey = value ? modelKey(value) : undefined;
+  const inProviders =
+    selectedKey !== undefined && providerItems.some((item) => item.value === selectedKey);
+  const items = [
+    ...(followOption ? [{ value: FOLLOW_ROLE_SELECT_VALUE, label: followOption.label }] : []),
+    ...providerItems,
+    ...(selectedKey && !inProviders && unavailableLabel
+      ? [{ value: selectedKey, label: unavailableLabel }]
+      : []),
+  ];
+  const selectValue = selectedKey ?? (followOption ? FOLLOW_ROLE_SELECT_VALUE : null);
   return (
     <Select
       items={items}
-      value={value ? modelKey(value) : null}
+      value={selectValue}
+      disabled={disabled}
       onValueChange={(next) => {
+        if (followOption && next === FOLLOW_ROLE_SELECT_VALUE) {
+          followOption.onSelect();
+          return;
+        }
         for (const provider of providers) {
           const model = provider.models.find(
             (candidate) =>
@@ -455,10 +481,13 @@ export function ModelSelect({
         }
       }}
     >
-      <SelectTrigger id={id}>
+      <SelectTrigger id={id} className={triggerClassName}>
         <SelectValue placeholder={t('model.pick')} />
       </SelectTrigger>
       <SelectContent>
+        {followOption && (
+          <SelectItem value={FOLLOW_ROLE_SELECT_VALUE}>{followOption.label}</SelectItem>
+        )}
         {providers.map((provider) => (
           <SelectGroup key={provider.providerId}>
             <SelectGroupLabel>{provider.name}</SelectGroupLabel>

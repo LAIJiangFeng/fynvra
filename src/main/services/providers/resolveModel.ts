@@ -79,15 +79,20 @@ export function createModelResolver(
   const piUltra = isStore ? undefined : sourceOrOptions?.piUltra;
 
   return {
-    async resolve(ref: RoleModelRef | undefined) {
+    async resolve(ref: RoleModelRef | undefined, options?: { apiOnly?: boolean }) {
       if (ref?.thinking !== undefined && !isThinkingLevel(ref.thinking)) {
         return { ok: false, error: 'invalid thinking level' };
       }
+      const apiOnly = options?.apiOnly === true;
       if (ref?.providerId === AGY_PROVIDER_ID) {
-        return resolveAgyRef(agy, ref);
+        return apiOnly
+          ? { ok: false, error: translate('agy.profileForbidden') }
+          : resolveAgyRef(agy, ref);
       }
       if (ref?.providerId === PI_ULTRA_PROVIDER_ID) {
-        return resolvePiUltraRef(piUltra, ref);
+        return apiOnly
+          ? { ok: false, error: translate('piUltra.profileForbidden') }
+          : resolvePiUltraRef(piUltra, ref);
       }
       let providers: StoredProvider[];
       try {
@@ -98,7 +103,9 @@ export function createModelResolver(
           error: translate('providers.readFailed', { error: errorMessage(error) }),
         };
       }
-      return ref ? resolveRef(providers, ref) : resolveDefault(providers, agy, piUltra);
+      return ref
+        ? resolveRef(providers, ref)
+        : resolveDefault(providers, apiOnly ? undefined : agy, apiOnly ? undefined : piUltra);
     },
   };
 }

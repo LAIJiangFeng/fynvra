@@ -106,7 +106,21 @@ describe('scheduleView 纯逻辑', () => {
     });
     expect(buildScheduleSaveInput('b1', { ...form, name: '   ' })).toBeNull();
     expect(buildScheduleSaveInput('b1', { ...form, mode: 'weekly', weekdays: [] })).toBeNull();
-    expect(buildScheduleSaveInput('b1', { ...form, mode: 'interval', minutes: '10' })).toBeNull();
+    expect(buildScheduleSaveInput('b1', { ...form, mode: 'interval', minutes: '1' })).toMatchObject(
+      {
+        when: { kind: 'interval', minutes: 1 },
+      }
+    );
+    expect(
+      buildScheduleSaveInput('b1', { ...form, mode: 'interval', minutes: '1441' })
+    ).toMatchObject({
+      when: { kind: 'interval', minutes: 1441 },
+    });
+    for (const invalidMinutes of ['', '   ', '0', '-1', '1.5', '525601']) {
+      expect(
+        buildScheduleSaveInput('b1', { ...form, mode: 'interval', minutes: invalidMinutes })
+      ).toBeNull();
+    }
   });
 });
 
@@ -170,6 +184,32 @@ describe('BotSchedulesDialog', () => {
     );
     expect(formHtml).toContain('研发群');
     expect(formHtml).not.toContain('其他群');
+
+    // 间隔模式：min/max 跟随常量且不再显示「15–1440 分钟」提示
+    const intervalHtml = renderToStaticMarkup(
+      <ScheduleForm
+        botId={bot.id}
+        groupsEnabled={false}
+        editing={{
+          id: 's-int',
+          botId: bot.id,
+          name: '高频',
+          prompt: 'tick',
+          when: { kind: 'interval', minutes: 1 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        }}
+        embedded={false}
+        chats={[]}
+        connectors={[]}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />
+    );
+    expect(intervalHtml).toContain('min="1"');
+    expect(intervalHtml).toContain('max="525600"');
+    expect(intervalHtml).not.toContain('15–1440');
+    expect(intervalHtml).not.toContain('15-1440');
   });
 
   it('未开群聊时编辑已有计划：界面不显示推送到群，但保存时保留原有群推送目标', async () => {

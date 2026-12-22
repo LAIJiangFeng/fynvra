@@ -58,6 +58,19 @@ describe('bots schedules IPC parsers', () => {
       deliver: { desktop: false, chats: [] },
       enabled: false,
     });
+
+    for (const minutes of [1, 1441]) {
+      expect(
+        parseBotScheduleSaveInput({
+          botId: 'bot-1',
+          name: '间隔任务',
+          prompt: '执行',
+          when: { kind: 'interval', minutes },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        })
+      ).toMatchObject({ when: { kind: 'interval', minutes } });
+    }
   });
 
   it('parseBotScheduleSaveInput 拒绝运行态字段、多余键与越界值', () => {
@@ -85,9 +98,10 @@ describe('bots schedules IPC parsers', () => {
       { ...base, when: { kind: 'daily', time: '24:00' } },
       { ...base, when: { kind: 'daily', time: '09:00', weekdays: [7] } },
       { ...base, when: { kind: 'daily', time: '09:00', extra: 1 } },
-      { ...base, when: { kind: 'interval', minutes: 14 } },
-      { ...base, when: { kind: 'interval', minutes: 1441 } },
+      { ...base, when: { kind: 'interval', minutes: 0 } },
+      { ...base, when: { kind: 'interval', minutes: -1 } },
       { ...base, when: { kind: 'interval', minutes: 30.5 } },
+      { ...base, when: { kind: 'interval', minutes: 525_601 } },
       { ...base, deliver: { desktop: true, chats: [], extra: 1 } },
       { ...base, deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'c', extra: 1 }] } },
       {
@@ -133,6 +147,39 @@ describe('bots create/update IPC parsers', () => {
         extraDir: null,
       })
     ).toBeNull();
+  });
+
+  it('parseBotUpdateInput 收窄合法 model 或 null，并拒绝非法字段或多余键', () => {
+    expect(
+      parseBotUpdateInput({
+        id: 'bot-1',
+        model: {
+          providerId: 'anthropic',
+          modelId: 'claude-4',
+          thinking: 'medium',
+          fastMode: false,
+        },
+      })
+    ).toEqual({
+      id: 'bot-1',
+      model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'medium', fastMode: false },
+    });
+    expect(parseBotUpdateInput({ id: 'bot-1', model: null })).toEqual({
+      id: 'bot-1',
+      model: null,
+    });
+    for (const model of [
+      'anthropic/claude-4',
+      {},
+      { providerId: '', modelId: 'claude-4' },
+      { providerId: 'anthropic', modelId: '   ' },
+      { providerId: 'anthropic', modelId: 'm'.repeat(201) },
+      { providerId: 'anthropic', modelId: 'claude-4', thinking: 'ultra' },
+      { providerId: 'anthropic', modelId: 'claude-4', fastMode: 1 },
+      { providerId: 'anthropic', modelId: 'claude-4', extra: true },
+    ]) {
+      expect(parseBotUpdateInput({ id: 'bot-1', model })).toBeNull();
+    }
   });
 
   it('parseBotDefaultInput 收窄合法 botId 或 null，拒绝缺键、多余键与非法值', () => {

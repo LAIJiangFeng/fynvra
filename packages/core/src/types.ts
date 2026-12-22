@@ -109,6 +109,14 @@ export type BotAvatar =
   | { kind: 'preset'; id: BotAvatarPresetId; color: string }
   | { kind: 'image'; dataUrl: string; color: string };
 
+/** Bot 单独配置的模型；缺省表示跟随所属角色的模型。 */
+export interface BotModel {
+  providerId: string;
+  modelId: string;
+  thinking?: ThinkingLevel;
+  fastMode?: boolean;
+}
+
 /** Bot：名称 + 角色 + 工作区；能力全部来自角色。`groups` 表示允许在群聊里使用。 */
 export interface Bot {
   id: string;
@@ -121,6 +129,8 @@ export interface Bot {
   avatar?: BotAvatar;
   /** 允许在飞书 / Telegram 群聊里使用（点名或作为默认 Bot）。 */
   groups?: true;
+  /** 单独指定的模型；缺省表示跟随所属角色。 */
+  model?: BotModel;
 }
 
 /** 群聊类型：群或私聊。 */

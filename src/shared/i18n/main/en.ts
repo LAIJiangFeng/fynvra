@@ -550,5 +550,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyBotRoleMissing: "This Bot's role was deleted; choose a role again",
     replySelectBot: 'Please put a Bot name after @bot. Available: {names}',
     nameListSeparator: ', ',
+    modelUnavailableFallback:
+      'The model selected for this Bot ({selected}) is unavailable; using {actual} instead',
   },
 };

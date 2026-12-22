@@ -33,9 +33,11 @@ function fakeService() {
     modelInfo: vi.fn(
       async (): Promise<IpcResult<BotModelInfo>> => ({
         ok: true,
-        providerId: 'openai',
-        modelId: 'gpt-5.5',
-        modelName: 'GPT-5.5',
+        model: {
+          providerId: 'openai',
+          modelId: 'gpt-5.5',
+          modelName: 'GPT-5.5',
+        },
         source: 'default',
       })
     ),
@@ -132,6 +134,29 @@ describe('bots IPC', () => {
       id: 'bot-1',
       groups: false,
     });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'bot-1',
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'bot-1',
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+    });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'bot-1',
+      model: null,
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'bot-1',
+      model: null,
+    });
+    service.update.mockResolvedValueOnce({ ok: false, error: '模型不存在' } as never);
+    expect(
+      await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+        id: 'bot-1',
+        model: { providerId: 'missing', modelId: 'nope' },
+      })
+    ).toEqual({ ok: false, error: '模型不存在' });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
     await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1' });
@@ -165,33 +190,74 @@ describe('bots IPC', () => {
 
     service.modelInfo.mockResolvedValueOnce({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+        thinking: 'medium',
+      },
       source: 'role',
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'assistant' })).toEqual({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+        thinking: 'medium',
+      },
       source: 'role',
     });
     expect(service.modelInfo).toHaveBeenLastCalledWith('assistant');
 
     service.modelInfo.mockResolvedValueOnce({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+      },
       source: 'default',
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+      },
       source: 'default',
+    });
+
+    service.modelInfo.mockResolvedValueOnce({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
     });
 
     service.modelInfo.mockResolvedValueOnce({
@@ -247,6 +313,24 @@ describe('bots IPC', () => {
       deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'g' }] },
       enabled: true,
     });
+    for (const minutes of [1, 1441]) {
+      await invoke(IPC_CHANNELS.BOTS_SCHEDULE_SAVE, {
+        botId: 'bot-1',
+        name: '间隔',
+        prompt: 'ping',
+        when: { kind: 'interval', minutes },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      });
+      expect(scheduler.save).toHaveBeenLastCalledWith({
+        botId: 'bot-1',
+        name: '间隔',
+        prompt: 'ping',
+        when: { kind: 'interval', minutes },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      });
+    }
     await invoke(IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id: 'sched-1' });
     expect(scheduler.remove).toHaveBeenCalledWith('sched-1');
     await invoke(IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id: 'sched-1' });
@@ -304,6 +388,16 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: 'openai/gpt-5.5' }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: { providerId: '', modelId: 'gpt-5.5' } }],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'ultra' } },
+      ],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', extra: 1 } },
+      ],
       [
         IPC_CHANNELS.BOTS_UPDATE,
         {
@@ -401,7 +495,7 @@ describe('bots IPC', () => {
           botId: 'bot-1',
           name: '晨报',
           prompt: 'hi',
-          when: { kind: 'interval', minutes: 14 },
+          when: { kind: 'interval', minutes: 0 },
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },
@@ -412,7 +506,29 @@ describe('bots IPC', () => {
           botId: 'bot-1',
           name: '晨报',
           prompt: 'hi',
-          when: { kind: 'interval', minutes: 1441 },
+          when: { kind: 'interval', minutes: -5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 1.5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 525_601 },
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },

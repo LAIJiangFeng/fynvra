@@ -25,7 +25,7 @@ export interface BotsApi {
   list(): Promise<BotsListResult>;
   /** workspaceId 为 null 时创建独立 Bot */
   create(input: BotCreateInput): Promise<BotResult>;
-  /** workspaceId 为 null 时切回独立模式，avatar 为 null 时恢复默认 */
+  /** workspaceId 为 null 时切回独立模式，avatar 为 null 时恢复默认，model 为 null 时改回跟随角色 */
   update(input: BotUpdateInput): Promise<BotResult>;
   /** 删除 Bot（会话保留；若为默认 Bot 一并清除默认设置） */
   remove(id: string): Promise<IpcResult>;
@@ -37,7 +37,7 @@ export interface BotsApi {
   removeChat(ref: BotChatRefInput): Promise<IpcResult>;
   /** 打开 Bot 的最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   openSession(id: string): Promise<BotSessionResult>;
-  /** 查询指定 Bot 当前解析到的模型与来源 */
+  /** 查询指定 Bot 当前解析到的桌面与群聊模型、来源与回退提示 */
   modelInfo(id: string): Promise<BotModelInfoResult>;
   newSession(id: string): Promise<BotSessionResult>;
   /** 弹出目录选择框并校验后更换 Bot 的工作文件夹 */

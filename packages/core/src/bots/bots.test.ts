@@ -6,6 +6,7 @@ import {
   defaultBotAvatar,
   MAX_BOT_AVATAR_DATA_URL_CHARS,
   MAX_BOT_CANDIDATES,
+  MAX_BOT_REF_CHARS,
   normalizeBotName,
   parseBotsData,
 } from './bots';
@@ -323,6 +324,78 @@ describe('parseBotsData', () => {
     ]);
   });
 
+  it('model 合法时保留，格式不对时只丢掉该字段而保留 Bot 本身', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [
+        {
+          id: 'b1',
+          name: 'Full',
+          roleId: 'worker',
+          model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
+        },
+        {
+          id: 'b2',
+          name: 'Minimal',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5' },
+        },
+        {
+          id: 'b3',
+          name: 'EmptyProvider',
+          roleId: 'worker',
+          model: { providerId: '  ', modelId: 'gpt-5' },
+        },
+        {
+          id: 'b4',
+          name: 'LongModelId',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'm'.repeat(MAX_BOT_REF_CHARS + 1) },
+        },
+        {
+          id: 'b5',
+          name: 'BadThinking',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'extreme' },
+        },
+        {
+          id: 'b6',
+          name: 'BadFastMode',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5', fastMode: 'yes' },
+        },
+        {
+          id: 'b7',
+          name: 'WrongShape',
+          roleId: 'worker',
+          model: 'openai/gpt-5',
+        },
+      ],
+      chats: [],
+      candidates: [],
+    });
+
+    expect(parsed?.bots).toEqual([
+      {
+        id: 'b1',
+        name: 'Full',
+        roleId: 'worker',
+        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
+      },
+      {
+        id: 'b2',
+        name: 'Minimal',
+        roleId: 'worker',
+        model: { providerId: 'openai', modelId: 'gpt-5' },
+      },
+      { id: 'b3', name: 'EmptyProvider', roleId: 'worker' },
+      { id: 'b4', name: 'LongModelId', roleId: 'worker' },
+      { id: 'b5', name: 'BadThinking', roleId: 'worker' },
+      { id: 'b6', name: 'BadFastMode', roleId: 'worker' },
+      { id: 'b7', name: 'WrongShape', roleId: 'worker' },
+    ]);
+  });
+
   it('defaultBotAvatar：id 为 assistant 固定为 assistant 配默认色，其余按 id 哈希结果固定', () => {
     expect(BOT_AVATAR_PRESETS).toEqual([
       'assistant',
@@ -379,6 +452,25 @@ describe('parseBotsData', () => {
           deliver: { desktop: false, chats: [] },
           enabled: false,
         },
+        // 1 分钟与超过原 1440 上限的正整数均合法保留
+        {
+          id: 's-min-1',
+          botId: 'b1',
+          name: '每分钟',
+          prompt: 'tick',
+          when: { kind: 'interval', minutes: 1 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        {
+          id: 's-over-day',
+          botId: 'b1',
+          name: '跨天间隔',
+          prompt: 'over 1440',
+          when: { kind: 'interval', minutes: 1441 },
+          deliver: { desktop: false, chats: [] },
+          enabled: true,
+        },
         // 重复 id 丢弃第二条
         {
           id: 's2',
@@ -399,13 +491,40 @@ describe('parseBotsData', () => {
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },
-        // 间隔低于 15 分钟
+        // 间隔为 0、负数、小数或超过 525600 丢弃
         {
-          id: 's-bad-min',
+          id: 's-bad-zero',
           botId: 'b1',
           name: 'x',
           prompt: 'x',
-          when: { kind: 'interval', minutes: 10 },
+          when: { kind: 'interval', minutes: 0 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        {
+          id: 's-bad-neg',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: -5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        {
+          id: 's-bad-float',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: 1.5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+        {
+          id: 's-bad-max',
+          botId: 'b1',
+          name: 'x',
+          prompt: 'x',
+          when: { kind: 'interval', minutes: 525_601 },
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },
@@ -478,6 +597,24 @@ describe('parseBotsData', () => {
         when: { kind: 'interval', minutes: 60 },
         deliver: { desktop: false, chats: [] },
         enabled: false,
+      },
+      {
+        id: 's-min-1',
+        botId: 'b1',
+        name: '每分钟',
+        prompt: 'tick',
+        when: { kind: 'interval', minutes: 1 },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      },
+      {
+        id: 's-over-day',
+        botId: 'b1',
+        name: '跨天间隔',
+        prompt: 'over 1440',
+        when: { kind: 'interval', minutes: 1441 },
+        deliver: { desktop: false, chats: [] },
+        enabled: true,
       },
       {
         id: 's3',

@@ -23,6 +23,7 @@ import type {
   BotChatRefInput,
   BotCreateInput,
   BotModelInfo,
+  BotResolvedModel,
   BotsView,
   BotUpdateInput,
   BotWorkDirInfo,
@@ -74,7 +75,14 @@ export interface BotServiceDeps {
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<
     AgentHostService,
-    'create' | 'prompt' | 'get' | 'observe' | 'completeText' | 'botModelFor' | 'setModel'
+    | 'create'
+    | 'prompt'
+    | 'get'
+    | 'observe'
+    | 'completeText'
+    | 'botModelFor'
+    | 'checkModel'
+    | 'setModel'
   >;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
@@ -474,15 +482,35 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const ref: SessionBotRef = chat
       ? { id: bot.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } }
       : { id: bot.id };
+    // 按统一模型规则算好本次会话应使用的模型（群聊取 groupModel，桌面取 model）
+    const resolvedModel = await agentHost.botModelFor({
+      roleId: target.roleId,
+      ...(bot.model ? { model: bot.model } : {}),
+      group: Boolean(chat),
+    });
+    if (!resolvedModel.ok) return resolvedModel;
+    if (resolvedModel.warning) log(`Bot ${bot.id} 模型提示：${resolvedModel.warning}`);
+    const chosen = chat ? (resolvedModel.groupModel ?? resolvedModel.model) : resolvedModel.model;
     // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名（去掉控制字符）；
     // 带 chat 的会话由 agentHost.create 写入 group 档位
     const resolvedTitle = chat ? cleanLabel(chat.title) || chat.chatId : title;
     return agentHost.create({
       workspaceId: target.workspaceId,
       roleId: target.roleId,
+      model: toSessionModelRef(chosen),
       bot: ref,
       ...(resolvedTitle ? { title: resolvedTitle } : {}),
     });
+  }
+
+  /** 去掉显示名等辅助字段，转为存盘用的 SessionModelRef */
+  function toSessionModelRef(model: BotResolvedModel): SessionModelRef {
+    return {
+      providerId: model.providerId,
+      modelId: model.modelId,
+      ...(model.thinking !== undefined ? { thinking: model.thinking } : {}),
+      ...(model.fastMode === true ? { fastMode: true } : {}),
+    };
   }
 
   async function desktopSession(botId: string, reuse: boolean, title?: string) {
@@ -513,29 +541,32 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }
 
   /**
-   * 群会话投递前同步模型：按 Bot 当前角色重新计算目标模型，与会话当前模型不一致时切换到新模型；
-   * 计算或切换失败只记日志，继续用当前模型处理，不卡住队列。只作用于带 bot.chat 的群会话。
+   * 群会话预检 / 投递前同步模型：按 Bot 当前配置与群聊规则重新计算目标 groupModel，
+   * 与会话当前模型不一致时切换到新模型；计算或切换失败只记日志，继续用当前模型处理，不卡住队列。
+   * 只作用于带 bot.chat 的群会话。
    */
-  async function syncGroupSessionModel(sessionId: string, roleId: string): Promise<void> {
+  async function syncGroupSessionModel(sessionId: string, bot: Bot): Promise<void> {
     const session = agentHost.get(sessionId);
     if (!session?.bot?.chat) return;
-    let targetModel: IpcResult<BotModelInfo>;
+    let targetInfo: IpcResult<BotModelInfo>;
     try {
-      targetModel = await agentHost.botModelFor(roleId);
+      targetInfo = await agentHost.botModelFor({
+        roleId: bot.roleId,
+        ...(bot.model ? { model: bot.model } : {}),
+        group: true,
+      });
     } catch (error) {
       log(`群会话 ${sessionId} 获取 Bot 模型失败：${errorMessage(error)}`);
       return;
     }
-    if (!targetModel.ok) {
-      log(`群会话 ${sessionId} 获取 Bot 模型失败：${targetModel.error}`);
+    if (!targetInfo.ok) {
+      log(`群会话 ${sessionId} 获取 Bot 模型失败：${targetInfo.error}`);
       return;
     }
-    const next: SessionModelRef = {
-      providerId: targetModel.providerId,
-      modelId: targetModel.modelId,
-      ...(targetModel.thinking ? { thinking: targetModel.thinking } : {}),
-      ...(targetModel.fastMode ? { fastMode: true } : {}),
-    };
+    if (targetInfo.warning) {
+      log(`群会话 ${sessionId} 模型提示：${targetInfo.warning}`);
+    }
+    const next = toSessionModelRef(targetInfo.groupModel ?? targetInfo.model);
     if (sameSessionModel(session.model, next)) return;
     try {
       const switched = await agentHost.setModel({ sessionId, model: next });
@@ -621,17 +652,20 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const target = resolvedTarget;
     const bodyText = targetBot.text;
 
-    // 1. 找该（Bot，群）的会话，没有（或角色 / 工作区变了）就新建
+    // 1. 找该（Bot，群）的会话，没有（或角色 / 工作区变了）就新建；
+    //    等到空闲后先同步群会话模型（再做预检，确保带本机 CLI 模型的旧会话能自动修好）
     let sessionId = latestSession(bot.id, target, chat);
     if (!sessionId) {
       const created = await createSession(bot, target, chat);
       if (!created.ok) throw new Error(created.error);
       sessionId = created.session.id;
     }
+    const currentSession = sessionId;
+    await waitBotSessionIdle(agentHost, currentSession);
+    await syncGroupSessionModel(currentSession, bot);
 
     // 2. 拼消息：内容包进 untrusted 标签，附件同渠道规则（图片原样、文档抽文字）
     const copies = deps.attachments;
-    const currentSession = sessionId;
     const { files, images } =
       items.length > 0
         ? await loadAttachments(
@@ -666,7 +700,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       );
     }
 
-    // 4. 投递前若已归档先取消归档，再等会话空闲并同步群会话模型，最后投递这一轮
+    // 4. 投递前若已归档先取消归档，最后投递这一轮
     if (
       deps.sessions().find((session) => session.id === currentSession)?.archivedAt !== undefined
     ) {
@@ -679,8 +713,6 @@ export function createBotService(deps: BotServiceDeps): BotService {
         log(`群 ${message.chatId} 的会话取消归档失败：${String(error)}`);
       }
     }
-    await waitBotSessionIdle(agentHost, currentSession);
-    await syncGroupSessionModel(currentSession, bot.roleId);
     const reply = await runRound(currentSession, text, images);
 
     // 5. 出站过滤：含密钥不发原文，本机路径替换掉
@@ -920,7 +952,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
       if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
-      return agentHost.botModelFor(bot.roleId);
+      return agentHost.botModelFor({
+        roleId: bot.roleId,
+        ...(bot.model ? { model: bot.model } : {}),
+        group: bot.groups === true,
+      });
     },
     async create(input) {
       await loadStore();
@@ -993,6 +1029,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         workspaceId: _oldWorkspaceId,
         avatar: _oldAvatar,
         groups: _oldGroups,
+        model: _oldModel,
         ...rest
       } = current;
       let avatar = current.avatar;
@@ -1002,6 +1039,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
         const resolved = resolveAvatarInput(input.avatar);
         if (!resolved) return fail(translate('bots.invalidAvatar'));
         avatar = resolved;
+      }
+      let model = current.model;
+      if (input.model === null) {
+        model = undefined;
+      } else if (input.model !== undefined) {
+        const checked = await agentHost.checkModel(input.model);
+        if (!checked.ok) return checked;
+        model = checked.model;
       }
       let workspaceId =
         input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
@@ -1021,6 +1066,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
         ...(nextGroups ? { groups: true as const } : {}),
+        ...(model ? { model } : {}),
       };
       const saved = await save((data) => {
         const latestConflict = findGroupNameConflict(data, {

@@ -1,5 +1,8 @@
 import type { Bot } from '@fynvra/core';
+import type { AgyStatusView } from '@shared/agy/types';
+import type { PiUltraStatusView } from '@shared/piUltra/types';
 import type { BotModelInfo, BotsView } from '@shared/types/bots';
+import type { ModelProviderOption, SessionModelRef } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
 import { parseHTML } from 'linkedom';
 import { act, type ReactNode } from 'react';
@@ -13,11 +16,20 @@ const data = vi.hoisted(() => ({
   view: null as BotsView | null,
   error: null as string | null,
   workspaces: [] as Array<{ id: string; name: string; displayPath?: string; hidden?: true }>,
-  roles: [{ id: 'general', name: '通用' }],
+  roles: [{ id: 'general', name: '通用' }] as Array<{
+    id: string;
+    name: string;
+    model?: SessionModelRef;
+  }>,
+  modelOptions: null as { options: ModelProviderOption[]; providers: [] } | null,
+  agy: null as AgyStatusView | null,
+  piUltra: null as PiUltraStatusView | null,
   memoryScopeIds: [] as Array<string | undefined>,
   scheduleBotIds: [] as string[],
   setDefaultCalls: [] as Array<string | null>,
   updateCalls: [] as unknown[],
+  updateResult: { ok: true } as { ok: true } | { ok: false; error: string },
+  notifyCalls: [] as Array<{ tone: string; title: string; detail?: string }>,
   allowCandidateCalls: [] as unknown[],
   ignoreCandidateCalls: [] as unknown[],
   setChatBotCalls: [] as unknown[],
@@ -170,6 +182,115 @@ vi.mock('@/components/ui/popover', async () => {
       createElement('div', null, children),
   };
 });
+vi.mock('@/components/ui/tooltip', async () => {
+  const { createElement } = await import('react');
+  return {
+    Tooltip: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+    TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactNode }) =>
+      createElement('span', null, render, children),
+    TooltipContent: ({ children }: { children?: ReactNode }) =>
+      createElement('span', null, children),
+  };
+});
+vi.mock('@/components/ui/select', async () => {
+  const { createContext, createElement, useContext } = await import('react');
+  const SelectContext = createContext<{
+    value?: string | null;
+    items?: Array<{ value: string; label: string }>;
+    disabled?: boolean;
+    onValueChange?: (next: string) => void;
+  }>({});
+  return {
+    Select: ({
+      value,
+      items,
+      disabled,
+      onValueChange,
+      children,
+    }: {
+      value?: string | null;
+      items?: Array<{ value: string; label: string }>;
+      disabled?: boolean;
+      onValueChange?: (next: string) => void;
+      children?: ReactNode;
+    }) =>
+      createElement(
+        SelectContext.Provider,
+        { value: { value, items, disabled, onValueChange } },
+        createElement('div', { 'data-select-value': value ?? '' }, children)
+      ),
+    SelectTrigger: ({ id, children }: { id?: string; children?: ReactNode }) =>
+      createElement('div', { 'data-select-trigger': id ?? '' }, children),
+    SelectValue: ({ placeholder }: { placeholder?: string }) => {
+      const ctx = useContext(SelectContext);
+      const label = ctx.items?.find((item) => item.value === ctx.value)?.label ?? placeholder ?? '';
+      return createElement('span', { 'data-select-display': '' }, label);
+    },
+    SelectContent: ({ children }: { children?: ReactNode }) =>
+      createElement('div', { role: 'listbox' }, children),
+    SelectGroup: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    SelectGroupLabel: ({ children }: { children?: ReactNode }) =>
+      createElement('div', { 'data-group-label': '' }, children),
+    SelectItem: ({ value, children }: { value: string; children?: ReactNode }) => {
+      const ctx = useContext(SelectContext);
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'option',
+          'aria-selected': String(ctx.value === value),
+          'data-value': value,
+          disabled: ctx.disabled,
+          onClick: () => ctx.onValueChange?.(value),
+        },
+        children
+      );
+    },
+  };
+});
+vi.mock('@base-ui/react/slider', async () => {
+  const { createElement } = await import('react');
+  return {
+    Slider: {
+      Root: ({
+        max,
+        value,
+        disabled,
+        onValueCommitted,
+        children,
+      }: {
+        max?: number;
+        value?: number;
+        disabled?: boolean;
+        onValueCommitted?: (next: number, details: { reason: string }) => void;
+        children?: ReactNode;
+      }) =>
+        createElement(
+          'div',
+          { 'data-thinking-slider': String(value ?? 0) },
+          createElement(
+            'button',
+            {
+              type: 'button',
+              'data-thinking-commit': String(max ?? 0),
+              disabled,
+              onClick: () => onValueCommitted?.(max ?? 0, { reason: 'pointer' }),
+            },
+            'set-max-thinking'
+          ),
+          children
+        ),
+      Control: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+      Track: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+      Thumb: () => createElement('span', null),
+    },
+  };
+});
+vi.mock('@/components/bots/notify', () => ({
+  notifyBot: (tone: string, title: string, detail?: string) => {
+    data.notifyCalls.push({ tone, title, detail });
+  },
+}));
 vi.mock('@/stores/bots', () => {
   const state = () => ({ view: data.view, error: data.error, refresh: data.refresh });
   const useBotsStore = (select: (value: ReturnType<typeof state>) => unknown) => select(state());
@@ -181,7 +302,7 @@ vi.mock('@/stores/bots', () => {
     }),
     update: vi.fn(async (input: unknown) => {
       data.updateCalls.push(input);
-      return { ok: true as const };
+      return data.updateResult;
     }),
     allowCandidate: vi.fn(async (input: unknown) => {
       data.allowCandidateCalls.push(input);
@@ -212,9 +333,11 @@ vi.mock('@/stores/bots', () => {
       return (
         data.modelInfoByBot.get(id) ?? {
           ok: true,
-          providerId: 'openai',
-          modelId: 'gpt-5.5',
-          modelName: 'GPT-5.5',
+          model: {
+            providerId: 'openai',
+            modelId: 'gpt-5.5',
+            modelName: 'GPT-5.5',
+          },
           source: 'default',
         }
       );
@@ -226,6 +349,19 @@ vi.mock('@/stores/bots', () => {
     confirmRemoveBot: vi.fn(async () => true),
   };
 });
+vi.mock('@/stores/providers', () => {
+  const loadModelOptions = vi.fn(async () => {});
+  const state = () => ({
+    modelOptions: data.modelOptions,
+    agy: data.agy,
+    piUltra: data.piUltra,
+    loadModelOptions,
+  });
+  return {
+    useProvidersStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+  };
+});
+vi.mock('@/stores/sessions', () => ({}));
 vi.mock('@/stores/roles', () => {
   const state = () => ({ roles: data.roles, loaded: true });
   return {
@@ -320,10 +456,65 @@ beforeEach(() => {
     { id: 'ws-1', name: 'Fynvra', displayPath: '/projects/fynvra' },
     { id: 'ws-priv', name: 'private', displayPath: '/userData/bots/b1', hidden: true },
   ];
+  data.roles = [{ id: 'general', name: '通用' }];
+  data.modelOptions = {
+    options: [
+      {
+        providerId: 'anthropic',
+        name: 'Anthropic',
+        api: 'anthropic-messages',
+        models: [
+          {
+            id: 'claude-sonnet-5-5',
+            name: 'Claude Sonnet 5.5',
+            thinkingLevels: ['low', 'medium', 'high'],
+            defaultThinking: 'medium',
+            source: 'catalog',
+          },
+        ],
+      },
+      {
+        providerId: 'openai',
+        name: 'OpenAI',
+        api: 'openai-completions',
+        models: [
+          {
+            id: 'gpt-5.5',
+            name: 'GPT-5.5',
+            thinkingLevels: ['low', 'high'],
+            defaultThinking: 'low',
+            source: 'catalog',
+          },
+        ],
+      },
+    ],
+    providers: [],
+  };
+  data.agy = {
+    installed: true,
+    enabled: true,
+    binaryPath: 'agy',
+    cachedModels: [],
+    auth: {
+      status: 'signed-in',
+      account: 'a@b.c',
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          thinkingLevels: ['low', 'high'],
+          defaultThinking: 'low',
+        },
+      ],
+    },
+  };
+  data.piUltra = null;
   data.memoryScopeIds = [];
   data.scheduleBotIds = [];
   data.setDefaultCalls = [];
   data.updateCalls = [];
+  data.updateResult = { ok: true };
+  data.notifyCalls = [];
   data.allowCandidateCalls = [];
   data.ignoreCandidateCalls = [];
   data.setChatBotCalls = [];
@@ -341,7 +532,6 @@ beforeEach(() => {
     open: true,
     section: 'bots',
     pendingPluginTarget: null,
-    pendingRoleId: null,
   });
 });
 
@@ -639,7 +829,11 @@ describe('BotsSettings 设置页', () => {
     expect(emptyHtml).toContain('新建 Bot');
   });
 
-  it('「基本」页签显示「模型」行、来源标记（跟随角色/默认与悬停提示）、出错警告及「修改」跳转角色页', async () => {
+  it('「基本」页签渲染模型下拉（含跟随角色与可用模型）、支持即时保存与失败回退、思考档位及警告/群回退提示', async () => {
+    const customWithModel: Bot = {
+      ...custom,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+    };
     data.view = {
       bots: [custom, assistant],
       chats: [],
@@ -648,17 +842,27 @@ describe('BotsSettings 设置页', () => {
     };
     data.modelInfoByBot.set('b1', {
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
       source: 'role',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
     });
     data.modelInfoByBot.set('assistant', {
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      modelName: 'GPT-5.5',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
       source: 'default',
     });
 
@@ -670,11 +874,79 @@ describe('BotsSettings 设置页', () => {
       expect(data.modelInfoCalls).toEqual(['b1']);
       let basicHtml = mounted.container.innerHTML;
       expect(basicHtml).toContain('模型');
-      expect(basicHtml).toContain('Claude Sonnet 5.5');
-      expect(basicHtml).toContain('medium');
-      expect(basicHtml).toContain('跟随角色');
+      expect(basicHtml).toContain('跟随角色（当前：Gemini 4 Neon）');
+      expect(basicHtml).toContain('群聊不能用本机 CLI 模型，群里会改用 Claude Sonnet 5.5');
+      expect(basicHtml).not.toContain('>修改<');
 
-      // 切换 Bot：重新查询新 Bot 的模型，显示「默认」标记及悬停提示
+      // 1. 选一个单独模型：立即调用 bots:update；若失败则报错并回到原值
+      const gptOption = mounted.container.querySelector<HTMLButtonElement>(
+        'button[role="option"][data-value="openai:gpt-5.5"]'
+      );
+      expect(gptOption).not.toBeNull();
+      data.updateResult = { ok: false, error: '模型不存在' };
+      await act(async () => {
+        gptOption?.click();
+        await Promise.resolve();
+      });
+      expect(data.updateCalls).toEqual([
+        { id: 'b1', model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' } },
+      ]);
+      expect(data.notifyCalls).toEqual([
+        expect.objectContaining({ tone: 'error', detail: '模型不存在' }),
+      ]);
+      expect(
+        mounted.container.querySelector('[data-select-value]')?.getAttribute('data-select-value')
+      ).toBe('__follow_role__');
+
+      // 2. Bot 已单独配置模型且支持思考档位：旁置档位控制并即时保存；有 warning 时展示警告小字
+      data.view = {
+        bots: [customWithModel, assistant],
+        chats: [],
+        candidates: [],
+        connectors: [],
+      };
+      data.modelInfoByBot.set('b1', {
+        ok: true,
+        model: {
+          providerId: 'openai',
+          modelId: 'gpt-5.5',
+          modelName: 'GPT-5.5',
+          thinking: 'low',
+        },
+        source: 'bot',
+        warning: 'Bot 选择的模型（old/deleted）不可用，已改用 GPT-5.5',
+      });
+      data.updateResult = { ok: true };
+      mounted.rerender();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mounted.container.innerHTML).toContain('Bot 选择的模型（old/deleted）不可用');
+
+      const maxThinkingBtn = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-thinking-commit]'
+      );
+      expect(maxThinkingBtn).not.toBeNull();
+      await act(async () => {
+        maxThinkingBtn?.click();
+        await Promise.resolve();
+      });
+      expect(data.updateCalls.at(-1)).toEqual({
+        id: 'b1',
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+      });
+
+      // 3. 选回「跟随角色」传 null 清空
+      const followOption = mounted.container.querySelector<HTMLButtonElement>(
+        'button[role="option"][data-value="__follow_role__"]'
+      );
+      await act(async () => {
+        followOption?.click();
+        await Promise.resolve();
+      });
+      expect(data.updateCalls.at(-1)).toEqual({ id: 'b1', model: null });
+
+      // 4. 切换 Bot（无群聊、无角色模型）显示「跟随角色（默认：X）」，且不显示群回退提示
       const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
         btn.textContent?.includes('小助理')
       );
@@ -682,13 +954,12 @@ describe('BotsSettings 设置页', () => {
         assistantBtn?.click();
         await Promise.resolve();
       });
-      expect(data.modelInfoCalls).toEqual(['b1', 'assistant']);
+      expect(data.modelInfoCalls).toEqual(['b1', 'b1', 'assistant']);
       basicHtml = mounted.container.innerHTML;
-      expect(basicHtml).toContain('GPT-5.5');
-      expect(basicHtml).toContain('默认');
-      expect(basicHtml).toContain('title="模型服务里排第一的可用模型"');
+      expect(basicHtml).toContain('跟随角色（默认：Claude Sonnet 5.5）');
+      expect(basicHtml).not.toContain('群聊不能用本机 CLI 模型');
 
-      // 切到其他页签再回到「基本」页签：重新查询保证最新；模型不可用时显示警告文字
+      // 5. 切回「基本」页签重新查询：modelInfo 出错时在行下显示警告文字
       mounted.clickTab('schedules');
       data.modelInfoByBot.set('assistant', {
         ok: false,
@@ -698,23 +969,7 @@ describe('BotsSettings 设置页', () => {
         mounted.clickTab('basic');
         await Promise.resolve();
       });
-      expect(data.modelInfoCalls).toEqual(['b1', 'assistant', 'assistant']);
-      basicHtml = mounted.container.innerHTML;
-      expect(basicHtml).toContain('模型服务「OpenAI」已停用');
-
-      // 点击行尾「修改」按钮：跳转到「设置 → 角色」并记录待选中的角色 id
-      const editModelBtn = [...mounted.container.querySelectorAll('button')].find(
-        (btn) => btn.textContent === '修改'
-      );
-      expect(editModelBtn).toBeDefined();
-      act(() => {
-        editModelBtn?.click();
-      });
-      expect(useSettingsViewStore.getState()).toMatchObject({
-        open: true,
-        section: 'roles',
-        pendingRoleId: 'general',
-      });
+      expect(mounted.container.innerHTML).toContain('模型服务「OpenAI」已停用');
     } finally {
       mounted.unmount();
     }
