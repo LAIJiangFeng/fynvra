@@ -128,7 +128,7 @@ function setup(
       }
     ),
     botModelFor: vi.fn(
-      async (_input: { roleId: string; group?: boolean }) =>
+      async (_input: { roleId: string; model?: SessionModelRef; group?: boolean }) =>
         ({
           ok: true,
           model: {
@@ -147,10 +147,15 @@ function setup(
               ok: true;
               model: BotModelInfo['model'];
               source: BotModelInfo['source'];
+              warning?: string;
               groupModel?: BotModelInfo['groupModel'];
               groupFallback?: boolean;
             }
           | { ok: false; error: string }
+    ),
+    checkModel: vi.fn(
+      async (model: SessionModelRef) =>
+        ({ ok: true, model }) as { ok: true; model: SessionModelRef } | { ok: false; error: string }
     ),
     setModel: vi.fn(async ({ sessionId, model }: { sessionId: string; model: SessionModelRef }) => {
       const session = sessions.find((item) => item.id === sessionId);
@@ -1678,6 +1683,7 @@ describe('独立 Bot（私有工作区）', () => {
         source: 'default' as const,
         groupModel: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
       })),
+      checkModel: vi.fn(async (model: SessionModelRef) => ({ ok: true as const, model })),
       setModel: vi.fn(),
       prompt: vi.fn(),
       observe: vi.fn(() => () => {}),
@@ -2477,6 +2483,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         source: 'default' as const,
         groupModel: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
       })),
+      checkModel: vi.fn(async (model: SessionModelRef) => ({ ok: true as const, model })),
       setModel: vi.fn(),
       completeText: vi.fn(async () => ({ ok: true as const, text: '{"verdict":"ok","reply":""}' })),
     };
@@ -2752,5 +2759,64 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
       ok: false,
       error: 'Bot 的角色已被删除，请重新选择角色',
     });
+  });
+
+  it('update 设置与清除 Bot 模型时会先用 checkModel 校验，桌面会话优先使用 bot.model', async () => {
+    const t = setup();
+    const created = await t.service.create({ name: 'Docs', roleId: 'tester', workspaceId: 'ws-1' });
+    if (!created.ok) throw new Error(created.error);
+
+    // 1. 不存在的模型：checkModel 拒绝且不写盘
+    t.agentHost.checkModel.mockResolvedValueOnce({ ok: false, error: '模型不存在' });
+    expect(
+      await t.service.update({
+        id: created.bot.id,
+        model: { providerId: 'missing', modelId: 'nope' },
+      })
+    ).toEqual({ ok: false, error: '模型不存在' });
+    expect(
+      JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].model
+    ).toBeUndefined();
+
+    // 2. 单独设置模型：校验通过后落盘；openSession 与 modelInfo 都把 bot.model 交给 botModelFor
+    const customModel: SessionModelRef = {
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      thinking: 'high',
+    };
+    const updated = await t.service.update({ id: created.bot.id, model: customModel });
+    expect(updated).toMatchObject({ ok: true, bot: { id: created.bot.id, model: customModel } });
+
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      model: { ...customModel, modelName: 'GPT-5.5' },
+      source: 'bot',
+      groupModel: { ...customModel, modelName: 'GPT-5.5' },
+    });
+    const opened = await t.service.openSession(created.bot.id);
+    expect(opened.ok).toBe(true);
+    expect(t.agentHost.botModelFor).toHaveBeenCalledWith({
+      roleId: 'tester',
+      model: customModel,
+      group: false,
+    });
+    expect(t.agentHost.create).toHaveBeenCalledWith(
+      expect.objectContaining({ model: customModel })
+    );
+
+    await t.service.modelInfo(created.bot.id);
+    expect(t.agentHost.botModelFor).toHaveBeenLastCalledWith({
+      roleId: 'tester',
+      model: customModel,
+      group: false,
+    });
+
+    // 3. 传 null 清空，恢复跟随角色
+    const cleared = await t.service.update({ id: created.bot.id, model: null });
+    expect(cleared).toMatchObject({ ok: true });
+    if (cleared.ok) expect(cleared.bot.model).toBeUndefined();
+    expect(
+      JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].model
+    ).toBeUndefined();
   });
 });

@@ -75,7 +75,14 @@ export interface BotServiceDeps {
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<
     AgentHostService,
-    'create' | 'prompt' | 'get' | 'observe' | 'completeText' | 'botModelFor' | 'setModel'
+    | 'create'
+    | 'prompt'
+    | 'get'
+    | 'observe'
+    | 'completeText'
+    | 'botModelFor'
+    | 'checkModel'
+    | 'setModel'
   >;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
@@ -478,9 +485,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
     // 按统一模型规则算好本次会话应使用的模型（群聊取 groupModel，桌面取 model）
     const resolvedModel = await agentHost.botModelFor({
       roleId: target.roleId,
+      ...(bot.model ? { model: bot.model } : {}),
       group: Boolean(chat),
     });
     if (!resolvedModel.ok) return resolvedModel;
+    if (resolvedModel.warning) log(`Bot ${bot.id} 模型提示：${resolvedModel.warning}`);
     const chosen = chat ? (resolvedModel.groupModel ?? resolvedModel.model) : resolvedModel.model;
     // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名（去掉控制字符）；
     // 带 chat 的会话由 agentHost.create 写入 group 档位
@@ -536,12 +545,16 @@ export function createBotService(deps: BotServiceDeps): BotService {
    * 与会话当前模型不一致时切换到新模型；计算或切换失败只记日志，继续用当前模型处理，不卡住队列。
    * 只作用于带 bot.chat 的群会话。
    */
-  async function syncGroupSessionModel(sessionId: string, roleId: string): Promise<void> {
+  async function syncGroupSessionModel(sessionId: string, bot: Bot): Promise<void> {
     const session = agentHost.get(sessionId);
     if (!session?.bot?.chat) return;
     let targetInfo: IpcResult<BotModelInfo>;
     try {
-      targetInfo = await agentHost.botModelFor({ roleId, group: true });
+      targetInfo = await agentHost.botModelFor({
+        roleId: bot.roleId,
+        ...(bot.model ? { model: bot.model } : {}),
+        group: true,
+      });
     } catch (error) {
       log(`群会话 ${sessionId} 获取 Bot 模型失败：${errorMessage(error)}`);
       return;
@@ -549,6 +562,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (!targetInfo.ok) {
       log(`群会话 ${sessionId} 获取 Bot 模型失败：${targetInfo.error}`);
       return;
+    }
+    if (targetInfo.warning) {
+      log(`群会话 ${sessionId} 模型提示：${targetInfo.warning}`);
     }
     const next = toSessionModelRef(targetInfo.groupModel ?? targetInfo.model);
     if (sameSessionModel(session.model, next)) return;
@@ -646,7 +662,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     }
     const currentSession = sessionId;
     await waitBotSessionIdle(agentHost, currentSession);
-    await syncGroupSessionModel(currentSession, bot.roleId);
+    await syncGroupSessionModel(currentSession, bot);
 
     // 2. 拼消息：内容包进 untrusted 标签，附件同渠道规则（图片原样、文档抽文字）
     const copies = deps.attachments;
@@ -936,7 +952,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
       if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
-      return agentHost.botModelFor({ roleId: bot.roleId, group: bot.groups === true });
+      return agentHost.botModelFor({
+        roleId: bot.roleId,
+        ...(bot.model ? { model: bot.model } : {}),
+        group: bot.groups === true,
+      });
     },
     async create(input) {
       await loadStore();
@@ -1009,6 +1029,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         workspaceId: _oldWorkspaceId,
         avatar: _oldAvatar,
         groups: _oldGroups,
+        model: _oldModel,
         ...rest
       } = current;
       let avatar = current.avatar;
@@ -1018,6 +1039,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
         const resolved = resolveAvatarInput(input.avatar);
         if (!resolved) return fail(translate('bots.invalidAvatar'));
         avatar = resolved;
+      }
+      let model = current.model;
+      if (input.model === null) {
+        model = undefined;
+      } else if (input.model !== undefined) {
+        const checked = await agentHost.checkModel(input.model);
+        if (!checked.ok) return checked;
+        model = checked.model;
       }
       let workspaceId =
         input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
@@ -1037,6 +1066,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
         ...(nextGroups ? { groups: true as const } : {}),
+        ...(model ? { model } : {}),
       };
       const saved = await save((data) => {
         const latestConflict = findGroupNameConflict(data, {

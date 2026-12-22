@@ -4,6 +4,7 @@ import {
   type BotAvatar,
   type BotCandidate,
   type BotChat,
+  type BotModel,
   type BotScheduleDeliver,
   type BotScheduleWhen,
   isBotRef,
@@ -12,6 +13,7 @@ import {
   normalizeBotName,
   normalizeBotSchedulePrompt,
   parseBotAvatar,
+  parseBotModel,
   parseBotScheduleDeliver,
   parseBotScheduleWhen,
   type ThinkingLevel,
@@ -96,7 +98,7 @@ export interface BotCreateInput {
   groups?: boolean;
 }
 
-/** workspaceId 为 null 时切回独立模式；avatar 为 null 时恢复默认头像；不带的字段不改 */
+/** workspaceId 为 null 时切回独立模式；avatar 为 null 时恢复默认头像；model 为 null 时改回跟随角色；不带的字段不改 */
 export interface BotUpdateInput {
   id: string;
   name?: string;
@@ -105,6 +107,8 @@ export interface BotUpdateInput {
   avatar?: BotAvatar | null;
   /** 允许或关闭在群聊里使用 */
   groups?: boolean;
+  /** 单独指定的模型；为 null 时清除并改回跟随角色 */
+  model?: BotModel | null;
 }
 
 export interface BotChatRefInput {
@@ -186,9 +190,9 @@ export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
   return input;
 }
 
-/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }`，至少改一项 */
+/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null, groups?, model?: BotModel | null }`，至少改一项 */
 export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
-  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar', 'groups']);
+  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar', 'groups', 'model']);
   if (!record || !isValidBotId(record.id)) return null;
   const input: BotUpdateInput = { id: record.id };
   if (record.name !== undefined) {
@@ -219,6 +223,14 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
   if (record.groups !== undefined) {
     if (typeof record.groups !== 'boolean') return null;
     input.groups = record.groups;
+  }
+  if (record.model !== undefined) {
+    if (record.model === null) input.model = null;
+    else {
+      const model = parseBotModel(record.model, true);
+      if (!model) return null;
+      input.model = model;
+    }
   }
   return Object.keys(input).length > 1 ? input : null;
 }

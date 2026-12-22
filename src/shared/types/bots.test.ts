@@ -135,6 +135,39 @@ describe('bots create/update IPC parsers', () => {
     ).toBeNull();
   });
 
+  it('parseBotUpdateInput 收窄合法 model 或 null，并拒绝非法字段或多余键', () => {
+    expect(
+      parseBotUpdateInput({
+        id: 'bot-1',
+        model: {
+          providerId: 'anthropic',
+          modelId: 'claude-4',
+          thinking: 'medium',
+          fastMode: false,
+        },
+      })
+    ).toEqual({
+      id: 'bot-1',
+      model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'medium', fastMode: false },
+    });
+    expect(parseBotUpdateInput({ id: 'bot-1', model: null })).toEqual({
+      id: 'bot-1',
+      model: null,
+    });
+    for (const model of [
+      'anthropic/claude-4',
+      {},
+      { providerId: '', modelId: 'claude-4' },
+      { providerId: 'anthropic', modelId: '   ' },
+      { providerId: 'anthropic', modelId: 'm'.repeat(201) },
+      { providerId: 'anthropic', modelId: 'claude-4', thinking: 'ultra' },
+      { providerId: 'anthropic', modelId: 'claude-4', fastMode: 1 },
+      { providerId: 'anthropic', modelId: 'claude-4', extra: true },
+    ]) {
+      expect(parseBotUpdateInput({ id: 'bot-1', model })).toBeNull();
+    }
+  });
+
   it('parseBotDefaultInput 收窄合法 botId 或 null，拒绝缺键、多余键与非法值', () => {
     expect(parseBotDefaultInput({ id: 'bot-1' })).toEqual({ id: 'bot-1' });
     expect(parseBotDefaultInput({ id: null })).toEqual({ id: null });

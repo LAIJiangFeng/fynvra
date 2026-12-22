@@ -6,6 +6,7 @@ import {
   defaultBotAvatar,
   MAX_BOT_AVATAR_DATA_URL_CHARS,
   MAX_BOT_CANDIDATES,
+  MAX_BOT_REF_CHARS,
   normalizeBotName,
   parseBotsData,
 } from './bots';
@@ -320,6 +321,78 @@ describe('parseBotsData', () => {
       { id: 'b4', name: 'BadColor', roleId: 'worker' },
       { id: 'b5', name: 'BadPrefix', roleId: 'worker' },
       { id: 'b6', name: 'TooLong', roleId: 'worker' },
+    ]);
+  });
+
+  it('model 合法时保留，格式不对时只丢掉该字段而保留 Bot 本身', () => {
+    const parsed = parseBotsData({
+      version: 1,
+      bots: [
+        {
+          id: 'b1',
+          name: 'Full',
+          roleId: 'worker',
+          model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
+        },
+        {
+          id: 'b2',
+          name: 'Minimal',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5' },
+        },
+        {
+          id: 'b3',
+          name: 'EmptyProvider',
+          roleId: 'worker',
+          model: { providerId: '  ', modelId: 'gpt-5' },
+        },
+        {
+          id: 'b4',
+          name: 'LongModelId',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'm'.repeat(MAX_BOT_REF_CHARS + 1) },
+        },
+        {
+          id: 'b5',
+          name: 'BadThinking',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'extreme' },
+        },
+        {
+          id: 'b6',
+          name: 'BadFastMode',
+          roleId: 'worker',
+          model: { providerId: 'openai', modelId: 'gpt-5', fastMode: 'yes' },
+        },
+        {
+          id: 'b7',
+          name: 'WrongShape',
+          roleId: 'worker',
+          model: 'openai/gpt-5',
+        },
+      ],
+      chats: [],
+      candidates: [],
+    });
+
+    expect(parsed?.bots).toEqual([
+      {
+        id: 'b1',
+        name: 'Full',
+        roleId: 'worker',
+        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
+      },
+      {
+        id: 'b2',
+        name: 'Minimal',
+        roleId: 'worker',
+        model: { providerId: 'openai', modelId: 'gpt-5' },
+      },
+      { id: 'b3', name: 'EmptyProvider', roleId: 'worker' },
+      { id: 'b4', name: 'LongModelId', roleId: 'worker' },
+      { id: 'b5', name: 'BadThinking', roleId: 'worker' },
+      { id: 'b6', name: 'BadFastMode', roleId: 'worker' },
+      { id: 'b7', name: 'WrongShape', roleId: 'worker' },
     ]);
   });
 

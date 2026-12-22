@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
 import type {
   ApprovalMode,
+  BotModel,
   ContextRuntimeSnapshot,
   FynvraSessionEvent,
   FynvraSessionEventBody,
@@ -361,8 +362,14 @@ export interface AgentHostService extends AgentHost {
     sessionId: string;
     roundId: number;
   }): Promise<IpcResult<{ suggestion: ReplySuggestion | null }>>;
-  /** 计算指定角色作为 Bot 运行时应使用的桌面模型、群模型与来源；群聊禁用本机 CLI 时自动改用可用 API 模型 */
-  botModelFor(input: { roleId: string; group?: boolean }): Promise<IpcResult<BotModelInfo>>;
+  /** 计算指定角色与可选 Bot 覆盖配置作为 Bot 运行时应使用的桌面模型、群模型与来源 */
+  botModelFor(input: {
+    roleId: string;
+    model?: BotModel;
+    group?: boolean;
+  }): Promise<IpcResult<BotModelInfo>>;
+  /** 用与建会话相同的解析器校验模型与思考档位是否可用（供 Bot 单独配置模型保存前确认） */
+  checkModel(model: BotModel): Promise<IpcResult<{ model: BotModel }>>;
   /**
    * 换会话的模型 / 思考档位：解析成功后更新记录（落 sessions.json），会话在 worker 里时发 set-model，
    * 下一次 prompt 起生效。运行中拒绝；解析失败返回可读错误，记录不变。
@@ -1170,23 +1177,73 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   }
 
   /**
+   * 解析 Bot 的基础桌面模型：顺序 `bot.model` → `role.model` → 默认模型（`resolveDefault`）。
+   * 若 `bot.model` 解析失败（服务停用/删除或模型不可用），退回角色 → 默认，并附带 `warning` 说明，
+   * 避免 Bot 因旧选择失效而建不出会话。
+   */
+  async function resolveBotBaseModel(
+    role: Role,
+    botModel?: BotModel
+  ): Promise<
+    Result<{
+      model: SessionModelRef;
+      source: BotModelSource;
+      resolved: Extract<Awaited<ReturnType<ModelResolver['resolve']>>, { ok: true }>;
+      warning?: string;
+    }>
+  > {
+    if (!botModel) return resolveRoleModel(role);
+    const botAttempt = await resolveChoice(botModel);
+    if (botAttempt.ok) {
+      return {
+        ok: true,
+        model: sessionModelOf(botAttempt.ref, botModel.thinking, botAttempt.model.fastMode),
+        source: 'bot',
+        resolved: botAttempt,
+      };
+    }
+    const selected = (await findModelDisplayName(botModel)) ?? qualifiedModelId(botModel);
+    const roleAttempt = role.model ? await resolveRoleModel(role) : null;
+    const fallback = roleAttempt?.ok
+      ? roleAttempt
+      : await resolveChoice(undefined).then((resolved) =>
+          resolved.ok
+            ? {
+                ok: true as const,
+                model: sessionModelOf(resolved.ref, undefined, resolved.model.fastMode),
+                source: 'default' as const,
+                resolved,
+              }
+            : resolved
+        );
+    if (!fallback.ok) return fallback;
+    const actual = (await findModelDisplayName(fallback.model)) ?? qualifiedModelId(fallback.model);
+    return {
+      ...fallback,
+      warning: translate('bots.modelUnavailableFallback', { selected, actual }),
+    };
+  }
+
+  /**
    * 计算 Bot 应使用的桌面模型与群模型（规则唯一入口）：
-   * 桌面模型若为本机 CLI（agy / pi-ultra），群模型改为首个可用 API 模型并标记 groupFallback；
-   * group 为 true 且没有任何可用 API 模型时返回错误。
+   * 桌面模型顺序为 `bot.model` → `role.model` → 默认；若为本机 CLI（agy / pi-ultra），
+   * 群模型改为首个可用 API 模型并标记 groupFallback；group 为 true 且没有可用 API 模型时返回错误。
    */
   async function resolveBotModel(options: {
     role: Role;
-    explicit?: SessionModelRef;
+    botModel?: BotModel;
     group?: boolean;
   }): Promise<IpcResult<BotModelInfo>> {
-    const base = await resolveRoleModel(options.role, options.explicit);
+    const base = await resolveBotBaseModel(options.role, options.botModel);
     if (!base.ok) return base;
     const model = await toBotResolvedModel(base.model, base.model.thinking, base.model.fastMode);
+    const warningPatch = base.warning ? { warning: base.warning } : {};
     if (!isLocalCliApi(base.resolved.model.api)) {
       return {
         ok: true,
         model,
         source: base.source,
+        ...warningPatch,
         groupModel: model,
       };
     }
@@ -1197,6 +1254,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ok: true,
         model,
         source: base.source,
+        ...warningPatch,
       };
     }
     const groupModel = await toBotResolvedModel(
@@ -1208,14 +1266,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       ok: true,
       model,
       source: base.source,
+      ...warningPatch,
       groupModel,
       groupFallback: true,
     };
   }
 
-  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源 */
+  /** 计算指定角色与可选 Bot 覆盖模型作为 Bot 运行时应使用的模型、显示名、来源与回退信息 */
   async function botModelFor(input: {
     roleId: string;
+    model?: BotModel;
     group?: boolean;
   }): Promise<IpcResult<BotModelInfo>> {
     let role: Role | undefined;
@@ -1225,7 +1285,21 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       return fail(errorMessage(error));
     }
     if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
-    return resolveBotModel({ role, group: input.group });
+    return resolveBotModel({
+      role,
+      ...(input.model ? { botModel: input.model } : {}),
+      group: input.group,
+    });
+  }
+
+  /** 校验 Bot 单独配置的模型与思考档位是否真实可用（复用 resolveChoice 口径） */
+  async function checkModel(model: BotModel): Promise<IpcResult<{ model: BotModel }>> {
+    const resolved = await resolveChoice(model);
+    if (!resolved.ok) return resolved;
+    return {
+      ok: true,
+      model: sessionModelOf(resolved.ref, model.thinking, resolved.model.fastMode),
+    };
   }
 
   async function checkQuery(
@@ -2663,7 +2737,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (input.bot) {
         const resolved = await resolveBotModel({
           role,
-          explicit: input.model,
+          ...(input.model ? { botModel: input.model } : {}),
           group: input.bot.chat !== undefined,
         });
         if (!resolved.ok) return resolved;
@@ -2871,6 +2945,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         : fail(translate('agent.workerUnavailable'));
     },
     botModelFor,
+    checkModel,
     setModel,
     modelOptions,
     checkThinking,

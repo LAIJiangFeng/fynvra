@@ -389,7 +389,7 @@ export const IPC_CHANNELS = {
   BOTS_LIST: 'bots:list',
   /** `{ name, roleId, workspaceId?, avatar?, groups? }` → `{ bot }` */
   BOTS_CREATE: 'bots:create',
-  /** `{ id, name?, roleId?, workspaceId?: string | null, avatar?, groups? }` → `{ bot }` */
+  /** `{ id, name?, roleId?, workspaceId?: string | null, avatar?, groups?, model?: BotModel | null }` → `{ bot }` */
   BOTS_UPDATE: 'bots:update',
   /** `{ id }`；会话保留，若为默认 Bot 一并清除默认设置 */
   BOTS_REMOVE: 'bots:remove',
@@ -403,7 +403,7 @@ export const IPC_CHANNELS = {
   BOTS_SET_CHAT_BOT: 'bots:set-chat-bot',
   /** `{ pluginId, chatId }`：移除已允许的群 */
   BOTS_REMOVE_CHAT: 'bots:remove-chat',
-  /** `{ id }` → `BotModelInfo`：查询 Bot 当前解析到的模型与来源 */
+  /** `{ id }` → `BotModelInfo`：查询 Bot 当前解析到的桌面与群聊模型及来源 */
   BOTS_MODEL_INFO: 'bots:model-info',
   /** `{ id }` → `{ session }`：最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   BOTS_OPEN_SESSION: 'bots:open-session',

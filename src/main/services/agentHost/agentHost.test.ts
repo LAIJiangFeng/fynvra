@@ -3582,6 +3582,117 @@ describe('createAgentHost model choice', () => {
       ok: true,
       model: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
     });
+
+    // 5. Bot 单独选本机 CLI 时，即使角色本身不是 CLI，groupModel 仍改用 API 模型并带 groupFallback
+    providers = [disabled, anthropic, openai];
+    expect(
+      await cliEnv.host.botModelFor({
+        roleId: 'worker',
+        model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
+        group: true,
+      })
+    ).toEqual({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
+    });
+  });
+
+  it('botModelFor 优先级为 bot.model > 角色 > 默认；bot.model 不可用时退回并带 warning；checkModel 按相同口径校验', async () => {
+    const brokenRole: Role = {
+      ...tester,
+      id: 'broken-role',
+      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
+    };
+    const env = modelEnv({
+      roles: {
+        get: async (id) =>
+          getBuiltinRole(id) ?? [tester, architect, brokenRole].find((role) => role.id === id),
+        list: async () => [...BUILTIN_ROLES, tester, architect, brokenRole],
+      },
+    });
+
+    // 1. bot.model 覆盖角色模型，source 为 'bot'
+    expect(
+      await env.host.botModelFor({
+        roleId: 'architect',
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+      })
+    ).toEqual({
+      ok: true,
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'low',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'low',
+      },
+    });
+
+    // 2. bot.model 停用/不存在时：退回角色模型并带 warning
+    const fallbackToRole = await env.host.botModelFor({
+      roleId: 'architect',
+      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
+    });
+    expect(fallbackToRole).toMatchObject({
+      ok: true,
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-haiku-5-5',
+        modelName: 'Claude Haiku 5.5',
+        thinking: 'off',
+      },
+      source: 'role',
+    });
+    expect(fallbackToRole.ok && fallbackToRole.warning).toContain('Claude Haiku 5.5');
+
+    // 3. 角色也没模型或角色模型也坏了：继续退回默认模型并带 warning，不阻断 Bot 建会话
+    const fallbackToDefault = await env.host.botModelFor({
+      roleId: 'broken-role',
+      model: { providerId: 'missing', modelId: 'deleted-model' },
+    });
+    expect(fallbackToDefault).toMatchObject({
+      ok: true,
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      source: 'default',
+    });
+    expect(fallbackToDefault.ok && fallbackToDefault.warning).toContain('missing/deleted-model');
+    expect(fallbackToDefault.ok && fallbackToDefault.warning).toContain('Claude Sonnet 5.5');
+
+    // 4. checkModel：真实可用模型放行，不存在或思考档位不支持时拒绝
+    expect(
+      await env.host.checkModel({ providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' })
+    ).toEqual({
+      ok: true,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+    });
+    expect(
+      await env.host.checkModel({ providerId: 'old-openai', modelId: 'gpt-5.5' })
+    ).toMatchObject({ ok: false });
+    expect(
+      await env.host.checkModel({ providerId: 'openai', modelId: 'gpt-5.5', thinking: 'max' })
+    ).toMatchObject({ ok: false });
   });
 });
 

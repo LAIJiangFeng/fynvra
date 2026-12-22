@@ -134,6 +134,29 @@ describe('bots IPC', () => {
       id: 'bot-1',
       groups: false,
     });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'bot-1',
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'bot-1',
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+    });
+    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+      id: 'bot-1',
+      model: null,
+    });
+    expect(service.update).toHaveBeenCalledWith({
+      id: 'bot-1',
+      model: null,
+    });
+    service.update.mockResolvedValueOnce({ ok: false, error: '模型不存在' } as never);
+    expect(
+      await invoke(IPC_CHANNELS.BOTS_UPDATE, {
+        id: 'bot-1',
+        model: { providerId: 'missing', modelId: 'nope' },
+      })
+    ).toEqual({ ok: false, error: '模型不存在' });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
     await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1' });
@@ -202,6 +225,39 @@ describe('bots IPC', () => {
         modelId: 'gpt-5.5',
       },
       source: 'default',
+    });
+
+    service.modelInfo.mockResolvedValueOnce({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'bot',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
     });
 
     service.modelInfo.mockResolvedValueOnce({
@@ -314,6 +370,16 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: 'openai/gpt-5.5' }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: { providerId: '', modelId: 'gpt-5.5' } }],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'ultra' } },
+      ],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', extra: 1 } },
+      ],
       [
         IPC_CHANNELS.BOTS_UPDATE,
         {

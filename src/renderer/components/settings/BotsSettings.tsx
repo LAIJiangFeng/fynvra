@@ -1,5 +1,6 @@
-import { type Bot, thinkingLevelName } from '@fynvra/core';
+import type { Bot } from '@fynvra/core';
 import type { BotModelInfo } from '@shared/types/bots';
+import type { ModelProviderOption, SessionModelRef } from '@shared/types/chat';
 import { botMemoryScopeId } from '@shared/types/memory';
 import {
   Bot as BotIcon,
@@ -19,6 +20,11 @@ import { BotDialog } from '@/components/bots/BotDialog';
 import { BotGroupsPanel, ConnectorStatusButton } from '@/components/bots/BotGroupsPanel';
 import { BotSchedulesPanel } from '@/components/bots/BotSchedulesPanel';
 import { notifyBot } from '@/components/bots/notify';
+import {
+  ModelSelect,
+  ThinkingLevelPicker,
+  ThinkingSourceBadge,
+} from '@/components/chat/ModelPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -33,10 +39,13 @@ import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { callBots, confirmRemoveBot, useBotsStore } from '@/stores/bots';
+import { useProvidersStore } from '@/stores/providers';
 import { useRolesStore } from '@/stores/roles';
+import { chooseModel, findModel } from '@/stores/sessions/modelChoice';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { EmptyState, InlineMessage, SettingsCard, SettingsRow } from './common';
 import { MemorySettings } from './MemorySettings';
+import { withAgyModelOptions, withPiUltraModelOptions } from './roleModel';
 import { useSettingsViewStore } from './settingsViewStore';
 
 type BotTab = 'basic' | 'groups' | 'schedules' | 'memory';
@@ -72,6 +81,10 @@ export function BotsSettings() {
   const rolesLoaded = useRolesStore((state) => state.loaded);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const openIn = useWorkspacesStore((state) => state.openIn);
+  const rawModelOptions = useProvidersStore((state) => state.modelOptions?.options ?? null);
+  const agy = useProvidersStore((state) => state.agy);
+  const piUltra = useProvidersStore((state) => state.piUltra);
+  const loadModelOptions = useProvidersStore((state) => state.loadModelOptions);
   const t = useT();
   const groupsSwitchId = useId();
 
@@ -92,14 +105,21 @@ export function BotsSettings() {
   const selectedRoleModel = selectedBot
     ? roles.find((role) => role.id === selectedBot.roleId)?.model
     : undefined;
+  const providerModels =
+    withPiUltraModelOptions(withAgyModelOptions(rawModelOptions, agy), piUltra) ?? [];
   const modelRefreshKey = selectedBot
-    ? `${selectedBot.id}:${selectedBot.roleId}:${selectedRoleModel?.providerId ?? ''}:${selectedRoleModel?.modelId ?? ''}:${selectedRoleModel?.thinking ?? ''}`
+    ? `${selectedBot.id}:${selectedBot.roleId}:${selectedBot.groups === true}:${selectedBot.model?.providerId ?? ''}:${selectedBot.model?.modelId ?? ''}:${selectedBot.model?.thinking ?? ''}:${selectedBot.model?.fastMode === true}:${selectedRoleModel?.providerId ?? ''}:${selectedRoleModel?.modelId ?? ''}:${selectedRoleModel?.thinking ?? ''}`
     : '';
 
   // 停在「群聊」页签时若关闭群聊开关或切到未开群聊的 Bot，自动退回「基本」页签
   useEffect(() => {
     if (tab === 'groups' && !hasGroupsTab) setTab('basic');
   }, [tab, hasGroupsTab]);
+
+  // 停在「基本」页签时拉取可用模型列表（与新建会话弹层同源）
+  useEffect(() => {
+    if (activeTab === 'basic') void loadModelOptions();
+  }, [activeTab, loadModelOptions]);
 
   // 每次打开「基本」页签、切换 Bot 或其角色模型变化时重新查询当前生效模型
   useEffect(() => {
@@ -305,8 +325,9 @@ export function BotsSettings() {
                       control={<span className="text-sm">{selectedMeta.roleLabel}</span>}
                     />
                     <BotModelRow
-                      botId={selectedBot.id}
-                      roleId={selectedBot.roleId}
+                      bot={selectedBot}
+                      roleModel={selectedRoleModel}
+                      providers={providerModels}
                       modelState={modelState}
                     />
                     <FolderSettingsRow
@@ -379,77 +400,153 @@ export function BotsSettings() {
   );
 }
 
-/** 模型展示行：显示当前解析到的模型及来源标记（或警告），行尾提供跳转到角色页修改 */
+/** 计算下拉首项「跟随角色（当前/默认：X）」的展示文案 */
+function resolveFollowRoleLabel(
+  current: BotModelState | null,
+  roleModel: SessionModelRef | undefined,
+  providers: readonly ModelProviderOption[],
+  t: T
+): string {
+  if (current?.status === 'ready' && current.info.source !== 'bot') {
+    const name = current.info.model.modelName?.trim() || current.info.model.modelId;
+    return t(
+      current.info.source === 'role'
+        ? 'bots.settings.followRoleCurrent'
+        : 'bots.settings.followRoleDefault',
+      { model: name }
+    );
+  }
+  if (roleModel) {
+    const roleFound = findModel(providers, roleModel);
+    const name = roleFound?.model.name ?? roleModel.modelId;
+    return t('bots.settings.followRoleCurrent', { model: name });
+  }
+  const firstDefault = providers.find((provider) => provider.models.length > 0)?.models[0];
+  return firstDefault
+    ? t('bots.settings.followRoleDefault', { model: firstDefault.name })
+    : t('bots.settings.followRole');
+}
+
+/** 模型设置行：首项「跟随角色」，其后列出可用模型；支持思考档位时旁置档位选择，行下展示不可用警告与群回退灰字 */
 function BotModelRow({
-  botId,
-  roleId,
+  bot,
+  roleModel,
+  providers,
   modelState,
 }: {
-  botId: string;
-  roleId: string;
+  bot: Bot;
+  roleModel: SessionModelRef | undefined;
+  providers: readonly ModelProviderOption[];
   modelState: BotModelState | null;
 }) {
   const t = useT();
-  const current = modelState?.botId === botId ? modelState : null;
+  const selectId = useId();
+  const [pending, setPending] = useState<{ botId: string; model: SessionModelRef | null } | null>(
+    null
+  );
+  const current = modelState?.botId === bot.id ? modelState : null;
+  const activePending = pending?.botId === bot.id ? pending : null;
+  const saving = activePending !== null;
+  const displayedModel = activePending ? (activePending.model ?? undefined) : bot.model;
+  const selectedFound = displayedModel ? findModel(providers, displayedModel) : undefined;
+  const followLabel = resolveFollowRoleLabel(current, roleModel, providers, t);
+  const unavailableLabel =
+    displayedModel && !selectedFound
+      ? t('bots.settings.unavailableModel', {
+          model:
+            current?.status === 'ready' && current.info.source === 'bot'
+              ? current.info.model.modelName?.trim() || current.info.model.modelId
+              : `${displayedModel.providerId}/${displayedModel.modelId}`,
+        })
+      : undefined;
 
-  let valueNode: React.ReactNode;
-  if (!current || current.status === 'loading') {
-    valueNode = <span className="text-muted-foreground text-xs">{t('common.loading')}</span>;
-  } else if (current.status === 'error') {
-    valueNode = (
-      <span
-        className="flex min-w-0 max-w-xs items-center gap-1 text-amber-600 text-xs dark:text-amber-400"
-        title={current.error}
-      >
-        <TriangleAlert className="size-3.5 shrink-0" />
-        <span className="truncate">{current.error}</span>
-      </span>
-    );
-  } else {
-    const { info } = current;
-    const displayName = info.model.modelName?.trim() || info.model.modelId;
-    valueNode = (
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span
-          className="max-w-xs truncate text-sm"
-          title={`${info.model.providerId}/${info.model.modelId}`}
-        >
-          {displayName}
-        </span>
-        {info.model.thinking && (
-          <span className="shrink-0 text-muted-foreground text-xs">
-            {thinkingLevelName(info.model.thinking)}
-          </span>
-        )}
-        <Badge
-          variant="outline"
-          title={info.source === 'default' ? t('bots.settings.modelDefaultHint') : undefined}
-          className="shrink-0 px-1.5 py-0 font-normal text-[11px]"
-        >
-          {t(info.source === 'role' ? 'bots.settings.modelFromRole' : 'bots.settings.modelDefault')}
-        </Badge>
-      </span>
-    );
-  }
+  const saveModel = async (next: SessionModelRef | null) => {
+    if (saving) return;
+    setPending({ botId: bot.id, model: next });
+    try {
+      const result = await callBots((api) => api.update({ id: bot.id, model: next }));
+      if (!result.ok) {
+        notifyBot('error', t('bots.actionFailed'), result.error);
+        return;
+      }
+      await useBotsStore.getState().refresh();
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const warningText =
+    current?.status === 'error'
+      ? current.error
+      : current?.status === 'ready'
+        ? current.info.warning
+        : undefined;
+  const groupFallbackText =
+    bot.groups === true &&
+    current?.status === 'ready' &&
+    current.info.groupFallback &&
+    current.info.groupModel
+      ? t('bots.settings.groupModelFallback', {
+          model: current.info.groupModel.modelName?.trim() || current.info.groupModel.modelId,
+        })
+      : undefined;
 
   return (
     <SettingsRow
       label={t('bots.settings.model')}
+      htmlFor={selectId}
       control={
-        <div className="flex min-w-0 items-center justify-end gap-2">
-          {valueNode}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 shrink-0 px-2.5 text-xs"
-            onClick={() => useSettingsViewStore.getState().showRole(roleId)}
-          >
-            {t('bots.settings.editModel')}
-          </Button>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="w-60 shrink-0">
+            <ModelSelect
+              id={selectId}
+              providers={providers}
+              value={displayedModel}
+              followOption={{
+                label: followLabel,
+                onSelect: () => {
+                  if (displayedModel !== undefined) void saveModel(null);
+                },
+              }}
+              unavailableLabel={unavailableLabel}
+              disabled={saving}
+              onChange={(found) =>
+                void saveModel(
+                  chooseModel(found, displayedModel?.thinking, displayedModel?.fastMode)
+                )
+              }
+            />
+          </div>
+          {displayedModel && selectedFound && selectedFound.model.thinkingLevels.length > 0 && (
+            <div className="flex w-44 shrink-0 items-center gap-1.5">
+              <ThinkingLevelPicker
+                levels={selectedFound.model.thinkingLevels}
+                value={displayedModel.thinking}
+                disabled={saving}
+                onChange={(level) =>
+                  void saveModel(chooseModel(selectedFound, level, displayedModel.fastMode))
+                }
+              />
+              <ThinkingSourceBadge source={selectedFound.model.source} />
+            </div>
+          )}
         </div>
       }
-    />
+    >
+      {(warningText || groupFallbackText) && (
+        <>
+          {warningText && (
+            <p className="flex items-center gap-1.5 text-amber-600 text-xs dark:text-amber-400">
+              <TriangleAlert className="size-3.5 shrink-0" />
+              <span>{warningText}</span>
+            </p>
+          )}
+          {groupFallbackText && (
+            <p className="text-muted-foreground text-xs">{groupFallbackText}</p>
+          )}
+        </>
+      )}
+    </SettingsRow>
   );
 }
 
