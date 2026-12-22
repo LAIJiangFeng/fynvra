@@ -25,7 +25,10 @@ export const UNATTENDED_SCHEDULE_NOTICE =
 
 export interface BotSchedulerDeps {
   store: BotStore;
-  agentHost: Pick<AgentHostService, 'prompt' | 'get' | 'observe' | 'abort' | 'setUnattended'>;
+  agentHost: Pick<
+    AgentHostService,
+    'prompt' | 'get' | 'observe' | 'abort' | 'setUnattended' | 'isSessionBusy'
+  >;
   /** 为 Bot 新建桌面会话（带固定标题） */
   createSession(botId: string, title: string): Promise<IpcResult<{ session: SessionSummary }>>;
   knownSecrets(): Promise<readonly string[]>;

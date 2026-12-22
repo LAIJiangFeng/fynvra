@@ -288,8 +288,7 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const approvalMode = session?.approvalMode;
   const profile = session?.profile;
   const planMode = session?.planMode === true;
-  // 小助理的群会话桌面端只读（Main 也会拒绝发送）
-  const groupReadOnly = isGroupSession(session);
+  const groupSession = isGroupSession(session);
   const roles = useRoles();
   const bots = useBotsStore((state) => state.view?.bots);
   const messages = useSessionsStore(selectMessagesOf(sessionId));
@@ -409,14 +408,16 @@ export function Composer({ sessionId }: { sessionId: string }) {
     draft.length < suggestion.text.length &&
     suggestion.text.startsWith(draft);
   const ghostSuffix = ghostVisible && suggestion ? suggestion.text.slice(draft.length) : '';
-  // 占位提示按角色（主 agent / 其他）与计划模式说明能做什么并举一例，不进草稿、不影响发送；
+  // 占位提示按群会话 / 角色（主 agent / 其他）与计划模式说明能做什么并举一例，不进草稿、不影响发送；
   // 会话记录还没读到时用通用文案
   const placeholder =
     session === undefined
       ? t('chat.placeholder')
-      : orchestrator
-        ? t(planMode ? 'chat.placeholderOrchestratorPlan' : 'chat.placeholderOrchestrator')
-        : t(planMode ? 'chat.placeholderOtherRolePlan' : 'chat.placeholderOtherRole');
+      : groupSession
+        ? t('bots.groupPlaceholder')
+        : orchestrator
+          ? t(planMode ? 'chat.placeholderOrchestratorPlan' : 'chat.placeholderOrchestrator')
+          : t(planMode ? 'chat.placeholderOtherRolePlan' : 'chat.placeholderOtherRole');
   // While running the message is queued (sent when the turn settles) instead of being refused
   const canSend = draft.trim().length > 0 || images.length > 0 || files.length > 0;
   const submit = () => {
@@ -678,8 +679,10 @@ export function Composer({ sessionId }: { sessionId: string }) {
     }
     if (matchAction(event, 'cycle-approval')) {
       event.preventDefault();
-      // 档位会话的审批由档位规则决定，快捷键不切换
-      if (approvalMode && !profile) void setApprovalMode(sessionId, nextApprovalMode(approvalMode));
+      // 已停用的旧分诊 / 值班会话审批固定，快捷键不切换；群会话与普通会话一样可切换
+      if (approvalMode && !isLegacySessionProfile(profile)) {
+        void setApprovalMode(sessionId, nextApprovalMode(approvalMode));
+      }
       return;
     }
     // 排队非空时在第一行按 ↑：撤回全部排队消息到输入框（对应 Claude Code 的 Up），队列为空时照旧翻历史
@@ -793,14 +796,14 @@ export function Composer({ sessionId }: { sessionId: string }) {
 
   const hasQueue = queue.length > 0;
 
-  if (groupReadOnly || isLegacySessionProfile(profile)) {
+  if (isLegacySessionProfile(profile)) {
     return (
       <GroupReadOnlyComposer
         busy={busy}
         stopping={stopping}
         onStop={() => void abort()}
         // 旧的分诊 / 值班会话已停用：只能查看（Main 也会拒绝发送）
-        message={groupReadOnly ? undefined : t('chat.legacyProfileReadOnly')}
+        message={t('chat.legacyProfileReadOnly')}
       />
     );
   }

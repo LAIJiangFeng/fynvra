@@ -297,6 +297,32 @@ describe('createSessionStore', () => {
     expect(second.get('session-1')).toEqual(session({ autoTitle: true }));
   });
 
+  it('modelPinned 只认字面量 true，不进 IPC 视图，可清除并持久化', () => {
+    const parsed = parseSessionsFile({
+      sessions: [
+        session({ id: 'pinned', modelPinned: true }),
+        { ...session({ id: 'str' }), modelPinned: 'yes' },
+        { ...session({ id: 'false-val' }), modelPinned: false },
+        { ...session({ id: 'num' }), modelPinned: 1 },
+      ],
+    });
+    expect(parsed.map((item) => item.modelPinned)).toEqual([true, undefined, undefined, undefined]);
+    expect(parsed[1]).not.toHaveProperty('modelPinned');
+
+    const store = createSessionStore({ filePath });
+    store.put(session({ id: 'group-1' }));
+    store.update('group-1', { modelPinned: true });
+    expect(store.get('group-1')?.modelPinned).toBe(true);
+    expect(store.list('ws-1')[0]).not.toHaveProperty('modelPinned');
+    expect(store.flush()).toBe(true);
+    expect(createSessionStore({ filePath }).get('group-1')?.modelPinned).toBe(true);
+
+    store.update('group-1', { modelPinned: false });
+    expect(store.get('group-1')).not.toHaveProperty('modelPinned');
+    expect(store.flush()).toBe(true);
+    expect(createSessionStore({ filePath }).get('group-1')).not.toHaveProperty('modelPinned');
+  });
+
   it('重启后群会话（group 档位）保留档位与角色自己的审批档位，渠道档位仍规范成 supervised', () => {
     const first = createSessionStore({ filePath });
     const group = session({

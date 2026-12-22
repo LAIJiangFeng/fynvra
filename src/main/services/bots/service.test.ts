@@ -70,7 +70,7 @@ function setup(
     normalizeAvatarImage?: (dataUrl: string) => string | null;
   } = {}
 ) {
-  const sessions: (SessionSummary & { bot?: SessionBotRef })[] = [];
+  const sessions: (SessionSummary & { bot?: SessionBotRef; modelPinned?: boolean })[] = [];
   const observers = new Set<SessionObserver>();
   const rounds: PendingRound[] = [];
   const workspaces = new Map<string, Workspace>([
@@ -191,6 +191,10 @@ function setup(
       return { ok: true as const };
     }),
     get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+    isSessionBusy: vi.fn((id: string) => {
+      const status = sessions.find((item) => item.id === id)?.status;
+      return status === 'running' || status === 'waiting-approval';
+    }),
     /** Bot 服务直接投递群消息，不应调用单次文本补全 */
     completeText: vi.fn(
       async (_input: {
@@ -1619,6 +1623,10 @@ describe('独立 Bot（私有工作区）', () => {
         return { ok: true as const, session };
       }),
       get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+      isSessionBusy: vi.fn((id: string) => {
+        const status = sessions.find((item) => item.id === id)?.status;
+        return status === 'running' || status === 'waiting-approval';
+      }),
       botModelFor: vi.fn(async () => ({
         ok: true as const,
         model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
@@ -2379,6 +2387,10 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         return { ok: true as const, session };
       }),
       get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+      isSessionBusy: vi.fn((id: string) => {
+        const status = sessions.find((item) => item.id === id)?.status;
+        return status === 'running' || status === 'waiting-approval';
+      }),
       prompt: vi.fn(async (sessionId: string, text: string) => {
         rounds.push({ sessionId, text });
         queueMicrotask(() => {
@@ -2624,6 +2636,85 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     expect(desk.ok).toBe(true);
     expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
     expect(t.agentHost.completeText).not.toHaveBeenCalled();
+
+    // 6. 群会话带 modelPinned 时不调用 setModel，保留用户手动选的模型；清除后重新同步
+    groupSession.model = { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' };
+    groupSession.modelPinned = true;
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
+      source: 'bot',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-pinned' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(5));
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
+    expect(groupSession.model).toEqual({
+      providerId: 'agy-cli',
+      modelId: 'gemini-4-neon',
+      thinking: 'high',
+    });
+
+    delete groupSession.modelPinned;
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
+      source: 'bot',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-unpinned' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(6));
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(2);
+    expect(groupSession.model).toEqual({
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      fastMode: true,
+    });
+  });
+
+  it('群轮次进行中 isChatRoundActive 为 true，正常结束和失败后为 false；会话有在途 prompt 时先等待不投递', async () => {
+    const t = setup();
+    await ready(t);
+
+    // 1. 正常轮次：进行中为 true，完成后为 false
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-ok' }), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(1));
+    const groupId = t.rounds[0]?.sessionId ?? '';
+    expect(t.service.isChatRoundActive(groupId)).toBe(true);
+    t.rounds[0]?.reply('done');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(t.service.isChatRoundActive(groupId)).toBe(false);
+
+    // 2. 失败轮次：进行中为 true，失败后也清理为 false
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-fail' }), '/data');
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(2));
+    expect(t.service.isChatRoundActive(groupId)).toBe(true);
+    t.rounds[1]?.fail();
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.service.isChatRoundActive(groupId)).toBe(false);
+
+    // 3. 桌面 prompt 在途（isSessionBusy 为 true，但状态仍是 idle）：群消息先等不投递，等待期间不算群轮次
+    let inFlightDesktopPrompt = true;
+    t.agentHost.isSessionBusy.mockImplementation((id: string) => {
+      if (id === groupId && inFlightDesktopPrompt) return true;
+      const status = t.sessions.find((item) => item.id === id)?.status;
+      return status === 'running' || status === 'waiting-approval';
+    });
+    const groupSession = t.sessions.find((item) => item.id === groupId);
+    expect(groupSession?.status).toBe('idle');
+
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-after-desk' }), '/data');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(t.agentHost.prompt).toHaveBeenCalledTimes(2);
+    expect(t.service.isChatRoundActive(groupId)).toBe(false);
+
+    // 桌面在途 prompt 结束并发出结算：群消息随即开始并标记 isChatRoundActive
+    inFlightDesktopPrompt = false;
+    t.emitEvent(groupId, { type: 'agent_settled', aborted: false });
+    await vi.waitFor(() => expect(t.rounds).toHaveLength(3));
+    expect(t.service.isChatRoundActive(groupId)).toBe(true);
+    t.rounds[2]?.reply('after desktop');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(replyText(t, 2)).toBe('【小助理】after desktop');
+    expect(t.service.isChatRoundActive(groupId)).toBe(false);
   });
 
   it('群消息直接投递给会话（含本机 CLI 模型），不调用 completeText', async () => {
