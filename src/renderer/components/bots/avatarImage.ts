@@ -31,31 +31,20 @@ export function cropAvatarImageToDataUrl(
   return isBotAvatarDataUrl(dataUrl) ? dataUrl : null;
 }
 
-function loadImageFromFile(file: File): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('load failed'));
-    };
-    image.src = url;
-  });
-}
-
 /** 读取并裁剪本地图片文件为 256×256 PNG data URL */
 export async function readBotAvatarFile(file: File): Promise<ReadAvatarImageResult> {
   if (file.size > MAX_BOT_AVATAR_FILE_BYTES) {
     return { ok: false, reason: 'too-large' };
   }
   try {
-    const image = await loadImageFromFile(file);
-    const dataUrl = cropAvatarImageToDataUrl(image, image.naturalWidth, image.naturalHeight);
-    return dataUrl ? { ok: true, dataUrl } : { ok: false, reason: 'unreadable' };
+    // CSP 的 img-src 不放行 blob:，所以不能用 createObjectURL
+    const bitmap = await createImageBitmap(file);
+    try {
+      const dataUrl = cropAvatarImageToDataUrl(bitmap, bitmap.width, bitmap.height);
+      return dataUrl ? { ok: true, dataUrl } : { ok: false, reason: 'unreadable' };
+    } finally {
+      bitmap.close();
+    }
   } catch {
     return { ok: false, reason: 'unreadable' };
   }
