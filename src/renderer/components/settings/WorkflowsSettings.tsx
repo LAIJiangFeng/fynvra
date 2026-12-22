@@ -12,7 +12,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useT } from '@/i18n/I18nProvider';
-import { EmptyState, InlineMessage, SettingsCard, SettingsSection } from './common';
+import { EmptyState, InlineMessage, SettingsSection } from './common';
+import { PluginCard, PluginGrid } from './PluginCard';
 import {
   templateWorkflow,
   WORKFLOW_TEMPLATES,
@@ -63,6 +64,11 @@ export function WorkflowsSettings() {
   }, [refresh]);
 
   const takenIds = workflows.map((workflow) => workflow.id);
+
+  const openEdit = (id: string) => {
+    setStatus(null);
+    setEditing({ kind: 'existing', id });
+  };
 
   const openDraft = (template: WorkflowTemplate) => {
     drafts.current += 1;
@@ -166,56 +172,52 @@ export function WorkflowsSettings() {
         </EmptyState>
       ) : (
         workflows.length > 0 && (
-          <SettingsCard>
-            <ul className="divide-y">
-              {workflows.map((workflow) => (
-                <li key={workflow.id} className="flex items-start gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <span className="font-medium text-sm">{workflow.name}</span>
-                    {workflow.description && (
-                      <p className="line-clamp-2 text-muted-foreground text-xs">
-                        {workflow.description}
-                      </p>
-                    )}
-                    <p
-                      className="truncate text-muted-foreground text-xs"
-                      title={summarizeWorkflow(workflow.steps)}
+          <PluginGrid>
+            {workflows.map((workflow) => (
+              <PluginCard
+                key={workflow.id}
+                icon={WorkflowIcon}
+                name={workflow.name}
+                description={workflow.description}
+                extra={
+                  <p className="line-clamp-2 text-muted-foreground text-xs">
+                    {summarizeWorkflow(workflow.steps)}
+                  </p>
+                }
+                author={
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {t('settings.workflows.nodeCount', { count: workflow.steps.length })}
+                  </span>
+                }
+                actions={
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('common.editItem', { name: workflow.name })}
+                      title={t('common.edit')}
+                      onClick={() => openEdit(workflow.id)}
                     >
-                      <span className="tabular-nums">
-                        {t('settings.workflows.nodeCount', { count: workflow.steps.length })}
-                      </span>
-                      {' · '}
-                      {summarizeWorkflow(workflow.steps)}
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('common.editItem', { name: workflow.name })}
-                    title={t('common.edit')}
-                    onClick={() => {
-                      setStatus(null);
-                      setEditing({ kind: 'existing', id: workflow.id });
-                    }}
-                  >
-                    <Pencil />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('common.deleteItem', { name: workflow.name })}
-                    title={t('common.delete')}
-                    onClick={() => {
-                      setRemoveError(null);
-                      setRemoving(workflow);
-                    }}
-                  >
-                    <Trash2 />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </SettingsCard>
+                      <Pencil />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('common.deleteItem', { name: workflow.name })}
+                      title={t('common.delete')}
+                      onClick={() => {
+                        setRemoveError(null);
+                        setRemoving(workflow);
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </>
+                }
+                onOpen={() => openEdit(workflow.id)}
+              />
+            ))}
+          </PluginGrid>
         )
       )}
 

@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils';
 import { PluginSourceIcon } from './PluginSourceIcon';
 import type { PluginSourceIconKind } from './pluginSource';
 
-/** 插件卡片网格：宽屏三列，窄屏自动两列、一列（「已安装」与「市场」共用） */
+/** 卡片网格：宽屏三列，窄屏自动两列、一列（插件「已安装」与「市场」、角色市场、工作流列表共用） */
 export function PluginGrid({ children }: { children: ReactNode }) {
   return (
     <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
@@ -84,7 +84,7 @@ export function PluginHeader({
 }
 
 /**
- * 通用插件卡片（只负责展示）：图标 + 名字 + 徽标、两行简介、附加区、分隔线和底部（作者 / 操作）。
+ * 通用卡片（只负责展示，插件页、角色市场与工作流列表共用）：图标 + 名字 + 徽标、两行简介、附加区、分隔线和底部（作者 / 操作）。
  * 传了 onOpen 时整张卡可点：用一个铺满卡片的透明 button 实现（不把开关、菜单嵌进 button 里），
  * 底部操作区叠在它上面并阻止冒泡，不会误触打开。
  */

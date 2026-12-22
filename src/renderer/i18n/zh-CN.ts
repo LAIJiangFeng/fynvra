@@ -1287,7 +1287,6 @@ export const zhCN = {
         revokedBadge: '已撤回',
         revoked: '已装的版本已被撤回：{reason}',
         updateAvailable: '有新版本',
-        readme: '使用说明',
         readmeLoading: '正在读取使用说明…',
         installTitle: '安装「{name}」{version}',
         updateTitle: '更新「{name}」{from} → {version}',
