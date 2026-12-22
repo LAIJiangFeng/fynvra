@@ -14,9 +14,24 @@ import {
   parseBotAvatar,
   parseBotScheduleDeliver,
   parseBotScheduleWhen,
+  type ThinkingLevel,
 } from '@fynvra/core';
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
+
+/** Bot 解析到的模型来源：role 为角色配置，default 为模型服务里排第一的可用模型 */
+export type BotModelSource = 'role' | 'default';
+
+/** `bots:model-info` 返回的模型信息（不含密钥） */
+export interface BotModelInfo {
+  providerId: string;
+  modelId: string;
+  /** 设置里配置的模型显示名（有的话带上） */
+  modelName?: string;
+  thinking?: ThinkingLevel;
+  fastMode?: boolean;
+  source: BotModelSource;
+}
 
 /** 连接器经 bots.status 上报的错误文本上限 */
 export const MAX_BOT_STATUS_ERROR_CHARS = 500;

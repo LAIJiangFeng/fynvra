@@ -3335,6 +3335,104 @@ describe('createAgentHost model choice', () => {
         'model "gpt-5.5" is ambiguous; use providerId/modelId: openai/gpt-5.5, openai-2/gpt-5.5',
     });
   });
+
+  it('botModelFor 与 create 选用一致的模型并带显示名与来源；Bot 会话创建和切模型都不写 lastModels，普通会话照旧写', async () => {
+    const env = modelEnv();
+
+    // 1. 角色配了模型（architect: anthropic/claude-haiku-5-5, thinking: off）→ source 为 'role'
+    const roleModel = await env.host.botModelFor('architect');
+    expect(roleModel).toEqual({
+      ok: true,
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-5-5',
+      modelName: 'Claude Haiku 5.5',
+      thinking: 'off',
+      source: 'role',
+    });
+    const botFromRole = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'architect',
+      bot: { id: 'bot-arch' },
+    });
+    if (!botFromRole.ok) throw new Error(botFromRole.error);
+    expect(botFromRole.session.model).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-5-5',
+      thinking: 'off',
+    });
+    // Bot 会话创建不写 lastModels
+    expect(env.remembered).toEqual([]);
+
+    // 2. 角色没配模型（worker）→ 回落到第一个可用服务模型，source 为 'default'
+    const defaultModel = await env.host.botModelFor('worker');
+    expect(defaultModel).toEqual({
+      ok: true,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+      modelName: 'Claude Sonnet 5.5',
+      source: 'default',
+    });
+    const botFromDefault = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      bot: { id: 'bot-group', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    if (!botFromDefault.ok) throw new Error(botFromDefault.error);
+    expect(botFromDefault.session.model).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+    });
+    expect(env.remembered).toEqual([]);
+
+    // 3. Bot 会话切模型（桌面与群会话）也不写 lastModels
+    expect(
+      await env.host.setModel({
+        sessionId: botFromRole.session.id,
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+      })
+    ).toMatchObject({ ok: true });
+    expect(
+      await env.host.setModel({
+        sessionId: botFromDefault.session.id,
+        model: { providerId: 'openai', modelId: 'gpt-5.5' },
+      })
+    ).toMatchObject({ ok: true });
+    expect(env.remembered).toEqual([]);
+
+    // 4. 普通会话（无 bot）创建与切模型照旧写 lastModels
+    const normal = await env.host.create({ workspaceId: 'ws-1', roleId: 'worker' });
+    if (!normal.ok) throw new Error(normal.error);
+    expect(env.remembered).toEqual([
+      ['ws-1', { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' }],
+    ]);
+    expect(
+      await env.host.setModel({
+        sessionId: normal.session.id,
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+      })
+    ).toMatchObject({ ok: true });
+    expect(env.remembered).toEqual([
+      ['ws-1', { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' }],
+      ['ws-1', { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' }],
+    ]);
+
+    // 5. 角色配置的模型服务不可用时返回可读错误
+    const brokenRole: Role = {
+      ...tester,
+      id: 'broken-role',
+      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
+    };
+    const brokenEnv = modelEnv({
+      roles: {
+        get: async (id) => (id === brokenRole.id ? brokenRole : getBuiltinRole(id)),
+        list: async () => [...BUILTIN_ROLES, brokenRole],
+      },
+    });
+    expect(await brokenEnv.host.botModelFor('broken-role')).toEqual({
+      ok: false,
+      error: expect.stringContaining('Old'),
+    });
+  });
 });
 
 describe('createAgentHost approval mode', () => {

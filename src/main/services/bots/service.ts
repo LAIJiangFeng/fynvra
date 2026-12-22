@@ -22,13 +22,14 @@ import type {
   BotChatBotInput,
   BotChatRefInput,
   BotCreateInput,
+  BotModelInfo,
   BotsView,
   BotUpdateInput,
   BotWorkDirInfo,
   ChooseBotWorkDirResult,
 } from '@shared/types/bots';
 import { MAX_BOT_STATUS_ERROR_CHARS } from '@shared/types/bots';
-import type { ChatImage, SessionSummary } from '@shared/types/chat';
+import type { ChatImage, SessionModelRef, SessionSummary } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
 import type { Workspace } from '@shared/types/workspace';
 import { translate } from '../../i18n';
@@ -46,7 +47,7 @@ import {
   precheckPrompt,
 } from './precheck';
 import { cleanLabel, formatChatMessage, withAttachmentBlocks } from './prompt';
-import { filterBotOutbound, runBotRound } from './runtime';
+import { filterBotOutbound, runBotRound, waitBotSessionIdle } from './runtime';
 import type { BotStore } from './store';
 
 /** 群消息排队等待处理的数量上限（不含正在处理的那条） */
@@ -71,7 +72,10 @@ export interface BotServiceDeps {
   folderFs?: BotFolderFs;
   /** 工作文件夹选择器（测试可注入假实现） */
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
-  agentHost: Pick<AgentHostService, 'create' | 'prompt' | 'get' | 'observe' | 'completeText'>;
+  agentHost: Pick<
+    AgentHostService,
+    'create' | 'prompt' | 'get' | 'observe' | 'completeText' | 'botModelFor' | 'setModel'
+  >;
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
   workspaces: {
@@ -112,6 +116,8 @@ export interface BotService {
   load(): Promise<void>;
   get(id: string): Promise<Bot | undefined>;
   view(): Promise<BotsView>;
+  /** 查询指定 Bot 当前解析到的模型与来源（跟随角色或服务默认） */
+  modelInfo(id: string): Promise<IpcResult<BotModelInfo>>;
   /** 选目录并校验后更换 Bot 工作文件夹：命中可见项目则改绑，否则就地迁移唯一私有工作区路径 */
   chooseWorkDir(
     id: string,
@@ -495,6 +501,52 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return session ? { ok: true as const, session } : createSession(bot, target, undefined, title);
   }
 
+  /** 判断会话当前模型与目标模型是否一致（比对 providerId、modelId、thinking、fastMode） */
+  function sameSessionModel(current: SessionModelRef | undefined, next: SessionModelRef): boolean {
+    return (
+      current !== undefined &&
+      current.providerId === next.providerId &&
+      current.modelId === next.modelId &&
+      current.thinking === next.thinking &&
+      (current.fastMode === true) === (next.fastMode === true)
+    );
+  }
+
+  /**
+   * 群会话投递前同步模型：按 Bot 当前角色重新计算目标模型，与会话当前模型不一致时切换到新模型；
+   * 计算或切换失败只记日志，继续用当前模型处理，不卡住队列。只作用于带 bot.chat 的群会话。
+   */
+  async function syncGroupSessionModel(sessionId: string, roleId: string): Promise<void> {
+    const session = agentHost.get(sessionId);
+    if (!session?.bot?.chat) return;
+    let targetModel: IpcResult<BotModelInfo>;
+    try {
+      targetModel = await agentHost.botModelFor(roleId);
+    } catch (error) {
+      log(`群会话 ${sessionId} 获取 Bot 模型失败：${errorMessage(error)}`);
+      return;
+    }
+    if (!targetModel.ok) {
+      log(`群会话 ${sessionId} 获取 Bot 模型失败：${targetModel.error}`);
+      return;
+    }
+    const next: SessionModelRef = {
+      providerId: targetModel.providerId,
+      modelId: targetModel.modelId,
+      ...(targetModel.thinking ? { thinking: targetModel.thinking } : {}),
+      ...(targetModel.fastMode ? { fastMode: true } : {}),
+    };
+    if (sameSessionModel(session.model, next)) return;
+    try {
+      const switched = await agentHost.setModel({ sessionId, model: next });
+      if (!switched.ok) {
+        log(`群会话 ${sessionId} 切换 Bot 模型失败：${switched.error}`);
+      }
+    } catch (error) {
+      log(`群会话 ${sessionId} 切换 Bot 模型失败：${errorMessage(error)}`);
+    }
+  }
+
   /** 含密钥返回 null；读不到本机信息时抛错（fail-closed：不发原文，回通用提示） */
   function filterOutbound(text: string): Promise<string | null> {
     return filterBotOutbound(
@@ -614,7 +666,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       );
     }
 
-    // 4. 投递并等这一轮结束；会话已归档就先取消归档，让侧栏能看到、不被按归档时间自动删除
+    // 4. 投递前若已归档先取消归档，再等会话空闲并同步群会话模型，最后投递这一轮
     if (
       deps.sessions().find((session) => session.id === currentSession)?.archivedAt !== undefined
     ) {
@@ -627,6 +679,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
         log(`群 ${message.chatId} 的会话取消归档失败：${String(error)}`);
       }
     }
+    await waitBotSessionIdle(agentHost, currentSession);
+    await syncGroupSessionModel(currentSession, bot.roleId);
     const reply = await runRound(currentSession, text, images);
 
     // 5. 出站过滤：含密钥不发原文，本机路径替换掉
@@ -860,6 +914,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
         }),
         ...(workDirs ? { workDirs } : {}),
       };
+    },
+    async modelInfo(id) {
+      await loadStore();
+      const bot = store.data().bots.find((item) => item.id === id);
+      if (!bot) return fail(translate('bots.notFound'));
+      if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
+      return agentHost.botModelFor(bot.roleId);
     },
     async create(input) {
       await loadStore();

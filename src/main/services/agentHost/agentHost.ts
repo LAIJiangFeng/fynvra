@@ -56,6 +56,7 @@ import {
   type SpawnMemorySpec,
   type TextCompletedResult,
 } from '@shared/types/agent';
+import type { BotModelInfo, BotModelSource } from '@shared/types/bots';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -360,6 +361,8 @@ export interface AgentHostService extends AgentHost {
     sessionId: string;
     roundId: number;
   }): Promise<IpcResult<{ suggestion: ReplySuggestion | null }>>;
+  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源（role / default） */
+  botModelFor(roleId: string): Promise<IpcResult<BotModelInfo>>;
   /**
    * 换会话的模型 / 思考档位：解析成功后更新记录（落 sessions.json），会话在 worker 里时发 set-model，
    * 下一次 prompt 起生效。运行中拒绝；解析失败返回可读错误，记录不变。
@@ -1098,6 +1101,66 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
     const checked = await checkQuery(ref, queryOf(model), thinking);
     return checked.ok ? resolved : checked;
+  }
+
+  /** 查找模型在设置里的显示名（有配置时返回 name，读不到则 undefined） */
+  async function findModelDisplayName(ref: ModelRef): Promise<string | undefined> {
+    if (ref.providerId === AGY_PROVIDER_ID) {
+      return deps.agy?.offeredModels().find((entry) => entry.id === ref.modelId)?.name;
+    }
+    if (ref.providerId === PI_ULTRA_PROVIDER_ID) {
+      return deps.piUltra?.offeredModels().find((entry) => entry.id === ref.modelId)?.name;
+    }
+    try {
+      const views = await providerViews();
+      return views
+        .find((view) => view.id === ref.providerId)
+        ?.models.find((entry) => entry.id === ref.modelId)?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * 按角色（或显式传入模型）算出该用的模型与来源：
+   * 规则与会话创建一致：`explicit ?? modelRefOf(role)` → `resolveChoice` → `sessionModelOf`。
+   */
+  async function resolveRoleModel(
+    role: Role,
+    explicit?: SessionModelRef
+  ): Promise<Result<{ model: SessionModelRef; source: BotModelSource }>> {
+    const requested = explicit ?? modelRefOf(role);
+    const source: BotModelSource = requested ? 'role' : 'default';
+    const resolved = await resolveChoice(requested);
+    if (!resolved.ok) return resolved;
+    return {
+      ok: true,
+      model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
+      source,
+    };
+  }
+
+  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源（role / default） */
+  async function botModelFor(roleId: string): Promise<IpcResult<BotModelInfo>> {
+    let role: Role | undefined;
+    try {
+      role = await deps.roles.get(roleId);
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+    if (!role) return fail(translate('agent.roleNotFound', { id: roleId }));
+    const resolved = await resolveRoleModel(role);
+    if (!resolved.ok) return resolved;
+    const modelName = await findModelDisplayName(resolved.model);
+    return {
+      ok: true,
+      providerId: resolved.model.providerId,
+      modelId: resolved.model.modelId,
+      ...(modelName ? { modelName } : {}),
+      ...(resolved.model.thinking ? { thinking: resolved.model.thinking } : {}),
+      ...(resolved.model.fastMode ? { fastMode: true } : {}),
+      source: resolved.source,
+    };
   }
 
   async function checkQuery(
@@ -2119,7 +2182,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         detach(sessionId, state);
       }
     }
-    if (current.dispatchId === undefined) deps.lastModels?.set(current.workspaceId, next);
+    if (current.dispatchId === undefined && current.bot === undefined) {
+      deps.lastModels?.set(current.workspaceId, next);
+    }
     changed(current.workspaceId);
     return { ok: true, session: summaryOf(updated) };
   }
@@ -2528,11 +2593,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         return fail(errorMessage(error));
       }
       if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
-      // 没选模型时用角色的模型与思考档位，角色也没配就由解析器取默认模型
-      const requested = input.model ?? modelRefOf(role);
-      const resolved = await resolveChoice(requested);
+      // 没选模型时走和 botModelFor 相同的角色模型解析规则（角色配的模型 → 服务默认模型）
+      const resolved = await resolveRoleModel(role, input.model);
       if (!resolved.ok) return resolved;
-      const model = sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode);
+      const { model } = resolved;
       const time = now();
       const stored: StoredSession = {
         id: newId(),
@@ -2551,7 +2615,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ...(input.bot?.chat ? { profile: 'group' as const } : {}),
       };
       deps.store.put(stored);
-      deps.lastModels?.set(workspace.id, model);
+      // Bot 会话不改动所属工作区的「上次用的模型」
+      if (!input.bot) deps.lastModels?.set(workspace.id, model);
       changed(workspace.id);
       return { ok: true, session: summaryOf(stored) };
     },
@@ -2727,6 +2792,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ? { ok: true }
         : fail(translate('agent.workerUnavailable'));
     },
+    botModelFor,
     setModel,
     modelOptions,
     checkThinking,

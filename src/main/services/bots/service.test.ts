@@ -6,7 +6,11 @@ import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } fro
 import type { ChatFileExtractors } from '@shared/chatFileText';
 import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
 import type { BotInboundMessage } from '@shared/types/appPluginApi';
-import { MAX_CHAT_FILES_TOTAL_CHARS, type SessionSummary } from '@shared/types/chat';
+import {
+  MAX_CHAT_FILES_TOTAL_CHARS,
+  type SessionModelRef,
+  type SessionSummary,
+} from '@shared/types/chat';
 import type { Workspace } from '@shared/types/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionObserver } from '../agentHost/agentHost';
@@ -110,6 +114,7 @@ function setup(
           createdAt: nextId,
           updatedAt: nextId,
           approvalMode: 'full' as const,
+          model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' } as SessionModelRef,
           ...(input.bot ? { bot: input.bot } : {}),
           // 同真实 agentHost.create：带 chat 的是群会话
           ...(input.bot?.chat ? { profile: 'group' as const } : {}),
@@ -118,6 +123,36 @@ function setup(
         return { ok: true as const, session };
       }
     ),
+    botModelFor: vi.fn(
+      async (_roleId: string) =>
+        ({
+          ok: true,
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-5-5',
+          modelName: 'Claude Sonnet 5.5',
+          source: 'default',
+        }) as
+          | {
+              ok: true;
+              providerId: string;
+              modelId: string;
+              modelName?: string;
+              thinking?: Role['model'] extends infer M
+                ? M extends { thinking?: infer T }
+                  ? T
+                  : never
+                : never;
+              fastMode?: boolean;
+              source: 'role' | 'default';
+            }
+          | { ok: false; error: string }
+    ),
+    setModel: vi.fn(async ({ sessionId, model }: { sessionId: string; model: SessionModelRef }) => {
+      const session = sessions.find((item) => item.id === sessionId);
+      if (!session) return { ok: false as const, error: 'session not found' };
+      session.model = model;
+      return { ok: true as const, session };
+    }),
     prompt: vi.fn(async (sessionId: string, text: string) => {
       const session = sessions.find((item) => item.id === sessionId);
       if (!session) return { ok: false as const, error: 'session not found' };
@@ -2583,5 +2618,103 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     expect(await readFile(keepFile, 'utf8')).toBe('important');
 
     settings.flush();
+  });
+
+  it('群会话投递前跟随 Bot 模型：不同时先切模型，相同时不切，算模型失败时记日志并继续投递', async () => {
+    const t = setup({ autoReply: () => 'ok' });
+    const botId = await ready(t);
+
+    // 1. 首次建好的会话模型与 botModelFor 一致：不调 setModel
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-same' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
+    expect(t.agentHost.setModel).not.toHaveBeenCalled();
+
+    // 2. 角色模型变化（providerId / modelId / thinking / fastMode 任一不同）：投递前先调 setModel
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      thinking: 'high',
+      fastMode: true,
+      source: 'role',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-diff' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
+    expect(t.agentHost.setModel).toHaveBeenCalledWith({
+      sessionId: t.sessions[0]?.id,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+    });
+    const setOrder = t.agentHost.setModel.mock.invocationCallOrder[0] ?? 0;
+    const promptOrder = t.agentHost.prompt.mock.invocationCallOrder[1] ?? 0;
+    expect(setOrder).toBeLessThan(promptOrder);
+    expect(t.sessions[0]?.model).toEqual({
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      thinking: 'high',
+      fastMode: true,
+    });
+
+    // 3. 再次收到消息且与当前会话模型一致：不再切模型
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      thinking: 'high',
+      fastMode: true,
+      source: 'role',
+    });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-same-2' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
+
+    // 4. botModelFor 解析失败：只记一条日志，仍用当前模型继续投递并正常回复
+    t.log.mockClear();
+    t.agentHost.botModelFor.mockResolvedValueOnce({ ok: false, error: '模型服务已停用' });
+    await t.service.inbound(PLUGIN, message({ messageId: 'm-fail' }), '/data');
+    await vi.waitFor(() => expect(replies(t)).toHaveLength(4));
+    expect(replyText(t, 3)).toBe('【小助理】ok');
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('模型服务已停用'));
+
+    // 5. 桌面 Bot 会话不触发群同步（openSession 新建后只有 1 次 create，无 setModel）
+    const desk = await t.service.openSession(botId);
+    expect(desk.ok).toBe(true);
+    expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('modelInfo 校验 Bot 与角色存在后返回 agentHost.botModelFor 的结果', async () => {
+    const t = setup();
+    const created = await t.service.create({ name: 'Docs', roleId: 'tester', workspaceId: 'ws-1' });
+    if (!created.ok) throw new Error(created.error);
+
+    t.agentHost.botModelFor.mockResolvedValueOnce({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      modelName: 'GPT-5.5',
+      thinking: 'high',
+      source: 'role',
+    });
+    expect(await t.service.modelInfo(created.bot.id)).toEqual({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      modelName: 'GPT-5.5',
+      thinking: 'high',
+      source: 'role',
+    });
+    expect(t.agentHost.botModelFor).toHaveBeenCalledWith('tester');
+
+    expect(await t.service.modelInfo('missing-bot')).toEqual({
+      ok: false,
+      error: 'Bot 不存在',
+    });
+
+    t.roles.delete('tester');
+    expect(await t.service.modelInfo(created.bot.id)).toEqual({
+      ok: false,
+      error: 'Bot 的角色已被删除，请重新选择角色',
+    });
   });
 });
