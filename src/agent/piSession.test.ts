@@ -1087,7 +1087,7 @@ describe('createPiSessionFactory agy-acp compaction guard', () => {
     const fakeAgyScript = join(dir, 'fake-agy-group-skills.mjs');
     writeFileSync(
       fakeAgyScript,
-      `
+      `#!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
