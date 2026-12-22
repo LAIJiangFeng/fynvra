@@ -1,7 +1,7 @@
 import type { Role } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { FileUp, Plus, UserCog } from 'lucide-react';
-import { type ChangeEvent, useRef, useState } from 'react';
+import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { roleDescription } from '@/components/chat/roles';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import { RoleMarketTab } from './RoleMarket';
 import { RolePublishDialog } from './RolePublishDialog';
 import { publishDialogRoleId } from './roleMarketView';
 import { copyRole, newRole, parseRoleImport } from './roleTransfer';
+import { useSettingsViewStore } from './settingsViewStore';
 
 type Status = { tone: 'error' | 'success'; text: string };
 
@@ -37,7 +38,21 @@ export function RolesSettings() {
   const fileInput = useRef<HTMLInputElement>(null);
   const drafts = useRef(0);
   const confirming = useRef(false);
+  const pendingRoleId = useSettingsViewStore((state) => state.pendingRoleId);
+  const clearPendingRoleId = useSettingsViewStore((state) => state.clearPendingRoleId);
   const t = useT();
+
+  // 从「设置 → Bots」等入口跳转过来时，切到角色列表并选中对应角色
+  useEffect(() => {
+    if (!pendingRoleId || !loaded) return;
+    setTab('roles');
+    if (roles.some((role) => role.id === pendingRoleId)) {
+      setDirty(false);
+      setStatus(null);
+      setEditing({ kind: 'existing', id: pendingRoleId });
+    }
+    clearPendingRoleId();
+  }, [pendingRoleId, loaded, roles, clearPendingRoleId]);
 
   const takenIds = roles.map((role) => role.id);
   const fallback = roles[0];

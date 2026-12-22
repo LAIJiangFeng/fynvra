@@ -4,6 +4,7 @@ import type {
   BotChatBotInput,
   BotChatRefInput,
   BotCreateInput,
+  BotModelInfo,
   BotScheduleSaveInput,
   BotsView,
   BotUpdateInput,
@@ -14,6 +15,7 @@ import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 
 export type BotsListResult = IpcResult<{ view: BotsView }>;
 export type BotResult = IpcResult<{ bot: Bot }>;
+export type BotModelInfoResult = IpcResult<BotModelInfo>;
 export type BotSessionResult = IpcResult<{ session: SessionSummary }>;
 export type BotSchedulesResult = IpcResult<{ schedules: BotSchedule[] }>;
 export type BotScheduleResult = IpcResult<{ schedule: BotSchedule }>;
@@ -35,6 +37,8 @@ export interface BotsApi {
   removeChat(ref: BotChatRefInput): Promise<IpcResult>;
   /** 打开 Bot 的最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   openSession(id: string): Promise<BotSessionResult>;
+  /** 查询指定 Bot 当前解析到的模型与来源 */
+  modelInfo(id: string): Promise<BotModelInfoResult>;
   newSession(id: string): Promise<BotSessionResult>;
   /** 弹出目录选择框并校验后更换 Bot 的工作文件夹 */
   chooseWorkDir(id: string): Promise<ChooseBotWorkDirResult>;
@@ -67,6 +71,7 @@ export function createBotsApi(ipc: Invoker, subscribe: Subscribe): BotsApi {
     setChatBot: (input) => ipc.invoke(IPC_CHANNELS.BOTS_SET_CHAT_BOT, input),
     removeChat: (ref) => ipc.invoke(IPC_CHANNELS.BOTS_REMOVE_CHAT, ref),
     openSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id }),
+    modelInfo: (id) => ipc.invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id }),
     newSession: (id) => ipc.invoke(IPC_CHANNELS.BOTS_NEW_SESSION, { id }),
     chooseWorkDir: (id) => ipc.invoke(IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id }),
     resetWorkDir: (id) => ipc.invoke(IPC_CHANNELS.BOTS_RESET_WORK_DIR, { id }),

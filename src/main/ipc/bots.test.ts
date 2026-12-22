@@ -1,5 +1,6 @@
 import { MAX_BOT_AVATAR_DATA_URL_CHARS } from '@fynvra/core';
-import { IPC_CHANNELS } from '@shared/types/ipc';
+import type { BotModelInfo } from '@shared/types/bots';
+import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 import { describe, expect, it, vi } from 'vitest';
 import type { BotScheduler } from '../services/bots/scheduler';
 import type { BotService } from '../services/bots/service';
@@ -29,6 +30,15 @@ function fakeService() {
     setChatBot: vi.fn(async () => ({ ok: true })),
     removeChat: vi.fn(async () => ({ ok: true })),
     openSession: vi.fn(async () => ({ ok: true })),
+    modelInfo: vi.fn(
+      async (): Promise<IpcResult<BotModelInfo>> => ({
+        ok: true,
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        source: 'default',
+      })
+    ),
     newSession: vi.fn(async () => ({ ok: true })),
     chooseWorkDir: vi.fn(
       async (_id: string, pickDir?: (defaultPath: string) => Promise<string | null>) => {
@@ -152,6 +162,46 @@ describe('bots IPC', () => {
     });
     await invoke(IPC_CHANNELS.BOTS_OPEN_SESSION, { id: 'assistant' });
     expect(service.openSession).toHaveBeenCalledWith('assistant');
+
+    service.modelInfo.mockResolvedValueOnce({
+      ok: true,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+      modelName: 'Claude Sonnet 5.5',
+      thinking: 'medium',
+      source: 'role',
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'assistant' })).toEqual({
+      ok: true,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+      modelName: 'Claude Sonnet 5.5',
+      thinking: 'medium',
+      source: 'role',
+    });
+    expect(service.modelInfo).toHaveBeenLastCalledWith('assistant');
+
+    service.modelInfo.mockResolvedValueOnce({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      source: 'default',
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      source: 'default',
+    });
+
+    service.modelInfo.mockResolvedValueOnce({
+      ok: false,
+      error: '模型服务「OpenAI」已停用',
+    });
+    expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
+      ok: false,
+      error: '模型服务「OpenAI」已停用',
+    });
 
     mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
     expect(await invoke(IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant' })).toEqual({
@@ -285,6 +335,11 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_REMOVE_CHAT, { pluginId: 'p', chatId: '' }],
       [IPC_CHANNELS.BOTS_IGNORE_CANDIDATE, { pluginId: 'p', chatId: 'g', title: 'x' }],
       [IPC_CHANNELS.BOTS_NEW_SESSION, { id: 'assistant', cwd: '/' }],
+      [IPC_CHANNELS.BOTS_MODEL_INFO, undefined],
+      [IPC_CHANNELS.BOTS_MODEL_INFO, 'assistant'],
+      [IPC_CHANNELS.BOTS_MODEL_INFO, {}],
+      [IPC_CHANNELS.BOTS_MODEL_INFO, { id: '../bad' }],
+      [IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'assistant', extra: 1 }],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, 'assistant'],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: '../evil' }],
       [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR, { id: 'assistant', path: '/tmp/work' }],

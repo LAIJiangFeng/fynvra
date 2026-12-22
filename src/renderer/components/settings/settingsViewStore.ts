@@ -35,6 +35,8 @@ interface SettingsViewState {
   pendingGitInit: string | null;
   /** 从其他设置页跳转过来时待打开的市场页签或插件详情；处理或离开设置即清空 */
   pendingPluginTarget: PendingPluginTarget | null;
+  /** 从其他设置页跳转过来时待选中的角色 id；处理或离开设置即清空 */
+  pendingRoleId: string | null;
   show(section?: SettingsSection): void;
   close(): void;
   toggle(): void;
@@ -43,6 +45,8 @@ interface SettingsViewState {
   showPluginsMarket(): void;
   showPluginConfig(pluginId: string): void;
   clearPendingPluginTarget(): void;
+  showRole(roleId: string): void;
+  clearPendingRoleId(): void;
 }
 
 /** 设置视图的开关与当前分组：纯界面状态，不持久化。 */
@@ -52,10 +56,14 @@ export const useSettingsViewStore = create<SettingsViewState>()((set) => ({
   show: (section) => set((state) => ({ open: true, section: section ?? state.section })),
   pendingGitInit: null,
   pendingPluginTarget: null,
-  close: () => set({ open: false, pendingGitInit: null, pendingPluginTarget: null }),
+  pendingRoleId: null,
+  close: () =>
+    set({ open: false, pendingGitInit: null, pendingPluginTarget: null, pendingRoleId: null }),
   toggle: () =>
     set((state) =>
-      state.open ? { open: false, pendingGitInit: null, pendingPluginTarget: null } : { open: true }
+      state.open
+        ? { open: false, pendingGitInit: null, pendingPluginTarget: null, pendingRoleId: null }
+        : { open: true }
     ),
   setSection: (section) => set({ section }),
   showGitInstall: (workspaceId) => set({ open: true, section: 'git', pendingGitInit: workspaceId }),
@@ -68,4 +76,6 @@ export const useSettingsViewStore = create<SettingsViewState>()((set) => ({
       pendingPluginTarget: { kind: 'app', pluginId, settings: true },
     }),
   clearPendingPluginTarget: () => set({ pendingPluginTarget: null }),
+  showRole: (roleId) => set({ open: true, section: 'roles', pendingRoleId: roleId }),
+  clearPendingRoleId: () => set({ pendingRoleId: null }),
 }));

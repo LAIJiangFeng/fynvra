@@ -2295,6 +2295,11 @@ export const en: MessagesShape<typeof zhCN> = {
       open: 'Open',
       change: 'Change…',
       resetDefault: 'Restore default',
+      model: 'Model',
+      modelFromRole: 'From role',
+      modelDefault: 'Default',
+      modelDefaultHint: 'First available model in Model Providers',
+      editModel: 'Edit',
     },
   },
 };

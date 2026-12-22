@@ -109,6 +109,7 @@ export function createBotHandlers(
     [IPC_CHANNELS.BOTS_OPEN_SESSION]: handle(parseBotIdInput, (bots, { id }) =>
       bots.openSession(id)
     ),
+    [IPC_CHANNELS.BOTS_MODEL_INFO]: handle(parseBotIdInput, (bots, { id }) => bots.modelInfo(id)),
     [IPC_CHANNELS.BOTS_NEW_SESSION]: handle(parseBotIdInput, (bots, { id }) => bots.newSession(id)),
     [IPC_CHANNELS.BOTS_CHOOSE_WORK_DIR]: handle(parseBotIdInput, (bots, { id }, sender) =>
       bots.chooseWorkDir(id, (defaultPath) => pickWorkDir(defaultPath, sender))

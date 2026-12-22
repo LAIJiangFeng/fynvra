@@ -1,4 +1,5 @@
-import type { Bot } from '@fynvra/core';
+import { type Bot, thinkingLevelName } from '@fynvra/core';
+import type { BotModelInfo } from '@shared/types/bots';
 import { botMemoryScopeId } from '@shared/types/memory';
 import {
   Bot as BotIcon,
@@ -40,6 +41,11 @@ import { useSettingsViewStore } from './settingsViewStore';
 
 type BotTab = 'basic' | 'groups' | 'schedules' | 'memory';
 
+type BotModelState =
+  | { botId: string; status: 'loading' }
+  | { botId: string; status: 'ready'; info: BotModelInfo }
+  | { botId: string; status: 'error'; error: string };
+
 /** 计算 Bot 展示所需的角色名、可见项目信息与左栏副标题 */
 function resolveBotMeta(
   bot: Bot,
@@ -74,6 +80,7 @@ export function BotsSettings() {
   const [dialog, setDialog] = useState<{ bot: Bot | null } | null>(null);
   const [workDirBusy, setWorkDirBusy] = useState(false);
   const [groupsBusy, setGroupsBusy] = useState(false);
+  const [modelState, setModelState] = useState<BotModelState | null>(null);
 
   const bots = view?.bots ?? [];
   const selectedBot =
@@ -81,11 +88,37 @@ export function BotsSettings() {
   const hasGroupsTab = selectedBot?.groups === true;
   const activeTab: BotTab = tab === 'groups' && !hasGroupsTab ? 'basic' : tab;
   const workDirInfo = selectedBot ? view?.workDirs?.[selectedBot.id] : undefined;
+  const selectedBotId = selectedBot?.id;
+  const selectedRoleModel = selectedBot
+    ? roles.find((role) => role.id === selectedBot.roleId)?.model
+    : undefined;
+  const modelRefreshKey = selectedBot
+    ? `${selectedBot.id}:${selectedBot.roleId}:${selectedRoleModel?.providerId ?? ''}:${selectedRoleModel?.modelId ?? ''}:${selectedRoleModel?.thinking ?? ''}`
+    : '';
 
   // 停在「群聊」页签时若关闭群聊开关或切到未开群聊的 Bot，自动退回「基本」页签
   useEffect(() => {
     if (tab === 'groups' && !hasGroupsTab) setTab('basic');
   }, [tab, hasGroupsTab]);
+
+  // 每次打开「基本」页签、切换 Bot 或其角色模型变化时重新查询当前生效模型
+  useEffect(() => {
+    if (!selectedBotId || !modelRefreshKey || activeTab !== 'basic') return;
+    let active = true;
+    setModelState({ botId: selectedBotId, status: 'loading' });
+    void callBots((api) => api.modelInfo(selectedBotId)).then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        const { ok: _ok, ...info } = result;
+        setModelState({ botId: selectedBotId, status: 'ready', info });
+      } else {
+        setModelState({ botId: selectedBotId, status: 'error', error: result.error });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedBotId, modelRefreshKey, activeTab]);
 
   const runWorkDirAction = async (
     action: (api: typeof window.fynvra.bots) => Promise<{ ok: true } | { ok: false; error: string }>
@@ -271,6 +304,11 @@ export function BotsSettings() {
                       label={t('bots.form.role')}
                       control={<span className="text-sm">{selectedMeta.roleLabel}</span>}
                     />
+                    <BotModelRow
+                      botId={selectedBot.id}
+                      roleId={selectedBot.roleId}
+                      modelState={modelState}
+                    />
                     <FolderSettingsRow
                       label={t('bots.form.workspace')}
                       path={workDirPath}
@@ -338,6 +376,77 @@ export function BotsSettings() {
 
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
     </div>
+  );
+}
+
+/** 模型展示行：显示当前解析到的模型及来源标记（或警告），行尾提供跳转到角色页修改 */
+function BotModelRow({
+  botId,
+  roleId,
+  modelState,
+}: {
+  botId: string;
+  roleId: string;
+  modelState: BotModelState | null;
+}) {
+  const t = useT();
+  const current = modelState?.botId === botId ? modelState : null;
+
+  let valueNode: React.ReactNode;
+  if (!current || current.status === 'loading') {
+    valueNode = <span className="text-muted-foreground text-xs">{t('common.loading')}</span>;
+  } else if (current.status === 'error') {
+    valueNode = (
+      <span
+        className="flex min-w-0 max-w-xs items-center gap-1 text-amber-600 text-xs dark:text-amber-400"
+        title={current.error}
+      >
+        <TriangleAlert className="size-3.5 shrink-0" />
+        <span className="truncate">{current.error}</span>
+      </span>
+    );
+  } else {
+    const { info } = current;
+    const displayName = info.modelName?.trim() || info.modelId;
+    valueNode = (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="max-w-xs truncate text-sm" title={`${info.providerId}/${info.modelId}`}>
+          {displayName}
+        </span>
+        {info.thinking && (
+          <span className="shrink-0 text-muted-foreground text-xs">
+            {thinkingLevelName(info.thinking)}
+          </span>
+        )}
+        <Badge
+          variant="outline"
+          title={info.source === 'default' ? t('bots.settings.modelDefaultHint') : undefined}
+          className="shrink-0 px-1.5 py-0 font-normal text-[11px]"
+        >
+          {t(info.source === 'role' ? 'bots.settings.modelFromRole' : 'bots.settings.modelDefault')}
+        </Badge>
+      </span>
+    );
+  }
+
+  return (
+    <SettingsRow
+      label={t('bots.settings.model')}
+      control={
+        <div className="flex min-w-0 items-center justify-end gap-2">
+          {valueNode}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0 px-2.5 text-xs"
+            onClick={() => useSettingsViewStore.getState().showRole(roleId)}
+          >
+            {t('bots.settings.editModel')}
+          </Button>
+        </div>
+      }
+    />
   );
 }
 

@@ -2211,6 +2211,11 @@ export const zhCN = {
       open: '打开',
       change: '更改…',
       resetDefault: '恢复默认',
+      model: '模型',
+      modelFromRole: '跟随角色',
+      modelDefault: '默认',
+      modelDefaultHint: '模型服务里排第一的可用模型',
+      editModel: '修改',
     },
   },
 };

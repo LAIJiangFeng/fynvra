@@ -1,5 +1,6 @@
 import type { Bot } from '@fynvra/core';
-import type { BotsView } from '@shared/types/bots';
+import type { BotModelInfo, BotsView } from '@shared/types/bots';
+import type { IpcResult } from '@shared/types/ipc';
 import { parseHTML } from 'linkedom';
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -24,6 +25,8 @@ const data = vi.hoisted(() => ({
   chooseWorkDirCalls: [] as string[],
   resetWorkDirCalls: [] as string[],
   openInCalls: [] as Array<{ workspaceId: string; appId: string }>,
+  modelInfoCalls: [] as string[],
+  modelInfoByBot: new Map<string, IpcResult<BotModelInfo>>(),
   buttonClicks: new Map<string, (() => void) | undefined>(),
   buttons: [] as Array<{ label: string; onClick?: () => void }>,
   menuItems: [] as Array<{ label: string; disabled?: boolean; onClick?: () => void }>,
@@ -204,6 +207,18 @@ vi.mock('@/stores/bots', () => {
       data.resetWorkDirCalls.push(id);
       return { ok: true as const };
     }),
+    modelInfo: vi.fn(async (id: string): Promise<IpcResult<BotModelInfo>> => {
+      data.modelInfoCalls.push(id);
+      return (
+        data.modelInfoByBot.get(id) ?? {
+          ok: true,
+          providerId: 'openai',
+          modelId: 'gpt-5.5',
+          modelName: 'GPT-5.5',
+          source: 'default',
+        }
+      );
+    }),
   };
   return {
     useBotsStore,
@@ -316,11 +331,18 @@ beforeEach(() => {
   data.chooseWorkDirCalls = [];
   data.resetWorkDirCalls = [];
   data.openInCalls = [];
+  data.modelInfoCalls = [];
+  data.modelInfoByBot.clear();
   data.buttonClicks.clear();
   data.buttons = [];
   data.menuItems = [];
   data.refresh.mockClear();
-  useSettingsViewStore.setState({ open: true, section: 'bots', pendingPluginTarget: null });
+  useSettingsViewStore.setState({
+    open: true,
+    section: 'bots',
+    pendingPluginTarget: null,
+    pendingRoleId: null,
+  });
 });
 
 describe('BotsSettings 设置页', () => {
@@ -615,5 +637,86 @@ describe('BotsSettings 设置页', () => {
     expect(emptyHtml).not.toContain('群聊');
     expect(emptyHtml).toContain('还没有 Bot');
     expect(emptyHtml).toContain('新建 Bot');
+  });
+
+  it('「基本」页签显示「模型」行、来源标记（跟随角色/默认与悬停提示）、出错警告及「修改」跳转角色页', async () => {
+    data.view = {
+      bots: [custom, assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    data.modelInfoByBot.set('b1', {
+      ok: true,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+      modelName: 'Claude Sonnet 5.5',
+      thinking: 'medium',
+      source: 'role',
+    });
+    data.modelInfoByBot.set('assistant', {
+      ok: true,
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      modelName: 'GPT-5.5',
+      source: 'default',
+    });
+
+    const mounted = mountSettings();
+    try {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(data.modelInfoCalls).toEqual(['b1']);
+      let basicHtml = mounted.container.innerHTML;
+      expect(basicHtml).toContain('模型');
+      expect(basicHtml).toContain('Claude Sonnet 5.5');
+      expect(basicHtml).toContain('medium');
+      expect(basicHtml).toContain('跟随角色');
+
+      // 切换 Bot：重新查询新 Bot 的模型，显示「默认」标记及悬停提示
+      const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('小助理')
+      );
+      await act(async () => {
+        assistantBtn?.click();
+        await Promise.resolve();
+      });
+      expect(data.modelInfoCalls).toEqual(['b1', 'assistant']);
+      basicHtml = mounted.container.innerHTML;
+      expect(basicHtml).toContain('GPT-5.5');
+      expect(basicHtml).toContain('默认');
+      expect(basicHtml).toContain('title="模型服务里排第一的可用模型"');
+
+      // 切到其他页签再回到「基本」页签：重新查询保证最新；模型不可用时显示警告文字
+      mounted.clickTab('schedules');
+      data.modelInfoByBot.set('assistant', {
+        ok: false,
+        error: '模型服务「OpenAI」已停用',
+      });
+      await act(async () => {
+        mounted.clickTab('basic');
+        await Promise.resolve();
+      });
+      expect(data.modelInfoCalls).toEqual(['b1', 'assistant', 'assistant']);
+      basicHtml = mounted.container.innerHTML;
+      expect(basicHtml).toContain('模型服务「OpenAI」已停用');
+
+      // 点击行尾「修改」按钮：跳转到「设置 → 角色」并记录待选中的角色 id
+      const editModelBtn = [...mounted.container.querySelectorAll('button')].find(
+        (btn) => btn.textContent === '修改'
+      );
+      expect(editModelBtn).toBeDefined();
+      act(() => {
+        editModelBtn?.click();
+      });
+      expect(useSettingsViewStore.getState()).toMatchObject({
+        open: true,
+        section: 'roles',
+        pendingRoleId: 'general',
+      });
+    } finally {
+      mounted.unmount();
+    }
   });
 });

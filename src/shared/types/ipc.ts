@@ -403,6 +403,8 @@ export const IPC_CHANNELS = {
   BOTS_SET_CHAT_BOT: 'bots:set-chat-bot',
   /** `{ pluginId, chatId }`：移除已允许的群 */
   BOTS_REMOVE_CHAT: 'bots:remove-chat',
+  /** `{ id }` → `BotModelInfo`：查询 Bot 当前解析到的模型与来源 */
+  BOTS_MODEL_INFO: 'bots:model-info',
   /** `{ id }` → `{ session }`：最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
   BOTS_OPEN_SESSION: 'bots:open-session',
   /** `{ id }` → `{ session }`：新建桌面会话 */
