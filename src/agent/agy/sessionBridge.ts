@@ -58,7 +58,7 @@ import type {
 } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import type { SpawnSessionSpec } from '@shared/types/agent';
-import { ensureAgyGroupEnvironment } from './groupConfig';
+import { ensureAgyGroupEnvironment, resolveAgyGroupPaths } from './groupConfig';
 import { type HostMcpCallResult, type HostMcpRegistration, registerHostMcpRoute } from './hostMcp';
 import { resolveAgyContextTokens } from './protocol';
 import { closeAgySession, getOrOpenAgySession } from './registry';
@@ -522,10 +522,12 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   const getAgySession = async (systemAppendText: string): Promise<AgySession> => {
     const route = await ensureHostMcpRoute();
     const { binaryPath } = getAgyWorkerConfig();
-    const groupEnv = isGroup ? ensureAgyGroupEnvironment(agentDir, sessionId) : undefined;
-    const agyCwd = groupEnv ? groupEnv.workspaceDir : spec.cwd;
-    const agySession = await getOrOpenAgySession(sessionId, agyCwd, () =>
-      openAgySession({
+    const groupPaths = isGroup ? resolveAgyGroupPaths(agentDir, sessionId) : undefined;
+    const agyCwd = groupPaths ? groupPaths.workspaceDir : spec.cwd;
+    const agySession = await getOrOpenAgySession(sessionId, agyCwd, () => {
+      // 仅在真正启动新 agy 进程前写群配置，避免每轮覆盖 agy 自身写入 config.json 的状态。
+      const groupEnv = isGroup ? ensureAgyGroupEnvironment(agentDir, sessionId) : undefined;
+      return openAgySession({
         fynvraSessionId: sessionId,
         cwd: agyCwd,
         binaryPath,
@@ -544,8 +546,8 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
         sessionStore,
         onContextUsage: handleContextUsage,
         onPermissionRequest: handlePermission,
-      })
-    );
+      });
+    });
     agySession.setContextUsageListener(handleContextUsage);
     return agySession;
   };

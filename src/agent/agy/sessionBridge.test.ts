@@ -21,8 +21,10 @@ import { createModelRegistry, createWorkerModelRuntime } from '../models';
 import { createPiSessionFactory } from '../piSession';
 import {
   AGY_GROUP_APP_DATA_DIR,
+  AGY_GROUP_DENY_RULES,
   buildAgyGroupHookCommand,
   buildAgyGroupPreToolHookScript,
+  ensureAgyGroupEnvironment,
 } from './groupConfig';
 import { closeHostMcp } from './hostMcp';
 import { closeAllAgySessions } from './registry';
@@ -1435,10 +1437,67 @@ describe('agy sessionBridge end-to-end', () => {
     });
 
     await session.prompt('Run group agy check');
-    await session.dispose();
 
     expect(approvalRequests).toEqual([]);
     expect(events.some((e) => e.type === 'error')).toBe(false);
+
+    const expectedGroupBase = join(agentDir, 'agy-group', fynvraSessionId);
+    const expectedEmptyWorkspace = join(expectedGroupBase, 'workspace');
+    const expectedGeminiDir = join(expectedGroupBase, 'gemini');
+    const settingsPath = join(expectedGeminiDir, AGY_GROUP_APP_DATA_DIR, 'settings.json');
+    const configPath = join(expectedGeminiDir, 'config', 'config.json');
+
+    // 验证隔离目录写入了严格 settings.json、config.json 声明式 deny 规则与 PreToolUse hook
+    const writtenSettings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    expect(writtenSettings).toEqual({
+      agentMode: '',
+      toolPermission: 'request-review',
+      allowNonWorkspaceAccess: false,
+      permissions: { deny: [...AGY_GROUP_DENY_RULES] },
+    });
+    const writtenConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(writtenConfig).toEqual({
+      userSettings: {
+        globalPermissionGrants: { deny: [...AGY_GROUP_DENY_RULES] },
+      },
+    });
+    expect(existsSync(join(expectedGeminiDir, 'config', 'hooks.json'))).toBe(true);
+    expect(existsSync(join(expectedGeminiDir, 'config', 'group-pre-tool-hook.cjs'))).toBe(true);
+
+    // 模拟 agy 写回运行状态；第 2 轮复用存活进程时不重写配置，进程重启前增量更新也会保留其余字段
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          plugins: { swarm: { enabled: true } },
+          userSettings: {
+            theme: 'dark',
+            globalPermissionGrants: { allow: ['safe-custom'], deny: ['stale-marker'] },
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    await session.prompt('Round 2 reuses live agy process');
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+      plugins: { swarm: { enabled: true } },
+      userSettings: {
+        theme: 'dark',
+        globalPermissionGrants: { allow: ['safe-custom'], deny: ['stale-marker'] },
+      },
+    });
+    await session.dispose();
+
+    ensureAgyGroupEnvironment(agentDir, fynvraSessionId);
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+      plugins: { swarm: { enabled: true } },
+      userSettings: {
+        theme: 'dark',
+        globalPermissionGrants: { allow: ['safe-custom'], deny: [...AGY_GROUP_DENY_RULES] },
+      },
+    });
 
     const endMsg = events.find((e) => e.type === 'message_end' && e.role === 'assistant');
     expect(endMsg).toBeDefined();
@@ -1457,10 +1516,6 @@ describe('agy sessionBridge end-to-end', () => {
       permOwnMcpOutcome: unknown;
     };
 
-    const expectedGroupBase = join(agentDir, 'agy-group', fynvraSessionId);
-    const expectedEmptyWorkspace = join(expectedGroupBase, 'workspace');
-    const expectedGeminiDir = join(expectedGroupBase, 'gemini');
-
     expect(summary.processCwd).toBe(expectedEmptyWorkspace);
     expect(summary.sessionNewCwd).toBe(expectedEmptyWorkspace);
     expect(readdirSync(expectedEmptyWorkspace)).toEqual([]);
@@ -1468,18 +1523,6 @@ describe('agy sessionBridge end-to-end', () => {
     expect(summary.argv).toContain(expectedGeminiDir);
     expect(summary.argv).toContain('--app-data-dir');
     expect(summary.argv).toContain(AGY_GROUP_APP_DATA_DIR);
-
-    // 验证隔离目录写入了严格 settings.json 与 PreToolUse hook
-    const writtenSettings = JSON.parse(
-      readFileSync(join(expectedGeminiDir, AGY_GROUP_APP_DATA_DIR, 'settings.json'), 'utf8')
-    );
-    expect(writtenSettings).toEqual({
-      agentMode: '',
-      toolPermission: 'request-review',
-      allowNonWorkspaceAccess: false,
-    });
-    expect(existsSync(join(expectedGeminiDir, 'config', 'hooks.json'))).toBe(true);
-    expect(existsSync(join(expectedGeminiDir, 'config', 'group-pre-tool-hook.cjs'))).toBe(true);
 
     // sessionStore 必须以空工作目录作为 key，而不是真实 cwd
     const store = createAgySessionStore(agentDir);
@@ -1528,7 +1571,8 @@ describe('agy sessionBridge end-to-end', () => {
       content: [{ type: 'text', text: 'SHOULD_NOT_RUN' }],
       details: {},
     }));
-    const fakeSession = {
+    const { streamAgy } = await import('./provider');
+    const hostSession = {
       model: { id: 'gemini-4-neon', provider: AGY_RUNTIME_PROVIDER_ID, api: AGY_API_ID },
       systemPrompt: 'sys',
       thinkingLevel: 'low',
@@ -1549,11 +1593,29 @@ describe('agy sessionBridge end-to-end', () => {
           messages: [],
         },
         beforeToolCall: vi.fn(async () => ({ block: true, reason: 'blocked by beforeToolCall' })),
+        prompt: async () =>
+          streamAgy(
+            {
+              id: 'gemini-4-neon',
+              name: 'Gemini 4 Neon',
+              api: AGY_API_ID,
+              provider: AGY_RUNTIME_PROVIDER_ID,
+              baseUrl: 'http://agy-cli.invalid',
+              reasoning: false,
+              input: ['text'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 1000,
+              maxTokens: 100,
+            },
+            normalizeContext({
+              messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }],
+            })
+          ).result(),
       },
     };
 
     const bridge = attachAgyBridgeToSession({
-      session: fakeSession as unknown as Parameters<typeof attachAgyBridgeToSession>[0]['session'],
+      session: hostSession as unknown as Parameters<typeof attachAgyBridgeToSession>[0]['session'],
       sessionId: 'group-hook-only',
       agentDir,
       spec: {
@@ -1581,8 +1643,7 @@ describe('agy sessionBridge end-to-end', () => {
       requestApproval: async () => 'allow',
     });
 
-    // 通过 Host MCP HTTP 路由直接调用 write 验证 beforeToolCall 拦下时不执行 executeSpy
-    // 借 fake agy 触发 ensureHostMcpRoute 太重，直接用 buildAgyGroupPreToolHookScript 验证 hook 行为：
+    // 验证 PreToolUse hook 仅放行 fynvra MCP
     const hookFile = join(root, 'hook.cjs');
     writeFileSync(hookFile, buildAgyGroupPreToolHookScript(), 'utf8');
     const runHook = (payload: unknown) => {
@@ -1681,76 +1742,9 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', thinkingLevels: [] }],
     });
 
-    const promptFn = (fakeSession.agent as { prompt?: () => Promise<void> }).prompt;
-    if (promptFn) {
-      await promptFn();
-    } else {
-      const { streamAgy } = await import('./provider');
-      // 通过 bridge 验证 executeHostToolCall 命中 beforeToolCall 拦截时 tool.execute 不执行
-      const wrapped = fakeSession.agent as unknown as {
-        prompt?: () => Promise<unknown>;
-      };
-      expect(wrapped.prompt).toBeUndefined();
-      // 直接挂载到含 prompt 的会话对象上运行
-      const hostSession = {
-        ...fakeSession,
-        agent: {
-          ...fakeSession.agent,
-          prompt: async () =>
-            streamAgy(
-              {
-                id: 'gemini-4-neon',
-                name: 'Gemini 4 Neon',
-                api: AGY_API_ID,
-                provider: AGY_RUNTIME_PROVIDER_ID,
-                baseUrl: 'http://agy-cli.invalid',
-                reasoning: false,
-                input: ['text'],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 1000,
-                maxTokens: 100,
-              },
-              normalizeContext({
-                messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }],
-              })
-            ).result(),
-        },
-      };
-      const b2 = attachAgyBridgeToSession({
-        session: hostSession as unknown as Parameters<
-          typeof attachAgyBridgeToSession
-        >[0]['session'],
-        sessionId: 'group-hook-block-2',
-        agentDir,
-        spec: {
-          role: {
-            id: 'assistant',
-            name: 'Assistant',
-            tools: 'all',
-            approvalMode: 'full',
-            skillIds: [],
-            mcpServerIds: [],
-          },
-          cwd,
-          sessionFile: join(root, 's2.jsonl'),
-          model: { providerId: AGY_RUNTIME_PROVIDER_ID, api: AGY_API_ID, modelId: 'gemini-4-neon' },
-          skills: [],
-          mcpServers: [],
-          worker: false,
-          roles: [],
-          profile: 'group',
-        },
-        skills: [],
-        getApprovalMode: () => 'full',
-        getPlanMode: () => false,
-        getConfirmDangerousActions: () => false,
-        requestApproval: async () => 'allow',
-      });
-      const msg = await hostSession.agent.prompt();
-      await b2.dispose();
-      expect(JSON.stringify(msg)).toContain('blocked by beforeToolCall');
-      expect(executeSpy).not.toHaveBeenCalled();
-    }
+    const msg = await hostSession.agent.prompt();
     await bridge.dispose();
+    expect(JSON.stringify(msg)).toContain('blocked by beforeToolCall');
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 });
