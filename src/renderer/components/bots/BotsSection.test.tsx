@@ -9,6 +9,17 @@ import { BotsSection } from './BotsSection';
 import { knownBotIds, workspaceSessions } from './botView';
 
 type Row = { session: SessionSummary; title?: string };
+type ArchivedToggleProps = {
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+  onRemoveAll?: () => void;
+};
+type ButtonRecord = {
+  'aria-label'?: string;
+  disabled?: boolean;
+  onClick?: () => void;
+};
 
 const data = vi.hoisted(() => ({
   view: null as BotsView | null,
@@ -16,10 +27,22 @@ const data = vi.hoisted(() => ({
   expanded: {} as Record<string, boolean>,
   workspaces: [] as Array<{ id: string; name: string; hidden?: true }>,
   lists: {} as Record<string, SessionSummary[]>,
+  archivedLists: {} as Record<string, SessionSummary[]>,
+  bulkByWorkspace: {} as Record<
+    string,
+    { kind: 'archive' | 'remove'; done: number; total: number }
+  >,
   botIds: null as ReadonlySet<string> | null,
   loadSessions: vi.fn(async (_workspaceId: string) => {}),
+  archiveIdle: vi.fn(async (_workspaceId: string, _onlyIds?: readonly string[]) => ({
+    done: 0,
+    failed: 0,
+  })),
+  requestRemove: vi.fn((_workspaceId: string, _sessionIds: readonly string[]) => {}),
   showBotConfig: vi.fn(),
   rows: [] as Row[],
+  archivedToggles: [] as ArchivedToggleProps[],
+  buttons: [] as ButtonRecord[],
   owns: null as ((sessionId: string) => boolean) | null,
   menuHandlers: [] as Array<{ label: string; onClick?: () => void }>,
 }));
@@ -85,12 +108,32 @@ vi.mock('@/stores/workspaces', () => {
   useWorkspacesStore.getState = state;
   return { useWorkspacesStore };
 });
+vi.mock('@/components/ui/button', async (importOriginal) => {
+  const { createElement } = await import('react');
+  const actual = await importOriginal<typeof import('@/components/ui/button')>();
+  type Props = Parameters<typeof actual.Button>[0];
+  return {
+    ...actual,
+    Button: (props: Props) => {
+      data.buttons.push({
+        'aria-label': props['aria-label'],
+        disabled: props.disabled,
+        onClick: props.onClick as (() => void) | undefined,
+      });
+      return createElement(actual.Button, props);
+    },
+  };
+});
 vi.mock('@/stores/sessions', () => {
   const state = () => ({
     sessionsByWorkspace: data.lists,
+    archivedByWorkspace: data.archivedLists,
+    bulkByWorkspace: data.bulkByWorkspace,
     workspaceId: 'ws',
     activeSessionId: null,
     loadSessions: data.loadSessions,
+    archiveIdleSessions: data.archiveIdle,
+    requestRemoveSessions: data.requestRemove,
     selectSession: async () => {},
   });
   const useSessionsStore = (select: (value: ReturnType<typeof state>) => unknown) =>
@@ -101,6 +144,10 @@ vi.mock('@/stores/sessions', () => {
 vi.mock('@/components/chat/SessionList', () => ({
   SessionRow: (props: Row) => {
     data.rows.push(props);
+    return null;
+  },
+  ArchivedToggle: (props: ArchivedToggleProps) => {
+    data.archivedToggles.push(props);
     return null;
   },
   BulkRemoveDialog: ({ owns }: { owns: (sessionId: string) => boolean }) => {
@@ -135,10 +182,16 @@ beforeEach(() => {
   data.expanded = {};
   data.workspaces = [{ id: 'ws', name: 'repo' }];
   data.lists = {};
+  data.archivedLists = {};
+  data.bulkByWorkspace = {};
   data.botIds = null;
   data.loadSessions.mockClear();
+  data.archiveIdle.mockClear();
+  data.requestRemove.mockClear();
   data.showBotConfig.mockClear();
   data.rows = [];
+  data.archivedToggles = [];
+  data.buttons = [];
   data.owns = null;
   data.menuHandlers = [];
 });
@@ -208,10 +261,18 @@ describe('Bot 分区：统一显示与菜单', () => {
 
 describe('Bot 分区：展开后的会话', () => {
   const chat = { pluginId: 'p', chatId: 'c' };
+  const t = translatorOf('zh-CN');
   const plain = session('plain');
   const mine = session('mine', { bot: { id: 'b1' } });
   const orphan = session('orphan', { bot: { id: 'gone' } });
   const group = session('group', { bot: { id: 'assistant', chat } });
+  const archivedPlain = session('archivedPlain', { archivedAt: 30 });
+  const archivedMine = session('archivedMine', { bot: { id: 'b1' }, archivedAt: 30 });
+  const archivedOrphan = session('archivedOrphan', { bot: { id: 'gone' }, archivedAt: 30 });
+  const archivedGroup = session('archivedGroup', {
+    bot: { id: 'assistant', chat },
+    archivedAt: 30,
+  });
 
   it('展开的 Bot 用会话行列出它在各工作区的会话，最近的在前；群会话按群名显示，群已移除时用会话标题', () => {
     data.lists = {
@@ -239,19 +300,92 @@ describe('Bot 分区：展开后的会话', () => {
     ]);
   });
 
-  it('删除确认框只开一个：Bot 分区接管的未归档会话恰好是工作区列表不显示的（Bot 列表读到前后都是）', () => {
-    const list = [plain, mine, orphan, group];
-    data.lists = { ws: list };
-    const owned = () => list.filter((item) => data.owns?.(item.id)).map((item) => item.id);
+  it('删除确认框只开一个：Bot 分区接管的未归档与已归档会话恰好是工作区列表不显示的（Bot 列表读到前后都是）', () => {
+    const activeList = [plain, mine, orphan, group];
+    const archivedList = [archivedPlain, archivedMine, archivedOrphan, archivedGroup];
+    const all = [...activeList, ...archivedList];
+    data.lists = { ws: activeList };
+    data.archivedLists = { ws: archivedList };
+    const owned = () => all.filter((item) => data.owns?.(item.id)).map((item) => item.id);
     for (const botIds of [knownBotIds([assistant, custom]), null]) {
       data.botIds = botIds;
       render([assistant, custom]);
-      const shown = workspaceSessions(list, botIds).map((item) => item.id);
-      expect(owned()).toEqual(list.map((item) => item.id).filter((id) => !shown.includes(id)));
+      const shown = workspaceSessions(all, botIds).map((item) => item.id);
+      expect(owned()).toEqual(all.map((item) => item.id).filter((id) => !shown.includes(id)));
     }
     data.botIds = knownBotIds([assistant, custom]);
     render([assistant, custom]);
-    expect(owned()).toEqual(['mine', 'group']);
+    expect(owned()).toEqual(['mine', 'group', 'archivedMine', 'archivedGroup']);
+  });
+
+  it('一键归档闲置会话：按工作区分组传该 Bot 的未归档会话 id，不含别的 Bot 和普通会话', () => {
+    const b1Ws1 = session('b1-ws1', { bot: { id: 'b1' }, updatedAt: 10 });
+    const b1Ws2 = session('b1-ws2', { workspaceId: 'ws2', bot: { id: 'b1' }, updatedAt: 20 });
+    data.lists = {
+      ws: [plain, group, b1Ws1],
+      ws2: [b1Ws2, session('other-ws2', { workspaceId: 'ws2', bot: { id: 'assistant' } })],
+    };
+    data.expanded = { b1: true };
+    render([assistant, custom]);
+
+    const btn = data.buttons.find((item) => item['aria-label'] === t('sessions.bulk.archiveIdle'));
+    expect(btn?.disabled).toBe(false);
+    btn?.onClick?.();
+
+    expect(data.archiveIdle).toHaveBeenCalledTimes(2);
+    expect(data.archiveIdle).toHaveBeenCalledWith('ws2', ['b1-ws2']);
+    expect(data.archiveIdle).toHaveBeenCalledWith('ws', ['b1-ws1']);
+  });
+
+  it('归档会话与批量操作状态：有归档时显示折叠区、不显示空提示；删除全部已归档只传该 Bot 的 id；任一所在工作区批量中则禁用', () => {
+    const a1 = session('a1', { bot: { id: 'b1' }, archivedAt: 10 });
+    const a2 = session('a2', { workspaceId: 'ws2', bot: { id: 'b1' }, archivedAt: 40 });
+    data.lists = { ws: [plain] };
+    data.archivedLists = {
+      ws: [archivedPlain, a1, archivedGroup],
+      ws2: [a2],
+    };
+    data.expanded = { b1: true };
+    const html = render([assistant, custom]);
+
+    // 只有归档会话、没有未归档会话时：不显示「还没有会话」，「归档闲置会话」禁用，底部显示「已归档」
+    expect(html).not.toContain(t('bots.noSessions'));
+    const archiveBtn = data.buttons.find(
+      (item) => item['aria-label'] === t('sessions.bulk.archiveIdle')
+    );
+    expect(archiveBtn?.disabled).toBe(true);
+    expect(data.archivedToggles).toHaveLength(1);
+    expect(data.archivedToggles[0]?.count).toBe(2);
+    expect(data.archivedToggles[0]?.open).toBe(false);
+    data.archivedToggles[0]?.onRemoveAll?.();
+    expect(data.requestRemove).toHaveBeenCalledWith('ws2', ['a2', 'a1']);
+
+    // 不相关工作区在跑批量操作时不受影响
+    data.buttons = [];
+    data.archivedToggles = [];
+    data.bulkByWorkspace = { other: { kind: 'remove', done: 0, total: 1 } };
+    render([assistant, custom]);
+    expect(data.archivedToggles[0]?.onRemoveAll).toBeDefined();
+
+    // 该 Bot 会话所在的任一工作区在 bulkByWorkspace 里时禁用全部已归档删除与一键归档
+    data.buttons = [];
+    data.archivedToggles = [];
+    data.lists = { ws: [mine] };
+    data.bulkByWorkspace = { ws2: { kind: 'remove', done: 0, total: 1 } };
+    render([assistant, custom]);
+    expect(
+      data.buttons.find((item) => item['aria-label'] === t('sessions.bulk.archiveIdle'))?.disabled
+    ).toBe(true);
+    expect(data.archivedToggles[0]?.onRemoveAll).toBeUndefined();
+
+    // 未归档与已归档都为空时才显示「还没有会话」，不显示「已归档」
+    data.lists = {};
+    data.archivedLists = {};
+    data.bulkByWorkspace = {};
+    data.archivedToggles = [];
+    const emptyHtml = render([assistant, custom]);
+    expect(emptyHtml).toContain(t('bots.noSessions'));
+    expect(data.archivedToggles).toHaveLength(0);
   });
 
   // 放在最后：补加载的标记是模块级的（整个应用只做一次），这里换一份新加载的模块

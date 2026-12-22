@@ -51,7 +51,7 @@ export function workspaceSessions(
     : sessions;
 }
 
-/** 某个 Bot 的会话（跨工作区收集，不含归档），最近更新的在前 */
+/** 某个 Bot 的会话（跨工作区收集）：未归档按最近更新在前，已归档按最近归档在前 */
 export function sessionsOfBot(
   lists: Readonly<Record<string, readonly SessionSummary[]>>,
   botId: string
@@ -59,7 +59,7 @@ export function sessionsOfBot(
   return Object.values(lists)
     .flat()
     .filter((session) => session.bot?.id === botId)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
 }
 
 /** 还没加载过会话列表的工作区：展开 Bot 时补加载，Bot 换过工作区后旧工作区里的会话也能收集到 */

@@ -63,17 +63,21 @@ function setup(initial: SessionSummary[]) {
 }
 
 /**
- * 侧栏里能不能找到这个会话：Bot 分区（BotsSection 用 sessionsOfBot 收集），
- * 或工作区会话列表（SessionList 用 workspaceSessions 过滤）/ 它的「已归档」分组（不过滤，含 Bot 的会话）
+ * 侧栏里能不能找到这个会话：Bot 分区（BotsSection 用 sessionsOfBot 收集未归档和已归档），
+ * 或工作区会话列表 / 它的「已归档」分组（SessionList 均用 workspaceSessions 过滤，只含普通和已删 Bot 的会话）
  */
 function findable(state: SessionsState, sessionId: string): boolean {
-  const inBotSection = bots.some((bot) =>
-    sessionsOfBot(state.sessionsByWorkspace, bot.id).some((item) => item.id === sessionId)
+  const inBotSection = bots.some(
+    (bot) =>
+      sessionsOfBot(state.sessionsByWorkspace, bot.id).some((item) => item.id === sessionId) ||
+      sessionsOfBot(state.archivedByWorkspace, bot.id).some((item) => item.id === sessionId)
   );
   const inWorkspace = workspaceSessions(state.sessionsByWorkspace[WS] ?? [], botIds).some(
     (item) => item.id === sessionId
   );
-  const inArchived = (state.archivedByWorkspace[WS] ?? []).some((item) => item.id === sessionId);
+  const inArchived = workspaceSessions(state.archivedByWorkspace[WS] ?? [], botIds).some(
+    (item) => item.id === sessionId
+  );
   return inBotSection || inWorkspace || inArchived;
 }
 
@@ -115,11 +119,21 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
     );
   });
 
-  it('已归档的 Bot 会话（如被「通用 → 会话」的自动归档归档）仍能在侧栏找到', async () => {
-    const { store } = setup([session('mine', { bot: { id: custom.id }, archivedAt: 30 })]);
+  it('归档后的 Bot 会话在 Bot 分区找得到，工作区的「已归档」里没有；Bot 已删的归档会话在工作区的「已归档」里', async () => {
+    const { store } = setup([
+      session('mine', { bot: { id: custom.id }, archivedAt: 30 }),
+      session('orphanArchived', { bot: { id: 'gone' }, archivedAt: 20 }),
+    ]);
     await store.getState().loadSessions(WS);
 
-    expect(findable(store.getState(), 'mine')).toBe(true);
+    const state = store.getState();
+    expect(findable(state, 'mine')).toBe(true);
+    expect(sessionsOfBot(state.archivedByWorkspace, custom.id).map((item) => item.id)).toEqual([
+      'mine',
+    ]);
+    expect(
+      workspaceSessions(state.archivedByWorkspace[WS] ?? [], botIds).map((item) => item.id)
+    ).toEqual(['orphanArchived']);
   });
 
   it('「归档闲置会话」照常归档 Bot 已删除的会话：它在工作区列表里看得见', async () => {
@@ -150,6 +164,13 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
     ]);
     await store.getState().loadSessions(WS);
     expect(sessionsOfBot(store.getState().sessionsByWorkspace, custom.id)).toEqual([]);
+    expect(
+      sessionsOfBot(store.getState().archivedByWorkspace, custom.id).map((item) => item.id)
+    ).toEqual(['mine']);
+    expect(
+      sessionsOfBot(store.getState().archivedByWorkspace, assistant.id).map((item) => item.id)
+    ).toEqual(['group']);
+    expect(workspaceSessions(store.getState().archivedByWorkspace[WS] ?? [], botIds)).toEqual([]);
     expect(isGroupSession(findSession(store.getState(), 'group'))).toBe(true);
 
     await store.getState().unarchiveSession('mine');
@@ -162,6 +183,8 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
     expect(sessionsOfBot(state.sessionsByWorkspace, assistant.id).map((item) => item.id)).toEqual([
       'group',
     ]);
+    expect(sessionsOfBot(state.archivedByWorkspace, custom.id)).toEqual([]);
+    expect(sessionsOfBot(state.archivedByWorkspace, assistant.id)).toEqual([]);
     expect(workspaceSessions(state.sessionsByWorkspace[WS] ?? [], botIds)).toEqual([]);
     expect(state.archivedByWorkspace[WS]).toEqual([]);
     expect(isGroupSession(findSession(state, 'group'))).toBe(true);

@@ -43,7 +43,7 @@ type Row = { kind: 'session'; session: SessionSummary } | { kind: 'archived'; co
  * 渲染为 `<li>`，挂在工作区条目之后；行用虚拟列表，滚动容器借用侧栏的 ScrollArea。
  */
 export function SessionList({ workspaceId }: { workspaceId: string }) {
-  // 仍存在的 Bot 的未归档会话只在「Bot」分区显示；Bot 已删的回到这里
+  // 仍存在的 Bot 的会话（含已归档）只在「Bot」分区显示；Bot 已删的回到这里
   const botIds = useBotIds();
   const workspaceAll = useSessionsStore(selectSessionsOf(workspaceId));
   const all = useMemo(() => workspaceSessions(workspaceAll, botIds), [workspaceAll, botIds]);
@@ -54,8 +54,12 @@ export function SessionList({ workspaceId }: { workspaceId: string }) {
     void loadSessions(workspaceId);
   }, [workspaceId, loadSessions]);
   const error = useSessionsStore(selectListErrorOf(workspaceId));
-  // 归档的会话（含 Bot 的）都收在这里的「已归档」，取消归档后 Bot 的会话回到 Bot 分区
-  const archived = useSessionsStore(selectArchivedSessionsOf(workspaceId));
+  // 仍存在的 Bot 的归档会话也收在该 Bot 下，这里只留普通会话和已删 Bot 的归档会话
+  const workspaceArchived = useSessionsStore(selectArchivedSessionsOf(workspaceId));
+  const archived = useMemo(
+    () => workspaceSessions(workspaceArchived, botIds),
+    [workspaceArchived, botIds]
+  );
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
   const [selecting, setSelecting] = useState(false);
@@ -352,7 +356,7 @@ export function BulkRemoveDialog({
   );
 }
 
-function ArchivedToggle({
+export function ArchivedToggle({
   count,
   open,
   onToggle,

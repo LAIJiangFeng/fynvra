@@ -81,6 +81,25 @@ describe('会话按 Bot 分组与过滤', () => {
     ).toEqual(['newer', 'older']);
   });
 
+  it('某个 Bot 的归档会话跨工作区收集，按归档时间倒序（最近归档的在前）', () => {
+    const olderArchived = session('olderArchived', {
+      bot: { id: 'b1' },
+      updatedAt: 100,
+      archivedAt: 10,
+    });
+    const newerArchived = session('newerArchived', {
+      bot: { id: 'b1' },
+      workspaceId: 'ws2',
+      updatedAt: 50,
+      archivedAt: 30,
+    });
+    expect(
+      sessionsOfBot({ ws: [plain, olderArchived, orphan], ws2: [newerArchived] }, 'b1').map(
+        (s) => s.id
+      )
+    ).toEqual(['newerArchived', 'olderArchived']);
+  });
+
   it('展开 Bot 时只补加载还没加载过的工作区（含加载后为空列表的也算已加载）', () => {
     expect(unloadedWorkspaceIds(['ws', 'old', 'empty'], { ws: [plain], empty: [] })).toEqual([
       'old',

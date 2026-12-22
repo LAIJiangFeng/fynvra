@@ -91,6 +91,8 @@ const plain = session('plain');
 const orphan = session('orphan', { bot: { id: 'gone' } });
 const mine = session('mine', { bot: { id: 'b1' } });
 const group = session('group', { bot: { id: 'assistant', chat } });
+const archivedPlain = session('archivedPlain', { archivedAt: 30 });
+const archivedOrphan = session('archivedOrphan', { bot: { id: 'gone' }, archivedAt: 30 });
 const archivedMine = session('archivedMine', { bot: { id: 'b1' }, archivedAt: 30 });
 const archivedGroup = session('archivedGroup', { bot: { id: 'assistant', chat }, archivedAt: 30 });
 
@@ -146,14 +148,41 @@ describe('工作区会话列表里的 Bot 会话', () => {
     expect(data.archiveIdle).toHaveBeenCalledWith(WS, ['plain', 'orphan']);
   });
 
-  it('删除确认框：这里接管列表显示的会话，含「已归档」里的 Bot 会话；未归档的 Bot 会话归 Bot 分区', () => {
+  it('删除确认框：这里接管工作区显示的会话（含 Bot 已删的未归档与已归档会话）；仍存在 Bot 的未归档与已归档会话都归 Bot 分区', () => {
     const opened = (sessionId: string) => {
-      setState([plain, orphan, mine, group], [archivedMine, archivedGroup], sessionId);
+      setState(
+        [plain, orphan, mine, group],
+        [archivedPlain, archivedOrphan, archivedMine, archivedGroup],
+        sessionId
+      );
       return renderList().includes('data-dialog="open"');
     };
     expect(
-      ['plain', 'orphan', 'mine', 'group', 'archivedMine', 'archivedGroup'].filter(opened)
-    ).toEqual(['plain', 'orphan', 'archivedMine', 'archivedGroup']);
+      [
+        'plain',
+        'orphan',
+        'mine',
+        'group',
+        'archivedPlain',
+        'archivedOrphan',
+        'archivedMine',
+        'archivedGroup',
+      ].filter(opened)
+    ).toEqual(['plain', 'orphan', 'archivedPlain', 'archivedOrphan']);
+  });
+
+  it('工作区列表只包含普通和已删 Bot 的已归档会话：只有仍存在 Bot 的已归档会话时禁用选择模式', () => {
+    setState([], [archivedMine, archivedGroup]);
+    renderList();
+    expect(
+      data.buttons.find((props) => props['aria-label'] === t('sessions.bulk.select'))?.disabled
+    ).toBe(true);
+
+    setState([], [archivedMine, archivedOrphan]);
+    renderList();
+    expect(
+      data.buttons.find((props) => props['aria-label'] === t('sessions.bulk.select'))?.disabled
+    ).toBe(false);
   });
 });
 
