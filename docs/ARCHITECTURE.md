@@ -878,7 +878,7 @@ interface MemoryHost {
   - 群会话：同上，带 `bot: { id, chat: { pluginId, chatId } }`，标题固定为群名；每个（Bot，群 / 私聊）一个会话。桌面端 `sessions:prompt` / `sessions:steer` 对群会话由 Main 拒绝。每次投递群消息前自动跟随 Bot 当前应使用的模型。
   - 定时任务会话：每次运行通过 `bots.newSession` 新建桌面会话，创建时即按上述规则取最新模型，因此不做额外同步。
   - 复用：`latestSession` 不再比较 `roleId`，只按归属工作区、cwd、群 chat、是否归档与 `profile` 匹配；换工作区后下一次打开或下一条群消息新建，改 Bot 配置后则沿用已有会话并在空闲后的下一条消息按新配置重新加载；删除 Bot 不删会话。
-  - 界面隔离（打开 Bot 会话不展开工作区）：在桌面选中 Bot 会话时，仍把 `selectedId` 设为它所在的工作区以保持右侧文件面板同步，但不展开左栏工作区列表（不改 `expandedWorkspaces`），左栏工作区条目也不显示选中高亮；当前为 Bot 会话时，聊天区「新建会话」（含顶部「对话」标签旁「+」与新建会话快捷键）直接走 `bots.newSession`，不弹角色选择框（侧栏工作区行的「+」仍建该工作区的普通会话）。
+  - 界面隔离（打开 Bot 会话不展开工作区）：在桌面选中 Bot 会话时，仍把 `selectedId` 设为它所在的工作区以保持右侧文件面板同步，但不展开左栏工作区列表（不改 `expandedWorkspaces`），左栏工作区条目也不显示选中高亮；当前为 Bot 会话时，聊天区「新建会话」（含顶部「对话」标签旁「+」与新建会话快捷键）直接走 `bots.newSession`，不弹角色选择框（侧栏工作区行的「+」仍建该工作区的普通会话）。归档的 Bot 会话也收在 Bot 分区各自底部的「已归档」里（`sessionsOfBot(archivedByWorkspace, botId)`，按 `archivedAt ?? updatedAt` 倒序），支持恢复、单个删除、一键归档闲置会话（按工作区分组调用 `archiveIdleSessions`）及删除全部已归档；工作区列表（`SessionList`）的「已归档」同样经 `workspaceSessions` 过滤，Bot 删除后其未归档与已归档会话一并回到所属工作区，两端 `BulkRemoveDialog` 仍互斥接管各自显示的会话。
   - 没有工作区（或已被移除）：未设 `workspaceId` 的 Bot 在打开或新建桌面会话前（以及执行群消息时）懒创建并写回私有 `hidden` 工作区，不再报「先选工作区」；已绑定的真实工作区已被移除时仍报错 / 未点名时拒收并提示。不再因角色被删而阻断 Bot 运行。
 - **群消息**（按群内可用 Bot 路由；显式点名优先，未点名走可用默认 Bot 或唯一可用 Bot）：
   1. 插件调 `bots.inbound`，入参收窄（见下，连接器接口不变）。

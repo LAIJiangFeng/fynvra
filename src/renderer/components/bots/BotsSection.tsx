@@ -1,5 +1,7 @@
 import type { Bot, BotChat } from '@fynvra/core';
+import type { SessionSummary } from '@shared/types/chat';
 import {
+  Archive,
   ChevronRight,
   Clock,
   Ellipsis,
@@ -10,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BulkRemoveDialog, SessionRow } from '@/components/chat/SessionList';
+import { ArchivedToggle, BulkRemoveDialog, SessionRow } from '@/components/chat/SessionList';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Button } from '@/components/ui/button';
 import {
@@ -48,13 +50,16 @@ export function BotsSection() {
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const botIds = useBotIds();
   const lists = useSessionsStore((state) => state.sessionsByWorkspace);
-  // Bot 分区里的会话点删除时，由这里的确认框接管（工作区列表里的不包含它们）
+  const archivedLists = useSessionsStore((state) => state.archivedByWorkspace);
+  // Bot 分区里的会话（含已归档）点删除时，由这里的确认框接管（工作区列表里的不包含它们）
   const owns = useCallback(
     (sessionId: string) =>
-      Object.values(lists).some((list) =>
-        list.some((session) => session.id === sessionId && ownedByBot(session, botIds))
+      [lists, archivedLists].some((byWorkspace) =>
+        Object.values(byWorkspace).some((list) =>
+          list.some((session) => session.id === sessionId && ownedByBot(session, botIds))
+        )
       ),
-    [lists, botIds]
+    [lists, archivedLists, botIds]
   );
 
   // 首次展开任意 Bot 时把没加载过的工作区都加载一遍：Bot 换过工作区，旧工作区里的会话也要显示
@@ -150,10 +155,25 @@ function BotItem({
   );
   const workspaceLabel = workspace && !workspace.hidden ? workspace.name : undefined;
   const lists = useSessionsStore((state) => state.sessionsByWorkspace);
+  const archivedLists = useSessionsStore((state) => state.archivedByWorkspace);
+  const bulkByWorkspace = useSessionsStore((state) => state.bulkByWorkspace);
+  const archiveIdle = useSessionsStore((state) => state.archiveIdleSessions);
+  const requestRemove = useSessionsStore((state) => state.requestRemoveSessions);
   const sessions = useMemo(
     () => (expanded ? sessionsOfBot(lists, bot.id) : []),
     [expanded, lists, bot.id]
   );
+  const archived = useMemo(
+    () => (expanded ? sessionsOfBot(archivedLists, bot.id) : []),
+    [expanded, archivedLists, bot.id]
+  );
+  const bulkBusy = useMemo(
+    () =>
+      sessions.some((session) => Object.hasOwn(bulkByWorkspace, session.workspaceId)) ||
+      archived.some((session) => Object.hasOwn(bulkByWorkspace, session.workspaceId)),
+    [sessions, archived, bulkByWorkspace]
+  );
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // 展开时拉一次 Bot 所在工作区的会话（Bot 数据变了也重拉，群会话可能刚建出来）
@@ -172,6 +192,36 @@ function BotItem({
   };
 
   const remove = () => confirmRemoveBot(bot);
+
+  // Bot 换过工作文件夹时会话可能分布在多个工作区里，按工作区分组逐组归档闲置会话
+  const archiveAllIdle = () => {
+    const byWorkspace = new Map<string, string[]>();
+    for (const session of sessions) {
+      const ids = byWorkspace.get(session.workspaceId);
+      if (ids) ids.push(session.id);
+      else byWorkspace.set(session.workspaceId, [session.id]);
+    }
+    for (const [workspaceId, ids] of byWorkspace) void archiveIdle(workspaceId, ids);
+  };
+
+  // removeSession 按会话自己的工作区删除，跨工作区的归档会话 id 可以放一起走确认框
+  const removeAllArchived = () => {
+    const first = archived[0];
+    if (!first) return;
+    requestRemove(
+      first.workspaceId,
+      archived.map((session) => session.id)
+    );
+  };
+
+  const renderSessionRow = (session: SessionSummary) => (
+    <SessionRow
+      key={session.id}
+      session={session}
+      // 群会话按群名显示；群已移除时退回会话标题
+      title={groupChatTitle(session, chats) ?? session.title}
+    />
+  );
 
   const subtitle = [workspaceLabel, bot.groups ? t('bots.groupsMentionBadge') : undefined]
     .filter(Boolean)
@@ -246,26 +296,40 @@ function BotItem({
       </li>
       {expanded && (
         <li className="pb-1 pl-6">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void open(true)}
-            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            <MessageSquarePlus className="size-3.5" />
-            {t('bots.newSession')}
-          </button>
-          {sessions.length === 0 && (
+          <div className="flex h-7 items-center justify-between gap-1 pr-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void open(true)}
+              className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              <MessageSquarePlus className="size-3.5 shrink-0" />
+              <span className="truncate">{t('bots.newSession')}</span>
+            </button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t('sessions.bulk.archiveIdle')}
+              title={t('sessions.bulk.archiveIdle')}
+              disabled={bulkBusy || sessions.length === 0}
+              onClick={archiveAllIdle}
+            >
+              <Archive />
+            </Button>
+          </div>
+          {sessions.length === 0 && archived.length === 0 && (
             <p className="px-2 py-1 text-muted-foreground text-xs">{t('bots.noSessions')}</p>
           )}
-          {sessions.map((session) => (
-            <SessionRow
-              key={session.id}
-              session={session}
-              // 群会话按群名显示；群已移除时退回会话标题
-              title={groupChatTitle(session, chats) ?? session.title}
+          {sessions.map(renderSessionRow)}
+          {archived.length > 0 && (
+            <ArchivedToggle
+              count={archived.length}
+              open={archivedOpen}
+              onToggle={() => setArchivedOpen((value) => !value)}
+              onRemoveAll={bulkBusy ? undefined : removeAllArchived}
             />
-          ))}
+          )}
+          {archivedOpen && archived.map(renderSessionRow)}
         </li>
       )}
     </>
