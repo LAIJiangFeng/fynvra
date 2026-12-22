@@ -44,14 +44,7 @@ import { samePath } from '../gitRepository';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
 import { type BotFolderFs, botWorkDir, isExistingDirectory, validateBotFolder } from './folder';
-import {
-  PRECHECK_MAX_TOKENS,
-  PRECHECK_SYSTEM_PROMPT,
-  PRECHECK_TIMEOUT_MS,
-  parsePrecheck,
-  precheckPrompt,
-} from './precheck';
-import { cleanLabel, formatChatMessage, withAttachmentBlocks } from './prompt';
+import { cleanLabel, formatChatMessage, truncateChatPrompt, withAttachmentBlocks } from './prompt';
 import { filterBotOutbound, runBotRound, waitBotSessionIdle } from './runtime';
 import type { BotStore } from './store';
 
@@ -79,7 +72,7 @@ export interface BotServiceDeps {
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<
     AgentHostService,
-    'create' | 'prompt' | 'get' | 'observe' | 'completeText' | 'botModelFor' | 'setModel'
+    'create' | 'prompt' | 'get' | 'observe' | 'botModelFor' | 'setModel'
   > & {
     refreshBot?(botId: string): Promise<void> | void;
   };
@@ -549,7 +542,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }
 
   /**
-   * 群会话预检 / 投递前同步模型：按 Bot 当前配置与群聊规则重新计算目标 groupModel，
+   * 群会话投递前同步模型：按 Bot 当前配置重新计算目标模型，
    * 与会话当前模型不一致时切换到新模型；计算或切换失败只记日志，继续用当前模型处理，不卡住队列。
    * 只作用于带 bot.chat 的群会话。
    */
@@ -558,10 +551,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (!session?.bot?.chat) return;
     let targetInfo: IpcResult<BotModelInfo>;
     try {
-      targetInfo = await agentHost.botModelFor({
-        botId: bot.id,
-        group: true,
-      });
+      targetInfo = await agentHost.botModelFor({ botId: bot.id });
     } catch (error) {
       log(`群会话 ${sessionId} 获取 Bot 模型失败：${errorMessage(error)}`);
       return;
@@ -573,7 +563,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     if (targetInfo.warning) {
       log(`群会话 ${sessionId} 模型提示：${targetInfo.warning}`);
     }
-    const next = toSessionModelRef(targetInfo.groupModel ?? targetInfo.model);
+    const next = toSessionModelRef(targetInfo.model);
     if (sameSessionModel(session.model, next)) return;
     try {
       const switched = await agentHost.setModel({ sessionId, model: next });
@@ -600,7 +590,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   /**
    * 处理一条群消息，返回要回群的文字；群在排队期间被停用或移除时返回 undefined（不回复）。
-   * 流程：核对群与目标 Bot → 找或建该群的会话 → 拼消息 → 违规预检 → 投递并等这一轮结束 → 出站过滤。
+   * 流程：核对群与目标 Bot → 找或建该群的会话 → 等空闲 → 同步模型 → 拼消息 → 已归档先取消归档 → 投递并等这一轮结束 → 出站过滤。
    */
   async function processJob({
     pluginId,
@@ -651,8 +641,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const target = resolvedTarget;
     const bodyText = targetBot.text;
 
-    // 1. 找该（Bot，群）的会话，没有（或工作区变了）就新建；
-    //    等到空闲后先同步群会话模型（再做预检，确保带本机 CLI 模型的旧会话能自动修好）
+    // 1. 找该（Bot，群）的会话，没有（或工作区变了）就新建；等到空闲后同步群会话模型
     let sessionId = latestSession(bot.id, target, chat);
     if (!sessionId) {
       const created = await createSession(bot, target, chat);
@@ -681,25 +670,15 @@ export function createBotService(deps: BotServiceDeps): BotService {
       log(`群 ${message.chatId} 的消息没有可读内容（附件全被拒）`);
       return withBotPrefix(replyPrefix, translate('bots.replyNoContent'));
     }
-    // 超长时截断：投递给会话的就是预检看到的那一份，进会话的内容都经过预检
-    const text = precheckPrompt(
+    // 超长时截断后再投递
+    const text = truncateChatPrompt(
       withAttachmentBlocks(
         formatChatMessage(message.chatTitle || chat.title, message.sender.label, bodyText),
         files
       )
     );
 
-    // 3. 违规预检：违规或预检失败都不进会话、不执行；日志只记判定与群 id
-    const verdict = await precheck(currentSession, text);
-    if (verdict !== 'ok') {
-      log(`群 ${message.chatId} 的消息预检结果：${verdict}`);
-      return withBotPrefix(
-        replyPrefix,
-        translate(verdict === 'violation' ? 'bots.replyViolation' : 'bots.replyUnavailable')
-      );
-    }
-
-    // 4. 投递前若已归档先取消归档，最后投递这一轮
+    // 3. 投递前若已归档先取消归档，最后投递这一轮
     if (
       deps.sessions().find((session) => session.id === currentSession)?.archivedAt !== undefined
     ) {
@@ -714,35 +693,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
     }
     const reply = await runRound(currentSession, text, images);
 
-    // 5. 出站过滤：含密钥不发原文，本机路径替换掉
+    // 4. 出站过滤：含密钥不发原文，本机路径替换掉
     return withBotPrefix(
       replyPrefix,
       (await filterOutbound(reply)) ?? translate('bots.replyBlocked')
     );
-  }
-
-  /**
-   * 用群会话的模型单独判一次（不带工具）。图片不送预检，由执行兜底兜底。
-   * 模型不支持、超时、报错或输出解析不了都返回 'failed'
-   */
-  async function precheck(sessionId: string, text: string): Promise<'ok' | 'violation' | 'failed'> {
-    try {
-      const result = await agentHost.completeText({
-        sessionId,
-        systemPrompt: PRECHECK_SYSTEM_PROMPT,
-        prompt: text,
-        maxTokens: PRECHECK_MAX_TOKENS,
-        timeoutMs: PRECHECK_TIMEOUT_MS,
-      });
-      if (!result.ok) {
-        log(`预检调用失败：${result.error}`);
-        return 'failed';
-      }
-      return parsePrecheck(result.text) ?? 'failed';
-    } catch (error) {
-      log(`预检调用失败：${errorMessage(error)}`);
-      return 'failed';
-    }
   }
 
   async function pump(): Promise<void> {
@@ -955,10 +910,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       await loadStore();
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
-      return agentHost.botModelFor({
-        botId: bot.id,
-        group: bot.groups === true,
-      });
+      return agentHost.botModelFor({ botId: bot.id });
     },
     async create(input) {
       await loadStore();

@@ -243,12 +243,6 @@ describe('bots IPC', () => {
         thinking: 'high',
       },
       source: 'bot',
-      groupModel: {
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet-5-5',
-        modelName: 'Claude Sonnet 5.5',
-      },
-      groupFallback: true,
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
       ok: true,
@@ -259,12 +253,6 @@ describe('bots IPC', () => {
         thinking: 'high',
       },
       source: 'bot',
-      groupModel: {
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet-5-5',
-        modelName: 'Claude Sonnet 5.5',
-      },
-      groupFallback: true,
     });
 
     service.modelInfo.mockResolvedValueOnce({
