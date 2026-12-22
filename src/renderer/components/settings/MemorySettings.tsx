@@ -23,7 +23,7 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatRelativeTime } from '@/components/chat/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -71,12 +71,12 @@ async function safely<R extends object>(call: () => Promise<IpcResult<R>>): Prom
   }
 }
 
-/** 记忆：开关类设置 + 按工作区管理记忆列表（docs/ARCHITECTURE.md §7.15） */
-export function MemorySettings() {
+/** 记忆：开关类设置 + 按工作区管理记忆列表（docs/ARCHITECTURE.md §7.15）；传入 scopeId 时仅内嵌该作用域的记忆列表并隐藏范围选择 */
+export function MemorySettings({ scopeId }: { scopeId?: string } = {}) {
   return (
     <div className="grid gap-8">
-      <PreferencesSection />
-      <ListSection />
+      {scopeId === undefined && <PreferencesSection />}
+      <ListSection scopeId={scopeId} />
     </div>
   );
 }
@@ -182,8 +182,12 @@ const MEMORY_PAGE_SIZE = 10;
 
 type Editing = { kind: 'add' } | { kind: 'edit'; memory: MemoryView } | null;
 
-function ListSection() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
+function ListSection({ scopeId }: { scopeId?: string }) {
+  const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
+  const workspaces = useMemo(
+    () => allWorkspaces.filter((workspace) => !workspace.hidden),
+    [allWorkspaces]
+  );
   const selectedId = useWorkspacesStore((state) => state.selectedId);
   const enabled = useGeneralPreferencesStore((state) => state.memory.enabled);
   const t = useT();
@@ -195,15 +199,22 @@ function ListSection() {
   const [editing, setEditing] = useState<Editing>(null);
   const activeWorkspace = useRef<string | null>(null);
   const request = useRef(0);
-  // 默认选当前工作区；选过的工作区被移除时退回当前工作区
+  const scopeItems = useMemo(
+    () => workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+    [workspaces]
+  );
+  // 传入固定作用域时直接使用；否则默认选当前可见工作区，再退回首个可见工作区
   const workspaceId =
-    (picked && workspaces.some((workspace) => workspace.id === picked) ? picked : null) ??
-    selectedId ??
-    workspaces[0]?.id ??
+    scopeId ??
+    (picked && scopeItems.some((item) => item.value === picked) ? picked : null) ??
+    (selectedId && workspaces.some((workspace) => workspace.id === selectedId)
+      ? selectedId
+      : null) ??
+    scopeItems[0]?.value ??
     null;
   const nameOf = useCallback(
-    (wid: string) => workspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
-    [workspaces]
+    (wid: string) => allWorkspaces.find((workspace) => workspace.id === wid)?.name ?? wid,
+    [allWorkspaces]
   );
 
   const load = useCallback(async (wid: string) => {
@@ -275,10 +286,6 @@ function ListSection() {
     if (ok) await run(() => memoryApi.remove({ workspaceId, id: memory.id }));
   };
 
-  const workspaceItems = workspaces.map((workspace) => ({
-    value: workspace.id,
-    label: workspace.name,
-  }));
   const ordered = groupMemories(list?.memories ?? []).flatMap(({ items }) => items);
   const pages = Math.max(1, Math.ceil(ordered.length / MEMORY_PAGE_SIZE));
   const currentPage = Math.min(page, pages);
@@ -292,29 +299,31 @@ function ListSection() {
       title={t('settings.memory.listTitle')}
       actions={
         <>
-          <Select
-            items={workspaceItems}
-            value={workspaceId}
-            onValueChange={(next) => {
-              if (typeof next === 'string') setPicked(next);
-            }}
-          >
-            <SelectTrigger
-              id={`${id}-workspace`}
-              aria-label={t('settings.memory.workspace')}
-              size="sm"
-              className="w-48"
+          {scopeId === undefined && (
+            <Select
+              items={scopeItems}
+              value={workspaceId}
+              onValueChange={(next) => {
+                if (typeof next === 'string') setPicked(next);
+              }}
             >
-              <SelectValue placeholder={t('settings.memory.noWorkspace')} />
-            </SelectTrigger>
-            <SelectContent>
-              {workspaceItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+              <SelectTrigger
+                id={`${id}-workspace`}
+                aria-label={t('settings.memory.scope')}
+                size="sm"
+                className="w-48"
+              >
+                <SelectValue placeholder={t('settings.memory.noWorkspace')} />
+              </SelectTrigger>
+              <SelectContent>
+                {scopeItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Button
             size="sm"
             variant="outline"

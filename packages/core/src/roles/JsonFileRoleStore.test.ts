@@ -55,6 +55,7 @@ describe('JsonFileRoleStore', () => {
     expect((await store.list()).map((role) => role.id)).toEqual([
       'orchestrator',
       'worker',
+      'assistant',
       'reviewer',
       'tester',
     ]);
@@ -89,7 +90,11 @@ describe('JsonFileRoleStore', () => {
     expect(JSON.parse(await readFile(join(dir, 'orchestrator.json'), 'utf8'))).toEqual(stored);
     const reopened = createStore();
     expect(await reopened.get('orchestrator')).toEqual({ ...edited, builtin: true });
-    expect((await reopened.list()).map((role) => role.id)).toEqual(['orchestrator', 'worker']);
+    expect((await reopened.list()).map((role) => role.id)).toEqual([
+      'orchestrator',
+      'worker',
+      'assistant',
+    ]);
     expect((await reopened.list())[0]).toEqual({ ...edited, builtin: true });
     expect(getBuiltinRole('orchestrator')).toEqual(original);
     for (const id of ['orchestrator', 'worker']) {
@@ -114,6 +119,21 @@ describe('JsonFileRoleStore', () => {
     expect(await createStore().get(original.id)).toEqual(cleared);
     await store.save(original);
     expect(await createStore().get(original.id)).toEqual(original);
+  });
+
+  it('内置 assistant 可覆盖、保存默认模板即恢复，不能删除', async () => {
+    const original = getBuiltinRole('assistant') as Role;
+    const store = createStore();
+    await store.save({ ...original, systemPrompt: '只答问题', approvalMode: 'supervised' });
+    expect(await createStore().get('assistant')).toMatchObject({
+      systemPrompt: '只答问题',
+      approvalMode: 'supervised',
+      builtin: true,
+    });
+    await store.save(original);
+    expect(await createStore().get('assistant')).toEqual(original);
+    expect((await store.remove('assistant')).ok).toBe(false);
+    expect(await createStore().get('assistant')).toEqual(original);
   });
 
   it('损坏的内置覆盖文件回退默认并报告，不影响自定义角色', async () => {
@@ -184,7 +204,7 @@ describe('JsonFileRoleStore', () => {
     const onInvalidFile = vi.fn();
     const store = createStore(realFs, onInvalidFile);
     const roles = await store.list();
-    expect(roles.map((role) => role.id)).toEqual(['orchestrator', 'worker', 'tester']);
+    expect(roles.map((role) => role.id)).toEqual(['orchestrator', 'worker', 'assistant', 'tester']);
     expect(roles[1]?.name).toBe('Worker');
 
     const reasons = Object.fromEntries(onInvalidFile.mock.calls);
@@ -220,6 +240,7 @@ describe('JsonFileRoleStore', () => {
     expect((await store.list()).map((role) => role.id)).toEqual([
       'orchestrator',
       'worker',
+      'assistant',
       'tester',
     ]);
     expect(await store.get('reviewer')).toBeUndefined();

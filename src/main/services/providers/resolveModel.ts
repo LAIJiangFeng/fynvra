@@ -83,12 +83,8 @@ export function createModelResolver(
       if (ref?.thinking !== undefined && !isThinkingLevel(ref.thinking)) {
         return { ok: false, error: 'invalid thinking level' };
       }
-      if (ref?.providerId === AGY_PROVIDER_ID) {
-        return resolveAgyRef(agy, ref);
-      }
-      if (ref?.providerId === PI_ULTRA_PROVIDER_ID) {
-        return resolvePiUltraRef(piUltra, ref);
-      }
+      if (ref?.providerId === AGY_PROVIDER_ID) return resolveAgyRef(agy, ref);
+      if (ref?.providerId === PI_ULTRA_PROVIDER_ID) return resolvePiUltraRef(piUltra, ref);
       let providers: StoredProvider[];
       try {
         providers = await (source ?? getProviderStore()).list();

@@ -1,6 +1,7 @@
 import { registerAgyHandlers } from './agy';
 import { registerAppDialogHandlers } from './appDialog';
 import { registerAppPluginHandlers } from './appPlugins';
+import { registerBotHandlers } from './bots';
 import { registerBrowserHandlers } from './browser';
 import { registerFilesHandlers } from './files';
 import { registerGitHandlers } from './git';
@@ -51,4 +52,5 @@ export function registerIpcHandlers(): void {
   registerNotificationHandlers();
   registerUsageHandlers();
   registerBrowserHandlers();
+  registerBotHandlers();
 }

@@ -8,7 +8,6 @@ import {
   normalizeThinkingLevel,
   parseRole,
   type Role,
-  type SessionProfile,
   type ThinkingLevel,
 } from '@fynvra/core';
 import { parseAgyModelEntries } from '../agy/catalog';
@@ -228,10 +227,15 @@ export interface SpawnSessionSpec {
    * 其他角色只能写/改 Markdown 文档，改其他文件的工具被拦截，非只读命令和 MCP 工具要人确认。运行中由 set-plan-mode 切换
    */
   planMode?: boolean;
-  /** 会话档位（渠道插件会话）：来自会话记录，普通会话不带 */
-  profile?: SessionProfile;
-  /** 档位会话的输出语言名（如 `Simplified Chinese`）：取自界面语言，普通会话不带 */
-  profileLanguage?: string;
+  /** 会话档位：来自会话记录，只有小助理群会话及其 worker 带 group；已停用的旧档位不会启动 */
+  profile?: 'group';
+  /**
+   * group 档位禁止读写的绝对路径（Main 算：userData、pi agentDir、家目录下的凭据目录与文件）；
+   * 只有 group 会话带
+   */
+  groupSensitivePaths?: string[];
+  /** group 档位在敏感根之内仍允许只读访问的目录（如 Bot 资料文件夹） */
+  groupReadableRoots?: string[];
   /** 项目记忆（§7.15）：只给需要注入的非档位会话带；缺省 = 不注入、不注册工具 */
   memory?: SpawnMemorySpec;
 }
@@ -240,7 +244,7 @@ export interface SpawnSessionSpec {
  * host-invoke 的目标：编排工具背后的 OrchestrationHost、worker 工具背后的 WorkerHost，
  * 或 fynvra_config 背后的 Main 配置宿主（所有会话都有）。
  */
-export type HostKind = 'orchestration' | 'worker' | 'config' | 'telegram' | 'memory' | 'browser';
+export type HostKind = 'orchestration' | 'worker' | 'config' | 'memory' | 'browser';
 
 /** 配置 Fynvra 的 agent 工具名（与 agent-runtime 的 CONFIG_TOOL_NAME 相同） */
 export const CONFIG_TOOL_NAME = 'fynvra_config';
@@ -468,7 +472,6 @@ const HOST_KIND_SET: Record<HostKind, true> = {
   orchestration: true,
   worker: true,
   config: true,
-  telegram: true,
   memory: true,
   browser: true,
 };
@@ -1103,8 +1106,17 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
   if (!isOptional(shellPath, isNonEmptyString) || !isOptional(inPlace, isBoolean)) return null;
   if (!isOptional(planMode, isBoolean)) return null;
   const { profile } = record;
-  if (profile !== undefined && profile !== 'triage' && profile !== 'restricted') return null;
-  if (!isOptional(record.profileLanguage, isNonEmptyString)) return null;
+  if (profile !== undefined && profile !== 'group') return null;
+  const groupSensitivePaths =
+    record.groupSensitivePaths === undefined
+      ? undefined
+      : parseStringList(record.groupSensitivePaths);
+  if (groupSensitivePaths === null) return null;
+  const groupReadableRoots =
+    record.groupReadableRoots === undefined
+      ? undefined
+      : parseStringList(record.groupReadableRoots);
+  if (groupReadableRoots === null) return null;
   const memory = record.memory === undefined ? undefined : parseMemorySpec(record.memory);
   if (memory === null) return null;
   return {
@@ -1147,9 +1159,8 @@ function parseSpawnSessionSpec(raw: unknown): SpawnSessionSpec | null {
     ...(inPlace === true ? { inPlace: true } : {}),
     ...(planMode === true ? { planMode: true } : {}),
     ...(profile !== undefined ? { profile } : {}),
-    ...(record.profileLanguage !== undefined
-      ? { profileLanguage: record.profileLanguage as string }
-      : {}),
+    ...(groupSensitivePaths ? { groupSensitivePaths } : {}),
+    ...(groupReadableRoots ? { groupReadableRoots } : {}),
     ...(memory ? { memory } : {}),
   };
 }

@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { AppPluginPermission } from '@shared/types/appPlugins';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAppPluginRegistry } from './registry';
+import { type AppPluginRecord, createAppPluginRegistry } from './registry';
 import { createAppPluginRuntime, pickPluginEnv } from './runtime';
 import { createPluginSecretStore } from './secrets';
 import { createAppPluginService } from './service';
@@ -43,7 +44,16 @@ function fakeTimers() {
   };
 }
 
-async function setup(options: { enabled?: boolean; autoActivate?: boolean } = {}) {
+async function setup(
+  options: {
+    enabled?: boolean;
+    autoActivate?: boolean;
+    permissions?: AppPluginPermission[];
+    onLaunched?: (record: AppPluginRecord) => void;
+    onExited?: (id: string) => void;
+    readMain?: () => Promise<string | { error: string } | null>;
+  } = {}
+) {
   const registry = createAppPluginRegistry({ filePath: join(dir, 'fynvra-plugins.json') });
   const root = join(dir, 'fynvra-plugins');
   const path = join(root, ID);
@@ -55,7 +65,7 @@ async function setup(options: { enabled?: boolean; autoActivate?: boolean } = {}
     source: 'market',
     path,
     enabled: options.enabled ?? true,
-    permissions: [],
+    permissions: options.permissions ?? [],
   });
   const { fork, processes } = createFakeFork({ autoActivate: options.autoActivate });
   const timers = fakeTimers();
@@ -83,8 +93,10 @@ async function setup(options: { enabled?: boolean; autoActivate?: boolean } = {}
       await mkdir(path, { recursive: true });
     },
     entryPathOf: (record, main) => join(record.path, main),
-    readMain: async () => 'dist/host.js',
+    readMain: options.readMain ?? (async () => 'dist/host.js'),
     onChanged,
+    onLaunched: options.onLaunched,
+    onExited: options.onExited,
     env: { PATH: '/bin', Path2: 'x', OPENAI_API_KEY: 'sk-1', HTTPS_PROXY: 'http://p', TEMP: '/t' },
     now: () => clock,
     setTimer: timers.setTimer,
@@ -114,6 +126,32 @@ async function setup(options: { enabled?: boolean; autoActivate?: boolean } = {}
 }
 
 describe('生命周期', () => {
+  it('进程启动后调 onLaunched（带登记与权限），退出后调 onExited；钩子抛错只记日志', async () => {
+    const onExited = vi.fn();
+    const onLaunched = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const t = await setup({ permissions: ['bot'], onLaunched, onExited });
+    await t.runtime.startAll();
+    expect(onLaunched).toHaveBeenCalledWith(
+      expect.objectContaining({ id: ID, permissions: ['bot'] })
+    );
+    expect(t.runtime.status(ID)).not.toBe('crashed');
+    expect(t.log).toHaveBeenCalledWith(ID, 'error', expect.stringContaining('boom'));
+    await t.runtime.stop(ID);
+    expect(onExited).toHaveBeenCalledWith(ID);
+  });
+
+  it('旧版渠道插件（readMain 带 error）：不启动进程，停用并记下原因', async () => {
+    const t = await setup({ readMain: async () => ({ error: 'channel permission removed' }) });
+    await t.runtime.startAll();
+    expect(t.processes).toHaveLength(0);
+    expect(await t.registry.get(ID)).toMatchObject({
+      enabled: false,
+      lastError: 'channel permission removed',
+    });
+  });
+
   it('启动：只给白名单环境变量，cwd 为私有数据目录，收到 activated 后为 running', async () => {
     const t = await setup({ autoActivate: false });
     await t.runtime.startAll();

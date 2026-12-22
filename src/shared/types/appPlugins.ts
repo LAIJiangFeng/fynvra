@@ -29,6 +29,16 @@ export interface AppPluginManifest {
   permissions: AppPluginPermission[];
 }
 
+/** 清单还声明已删除的 channel 权限：旧版渠道插件，依赖已删的 channel.* API，不能再加载 */
+export function requestsRetiredChannelPermission(raw: unknown): boolean {
+  const permissions = asRecord(raw)?.permissions;
+  return Array.isArray(permissions) && permissions.includes('channel');
+}
+
+export const CHANNEL_PERMISSION_RETIRED_CODE = 'channel-permission-retired';
+export const CHANNEL_PERMISSION_RETIRED_ERROR =
+  'this plugin requests the removed "channel" permission (the triage / duty channel API is gone); update it to a version that uses the bots API';
+
 /** host.main：包内相对 POSIX 路径，`.js` / `.mjs`，不含 `..`、反斜杠、空段，不以 `/` 开头 */
 export function isAppPluginMain(value: unknown): value is string {
   return isSafeMarketPath(value) && /\.(m?js)$/.test(value);

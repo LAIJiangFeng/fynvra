@@ -19,8 +19,8 @@ export const APP_PLUGIN_PERMISSIONS = [
   'notifications',
   'network',
   'workspaces',
-  'channel',
   'ui',
+  'bot',
 ] as const;
 export type AppPluginPermission = (typeof APP_PLUGIN_PERMISSIONS)[number];
 export type MarketPermission = (typeof MARKET_PERMISSIONS)[number] | AppPluginPermission;

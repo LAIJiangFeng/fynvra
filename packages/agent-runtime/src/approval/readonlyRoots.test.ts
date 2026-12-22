@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { ApprovalMode, SessionProfile } from '@fynvra/core';
+import type { ApprovalMode } from '@fynvra/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type ApprovalRequestFn, createApprovalGate } from './gate';
 import { insideReadonlyRoot } from './profilePolicy';
@@ -39,14 +39,13 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-function setup(mode: ApprovalMode, profile?: SessionProfile) {
+function setup(mode: ApprovalMode) {
   const request = vi.fn<ApprovalRequestFn>(async () => 'allowSession');
   const gate = createApprovalGate({
     mode,
     request,
     cwd,
     readonlyRoots: [copies],
-    ...(profile ? { profile: () => profile } : {}),
   });
   const check = (toolName: string, input: unknown) =>
     gate.check({ toolCallId: 'c', toolName, input });
@@ -98,21 +97,4 @@ describe('approval gate: read-only roots', () => {
     expect(await env.check('grep', { pattern: 'boot', path: copies })).toBeUndefined();
     expect(await env.check('write', { path: 'src/a.ts', content: 'x' })).toBeUndefined();
   });
-
-  it.each<SessionProfile>(['triage', 'restricted'])(
-    '%s 会话可以读副本目录，但仍不能写，其他工作目录外的路径照旧拒绝',
-    async (profile) => {
-      const env = setup('supervised', profile);
-      expect(await env.check('read', { path: copy })).toBeUndefined();
-      expect(await env.check('grep', { pattern: 'boot', path: copies })).toBeUndefined();
-      expect(await env.check('ls', { path: copies })).toBeUndefined();
-      expect((await env.check('write', { path: copy, content: 'x' }))?.reason).toContain(
-        'read-only'
-      );
-      expect(
-        (await env.check('read', { path: path.join(outside, 'secret.txt') }))?.reason
-      ).toContain('outside the working directory');
-      expect((await env.check('read', { path: `@${copy}` }))?.reason).toBeDefined();
-    }
-  );
 });

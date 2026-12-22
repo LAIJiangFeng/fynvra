@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ASSISTANT_ROLE_ID,
   BUILTIN_ROLES,
   getBuiltinRole,
   isBuiltinRoleId,
   ORCHESTRATOR_ROLE_ID,
   WORKER_ROLE_ID,
 } from './builtin';
+import { JsonFileRoleStore } from './JsonFileRoleStore';
 import { parseRole } from './parseRole';
 
 describe('BUILTIN_ROLES', () => {
-  it('恰好是 orchestrator 与 worker，且都标记为内置', () => {
-    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual([ORCHESTRATOR_ROLE_ID, WORKER_ROLE_ID]);
+  it('恰好是 orchestrator、worker 与 assistant，且都标记为内置', () => {
+    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual([
+      ORCHESTRATOR_ROLE_ID,
+      WORKER_ROLE_ID,
+      ASSISTANT_ROLE_ID,
+    ]);
     expect(ORCHESTRATOR_ROLE_ID).toBe('orchestrator');
     expect(WORKER_ROLE_ID).toBe('worker');
+    expect(ASSISTANT_ROLE_ID).toBe('assistant');
     for (const role of BUILTIN_ROLES) expect(role.builtin).toBe(true);
   });
 
@@ -73,6 +80,55 @@ describe('BUILTIN_ROLES', () => {
     expect(role?.mcpServerIds).toEqual([]);
   });
 
+  it('assistant：小助理，全部工具 + full 审批，提示词覆盖答问、修 bug、提交与 PR、简短回复', () => {
+    const role = getBuiltinRole(ASSISTANT_ROLE_ID);
+    expect(role?.name).toBe('小助理');
+    expect(role?.tools).toBe('all');
+    expect(role?.approvalMode).toBe('full');
+    const prompt = role?.systemPrompt ?? '';
+    for (const point of [
+      'find the cause in the code first',
+      'ask a short clarifying question',
+      'run the relevant checks',
+      'commit the change',
+      'pull request',
+      'Keep replies short',
+      'language of the person who asked',
+    ]) {
+      expect(prompt).toContain(point);
+    }
+  });
+
+  it('本机已有 id 为 assistant 的自定义角色：按内置覆盖配置读出，内容不丢、文件不删', async () => {
+    const custom = {
+      id: 'assistant',
+      name: 'My helper',
+      systemPrompt: 'custom prompt',
+      skillIds: ['tdd'],
+      mcpServerIds: [],
+      tools: 'readonly',
+      approvalMode: 'supervised',
+    };
+    const files = new Map([['/roles/assistant.json', JSON.stringify(custom)]]);
+    const notFound = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
+    const fs = {
+      readdir: async () => [...files.keys()].map((path) => path.slice('/roles/'.length)),
+      readFile: async (path: string) => {
+        const text = files.get(path);
+        if (text === undefined) throw notFound();
+        return text;
+      },
+      unlink: async () => {
+        throw new Error('unexpected unlink');
+      },
+    };
+    const store = new JsonFileRoleStore({ fs: fs as never, dir: '/roles' });
+    expect(await store.get('assistant')).toMatchObject({ ...custom, builtin: true });
+    expect((await store.list()).find((role) => role.id === 'assistant')?.name).toBe('My helper');
+    expect(await store.remove('assistant')).toMatchObject({ ok: false });
+    expect(files.has('/roles/assistant.json')).toBe(true);
+  });
+
   it('内置角色自身能通过 parseRole', () => {
     for (const role of BUILTIN_ROLES) {
       expect(parseRole(role)).toEqual({ ok: true, role });
@@ -93,6 +149,7 @@ describe('BUILTIN_ROLES', () => {
   it('isBuiltinRoleId / getBuiltinRole 只认内置 id', () => {
     expect(isBuiltinRoleId('orchestrator')).toBe(true);
     expect(isBuiltinRoleId('worker')).toBe(true);
+    expect(isBuiltinRoleId('assistant')).toBe(true);
     expect(isBuiltinRoleId('tester')).toBe(false);
     expect(isBuiltinRoleId('toString')).toBe(false);
     expect(getBuiltinRole('tester')).toBeUndefined();

@@ -29,5 +29,7 @@ describe('memoryPrompt', () => {
     expect(prompt).toContain('profile:');
     expect(prompt).toContain('reference:');
     expect(prompt).toContain('project_memory_history');
+    expect(prompt).toContain('recent user message');
+    expect(prompt).toContain('Never ask the user to say');
   });
 });

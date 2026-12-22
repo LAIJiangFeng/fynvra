@@ -62,7 +62,6 @@ import type { WorkerSessionLauncher } from './launcher';
 import {
   buildPullRequestBody,
   isValidBranchName,
-  linkOrSubmodulePaths,
   type PullRequestGateDeps,
   pullRequestInputError,
   pullRequestUrlOf,
@@ -74,12 +73,11 @@ import type { WorkflowEngine } from './workflowEngine';
 import { cleanupStatus, mergedCleanupBlocker, worktreeGone } from './worktreeCleanup';
 import { isInsideDirectory } from './worktreesRoot';
 
-/** 在 worktree 里执行检查命令（经 shell）；非零退出码照常返回。`restricted` 时命令只带白名单环境变量。 */
+/** 在 worktree 里执行检查命令（经 shell）；非零退出码照常返回。 */
 export type RunChecksFn = (
   cwd: string,
   command: string,
-  signal?: AbortSignal,
-  options?: { restricted?: boolean }
+  signal?: AbortSignal
 ) => Promise<{ exitCode: number; output: string; durationMs: number }>;
 
 /**
@@ -96,11 +94,6 @@ export interface OrchestrationHostDeps {
    * 普通目录（`workspace.vcs` 为 `none`）没有分支，为空串：worker 直接在工作区目录里干活，整条编排不跑 git。
    */
   coordinatorBranch: string;
-  /**
-   * 主 agent 会话受限：此时 `coordinatorBranch` 是公开基线 `refs/remotes/origin/<defaultBranch>`，
-   * 不能合并，open_pull_request 的推送闸门加查保护路径、符号链接与子模块。
-   */
-  restricted: boolean;
   /** git 工作区用不了 worktree、本 Host 降成原地派发：工作流引擎仍按 git 隔离，工作流任务直接拒绝。 */
   workflowsUnavailable?: boolean;
   /** 诊断日志，默认 console.warn。 */
@@ -370,8 +363,7 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     if (!inPlace) {
       const created = await createWorktree(task);
       if (created.ok) worktree = created.worktree;
-      // 受限协调者不能原地改用户目录；其余建不了 worktree（如还没有提交的仓库）时派发不能卡住，改为原地
-      else if (deps.restricted) return created;
+      // 建不了 worktree（如还没有提交的仓库）时派发不能卡住，改为原地
       else log(`${created.error}; dispatching task ${task.id} in place`);
     }
     const dispatchId = newId('dispatch');
@@ -398,7 +390,7 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
    * 任何失败只记日志，绝不阻塞派发或合并。
    */
   async function autoSave(reason: string): Promise<void> {
-    if (workspace.autoCommit !== true || inPlace || deps.restricted) return;
+    if (workspace.autoCommit !== true || inPlace) return;
     try {
       const branch = await currentBranch(deps.exec, repoPath);
       if (branch !== coordinatorBranch) {
@@ -455,7 +447,7 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
   async function createTaskWorktree(task: Task): Promise<HostResult<{ worktree?: Worktree }>> {
     if (inPlace) return { ok: true };
     const created = await createWorktree(task);
-    if (created.ok || deps.restricted) return created;
+    if (created.ok) return created;
     return fail(`${WORKFLOWS_UNAVAILABLE} (${created.error})`);
   }
 
@@ -849,10 +841,7 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     if (cwd === undefined) return fail(cleanedUp(found.dispatch));
     const verdict = checkCommand(input.command, policy);
     if (!verdict.ok) return fail(verdict.error);
-    // 值班协调者的检查命令只带白名单环境变量；普通协调者不变
-    const result = deps.restricted
-      ? await deps.runChecks(cwd, verdict.command, signal, { restricted: true })
-      : await deps.runChecks(cwd, verdict.command, signal);
+    const result = await deps.runChecks(cwd, verdict.command, signal);
     if (result.exitCode === 0) {
       const passed = passedChecks.get(found.dispatch.id) ?? [];
       if (!passed.includes(verdict.command)) passed.push(verdict.command);
@@ -888,9 +877,6 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
       return fail(
         `the worktree of dispatch ${dispatch.id} has uncommitted changes or untracked files and only committed work is merged; ask the worker to commit them first (reject_work)`
       );
-    }
-    if (deps.restricted) {
-      return fail('a restricted coordinator cannot merge; deliver the work with open_pull_request');
     }
     if (worktree.baseRef !== coordinatorBranch) {
       return fail(
@@ -958,21 +944,6 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     return undefined;
   }
 
-  /** 受限任务指向空 hooks 目录并 --no-verify：不让 pre-push 等 hooks 在本机跑被改过的项目代码 */
-  async function pushBranch(branch: string, restricted: boolean) {
-    if (!restricted) return deps.exec('git', ['push', '-u', 'origin', branch], repoPath);
-    const hooks = await mkdtemp(join(tmpdir(), 'fynvra-hooks-'));
-    try {
-      return await deps.exec(
-        'git',
-        ['-c', `core.hooksPath=${hooks}`, 'push', '--no-verify', '-u', 'origin', branch],
-        repoPath
-      );
-    } finally {
-      await rm(hooks, { recursive: true, force: true }).catch(() => undefined);
-    }
-  }
-
   /** gh 起不来（没装）时返回 undefined */
   async function runGh(args: string[]) {
     try {
@@ -1038,17 +1009,11 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
       return fail(`${branch} has no new commits relative to ${base}; nothing to push`);
 
     // 闸门：整段改动文件（不认重命名，源路径也要查）、diff 正文、提交元数据、标题与正文
-    const restricted = deps.restricted;
     const files = (
       await gitText(['diff', '--name-only', '--no-renames', '-z', mergeBase, headCommit])
     )
       .split('\0')
       .filter((file) => file !== '');
-    const links = restricted
-      ? linkOrSubmodulePaths(
-          await gitText(['diff', '--raw', '--no-renames', '-z', mergeBase, headCommit])
-        )
-      : [];
     // --text / --no-textconv：.gitattributes 不能把真实内容藏成 binary 或交给 textconv
     const diff = await gitText([
       'diff',
@@ -1066,7 +1031,6 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
       summary: input.summary,
       files,
       checks: passedChecks.get(dispatch.id) ?? [],
-      restricted,
     });
     let known: readonly string[];
     let local: Awaited<ReturnType<PullRequestGateDeps['localInfo']>>;
@@ -1078,9 +1042,6 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
       return fail('could not read the known secrets for the push check; nothing was pushed');
     }
     const refused = pushGateError({
-      restricted,
-      files,
-      links,
       text: [diff, messages, input.title, body].join('\n'),
       known,
       local,
@@ -1092,7 +1053,7 @@ export function createOrchestrationHost(deps: OrchestrationHostDeps): Orchestrat
     const auth = await runGh(['auth', 'status']);
     if (auth === undefined || auth.code !== 0) return fail(GH_LOGGED_OUT);
 
-    const pushed = await pushBranch(branch, restricted);
+    const pushed = await deps.exec('git', ['push', '-u', 'origin', branch], repoPath);
     if (pushed.code !== 0) {
       return fail(`git push failed: ${redact(pushed.stderr || pushed.stdout, known)}`);
     }

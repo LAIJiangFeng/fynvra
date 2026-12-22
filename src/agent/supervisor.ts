@@ -41,8 +41,6 @@ import {
   type HostInvokerOptions,
   memoryHostProxy,
   orchestrationHostProxy,
-  type TriageHost,
-  triageHostProxy,
   workerHostProxy,
 } from './hostProxy';
 
@@ -97,8 +95,6 @@ export interface OpenSessionInput {
   workerHost: WorkerHost | null;
   /** 所有会话都有：fynvra_config 经 host-invoke（kind: 'config'）转给 Main 的配置宿主 */
   configHost?: ConfigHost | null;
-  /** 仅 `spec.profile === 'triage'` 的会话有：triage_report 经 host-invoke（kind: 'telegram'）转给 Main */
-  triageHost?: TriageHost | null;
   /** spec 带 memory 且不是档位会话时才有：project_memory_* 经 host-invoke（kind: 'memory'）转给 Main */
   memoryHost?: MemoryHost | null;
   /** 普通非档位会话都有：browser_inspect 经 host-invoke（kind: 'browser'）转给 Main */
@@ -428,7 +424,6 @@ export class SessionSupervisor {
         workerHost: spec.worker ? workerHostProxy(call('worker')) : null,
         // 档位会话没有 fynvra_config
         configHost: spec.profile ? null : configHostProxy(call('config')),
-        triageHost: spec.profile === 'triage' ? triageHostProxy(call('telegram')) : null,
         // 档位会话一律没有记忆（与 agent-runtime 的拦截互为纵深防御）
         memoryHost: spec.memory && !spec.profile ? memoryHostProxy(call('memory')) : null,
         // 档位会话禁用内置浏览器

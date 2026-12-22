@@ -985,4 +985,147 @@ describe('Google AI Ultra (Pi CLI) 探测与 RPC 端到端桥接', () => {
 
     expect(events.some((e) => e.type === 'message_end')).toBe(true);
   });
+
+  it('beforeToolCall 拦下工具调用时返回拒绝原因且绝不执行 tool.execute', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fynvra-pi-ultra-block-'));
+    tempDirs.push(root);
+    const agentDir = join(root, 'agent');
+    mkdirSync(agentDir, { recursive: true });
+    const executeSpy = vi.fn(async () => ({
+      content: [{ type: 'text', text: 'SHOULD_NOT_EXECUTE' }],
+      details: {},
+    }));
+
+    const scriptPath = join(root, 'fake-pi-block.mjs');
+    writeFileSync(
+      scriptPath,
+      `
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  process.stdout.write('1.10.0\\n');
+  process.exit(0);
+}
+const extPath = args[args.indexOf('-e') + 1];
+const registeredTools = new Map();
+const mockPi = {
+  registerTool(def) { registeredTools.set(def.name, def); },
+  on() {},
+};
+const extModule = await import(pathToFileURL(extPath).href);
+await extModule.default(mockPi);
+const emit = (p) => process.stdout.write(JSON.stringify(p) + '\\n');
+createInterface({ input: process.stdin }).on('line', async (line) => {
+  if (!line.trim()) return;
+  const cmd = JSON.parse(line);
+  if (cmd.type === 'get_state') {
+    emit({ id: cmd.id, type: 'response', command: 'get_state', success: true, data: { model: { provider: 'google-ai-ultra', id: 'gemini-4-carbon' }, thinkingLevel: 'high' } });
+    return;
+  }
+  if (cmd.type !== 'prompt') {
+    emit({ id: cmd.id, type: 'response', command: cmd.type, success: true });
+    return;
+  }
+  emit({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+  const def = registeredTools.get('write');
+  const res = await def.execute('rpc-block-1', { path: '../outside.txt', content: 'x' }, new AbortController().signal);
+  const reply = JSON.stringify(res);
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_start' } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: reply } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_end', content: reply } });
+  emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage: { input: 1, output: 1, totalTokens: 2 } } });
+  emit({ type: 'agent_end', messages: [], willRetry: false });
+});
+`,
+      'utf8'
+    );
+    setPiUltraWorkerConfig({ binaryPath: scriptPath });
+
+    const registry = createModelRegistry(await createWorkerModelRuntime(agentDir));
+    const { model } = await registry.resolve({
+      providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+      api: PI_ULTRA_API_ID,
+      modelId: 'gemini-4-carbon',
+      thinking: 'high',
+    });
+
+    const mockSession = {
+      model,
+      thinkingLevel: 'high',
+      subscribe: () => () => {},
+      agent: {
+        state: {
+          systemPrompt: 'sys',
+          messages: [],
+          tools: [
+            {
+              name: 'write',
+              label: 'write',
+              description: 'Write file',
+              parameters: {
+                type: 'object',
+                properties: { path: { type: 'string' }, content: { type: 'string' } },
+              },
+              execute: executeSpy,
+            },
+          ],
+        },
+        beforeToolCall: vi.fn(async () => ({
+          block: true,
+          reason: 'group session: outside workspace refused',
+        })),
+        prompt: async () =>
+          streamPiUltra(
+            model,
+            normalizeContext({
+              messages: [
+                { role: 'user', content: [{ type: 'text', text: 'write' }], timestamp: 0 },
+              ],
+            }),
+            { reasoning: 'high' }
+          ).result(),
+      },
+    };
+
+    const bridge = attachPiUltraBridgeToSession({
+      session: mockSession as unknown as AgentSession,
+      sessionId: 'ultra-block-test',
+      agentDir,
+      spec: {
+        role: {
+          id: 'assistant',
+          name: 'Assistant',
+          tools: 'all',
+          approvalMode: 'full',
+          skillIds: [],
+          mcpServerIds: [],
+        },
+        cwd: root,
+        sessionFile: join(root, 'session.jsonl'),
+        model: {
+          providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+          api: PI_ULTRA_API_ID,
+          modelId: 'gemini-4-carbon',
+          thinking: 'high',
+        },
+        skills: [],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        profile: 'group',
+      },
+    });
+
+    try {
+      const msg = await mockSession.agent.prompt();
+      const text = msg.content.find((b) => b.type === 'text')?.text ?? '';
+      const parsed = JSON.parse(text) as { isError?: boolean; content?: Array<{ text?: string }> };
+      expect(parsed.isError).toBe(true);
+      expect(parsed.content?.[0]?.text).toBe('group session: outside workspace refused');
+      expect(executeSpy).not.toHaveBeenCalled();
+    } finally {
+      await bridge.dispose();
+    }
+  });
 });

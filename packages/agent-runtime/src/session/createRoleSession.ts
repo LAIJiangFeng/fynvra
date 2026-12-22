@@ -26,28 +26,25 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import {
   isStandardThinkingLevel,
-  pickRestrictedEnv,
   type Role,
-  type SessionProfile,
   type ThinkingLevel,
   thinkingLevelName,
 } from '@fynvra/core';
 import { type ApprovalPolicyHooks, createApprovalGate } from '../approval/gate';
+import { isGroupSensitivePath } from '../approval/groupPolicy';
 import { filterSensitiveResults } from '../approval/profilePolicy';
 import { type ExecFn, nodeExec } from '../exec';
 import type { BrowserHost, ConfigHost, MemoryHost, OrchestrationHost, WorkerHost } from '../host';
 import { appendSystemPromptExtension, beforeRunExtension } from '../pi/extensions';
 import { bindSessionExtensions, emitSessionShutdown } from '../pi/lifecycle';
 import { createRoleMcpExtensions, type McpServerConfig } from '../pi/mcp';
+import { GROUP_SAFETY_PROMPT } from '../prompts/groupSafetyPrompt';
 import { memoryPrompt } from '../prompts/memoryPrompt';
 import {
   buildRolePromptAppend,
   DIRECT_PLAN_MODE_PROMPT,
   PLAN_MODE_PROMPT,
 } from '../prompts/orchestratorPrompt';
-import { profileLanguagePrompt } from '../prompts/profileLanguagePrompt';
-import { RESTRICTED_COORDINATOR_PROMPT } from '../prompts/restrictedPrompt';
-import { TRIAGE_PROMPT } from '../prompts/triagePrompt';
 import { createBrowserInspectTool } from '../tools/browserTool';
 import { createConfigTool } from '../tools/configTool';
 import { createGitTool, GIT_NON_INTERACTIVE_ENV } from '../tools/gitTool';
@@ -58,7 +55,6 @@ import {
   type WorkflowOption,
 } from '../tools/orchestrationTools';
 import { createReadonlyTools } from '../tools/readonlyTools';
-import { createTriageReportTool, type TriageHost } from '../tools/triageReportTool';
 import { createWebFetchTool } from '../tools/web/webFetchTool';
 import {
   createWorkerTools,
@@ -188,30 +184,18 @@ export interface CreateRoleSessionOptions {
    */
   approval?: ApprovalPolicyHooks;
   /**
-   * 会话档位（§5、§7.14）：两档都不加载 MCP、插件、skills 与指令文件，不注册 fynvra_config，审批门按档位直接放行或拒绝。
-   * triage 只有 read / grep / find / ls 与 triage_report（需要 `triageHost`），系统提示词固定为 TRIAGE_PROMPT
+   * 会话档位（§5）：只有 `group`（小助理群会话及其 worker）。照常加载角色的 MCP、插件、skills 与指令文件，
+   * 只去掉 fynvra_config、项目记忆与内置浏览器，在角色段之后追加 GROUP_SAFETY_PROMPT，审批门先跑执行兜底再按审批档位处理
    */
-  profile?: SessionProfile;
-  /** 档位会话的输出语言名（如 `Simplified Chinese`，来自界面语言）；只对带 profile 的会话生效 */
-  profileLanguage?: string;
-  /** triage_report 背后的宿主；只有 triage 档位用 */
-  triageHost?: TriageHost | null;
+  profile?: 'group';
+  /** group 档位禁止读写的绝对路径（Main 算好：userData、agentDir、家目录下的凭据）；其他档位忽略 */
+  groupSensitivePaths?: readonly string[];
+  /** group 档位在敏感根之内仍允许只读访问的目录（如 Bot 资料文件夹）；其他档位忽略 */
+  groupReadableRoots?: readonly string[];
+
   /** 内置开发预览浏览器宿主（§7.16）；档位会话忽略 */
   browserHost?: BrowserHost | null;
 }
-
-/**
- * restricted 会话不注册的工具：git_readonly / git 不受受限命令规则约束（`git diff --no-index`、`git show HEAD:.env`
- * 能读到仓库外或敏感文件，git 工具无受限路径白名单）；web_fetch / browser_inspect 联网；write_plan / write_doc 写到 cwd 之外的 `.fynvra/plans`
- */
-const RESTRICTED_EXCLUDED_TOOLS = new Set([
-  'git',
-  'git_readonly',
-  'web_fetch',
-  'browser_inspect',
-  'write_plan',
-  'write_doc',
-]);
 
 /** 没有审批通道：需要审批的调用全部拒绝，拒绝文本说明原因 */
 const NO_APPROVAL_CHANNEL: ApprovalPolicyHooks = {
@@ -239,26 +223,20 @@ export interface RoleSession {
  * - role.approvalMode → 审批门（tool_call 拦截），经 `approval` 请求人工审批。
  */
 export async function createRoleSession(input: CreateRoleSessionOptions): Promise<RoleSession> {
-  // 档位会话不带用户的个人配置：即使宿主传了也在这里丢掉
-  const options: CreateRoleSessionOptions = input.profile
-    ? {
-        ...input,
-        resourcePaths: { skills: [], mcpServers: [] },
-        configHost: null,
-        memory: null,
-        browserHost: null,
-      }
-    : input;
+  // group 保留角色资源，只去掉配置、记忆（可能带私人对话）与浏览器；即使宿主传了也在这里丢掉
+  const options: CreateRoleSessionOptions =
+    input.profile === 'group'
+      ? { ...input, configHost: null, memory: null, browserHost: null }
+      : input;
   const { role, cwd, agentDir } = options;
-  const triage = options.profile === 'triage';
-  const workerToolset =
-    options.workerHost && !triage
-      ? createWorkerTools(options.workerHost, options.workerTools)
-      : undefined;
+  const group = options.profile === 'group';
+  const workerToolset = options.workerHost
+    ? createWorkerTools(options.workerHost, options.workerTools)
+    : undefined;
   const orchestrator = role.tools === 'orchestrator';
   // 计划模式：orchestrator 策略照旧（拒绝派发 + PLAN_MODE_PROMPT）；其他策略只对非 worker 会话生效
   // （write_plan + DIRECT_PLAN_MODE_PROMPT + 审批门拦截），worker 会话忽略开关
-  const planMode = !triage && (orchestrator || !workerToolset) ? options.planMode : undefined;
+  const planMode = orchestrator || !workerToolset ? options.planMode : undefined;
   const directPlanMode = orchestrator ? undefined : planMode;
   // worker 会话不论宿主怎么传都不可写（Main 侧还会再拦一次）
   const memoryWrite = options.memory?.write === true && !workerToolset;
@@ -274,38 +252,20 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
     memoryWrite
   );
   const { noTools } = selected;
-  const customTools = options.profile
-    ? withSensitiveFilter(
-        cwd,
-        options.profile === 'restricted'
-          ? selected.customTools.filter((tool) => !RESTRICTED_EXCLUDED_TOOLS.has(tool.name))
-          : selected.customTools,
-        noTools !== undefined
-      )
+  const customTools = group
+    ? withSensitiveFilter(cwd, selected.customTools, noTools !== undefined, isGroupSensitivePath)
     : selected.customTools;
 
   const mcp = createRoleMcpExtensions(options.resourcePaths.mcpServers);
-  const roleAppend = triage
-    ? TRIAGE_PROMPT
-    : buildRolePromptAppend(role, {
-        worker: workerToolset !== undefined,
-        inPlace: options.inPlace === true,
-        ...(options.workflows && options.workflows.length > 0
-          ? { workflows: options.workflows }
-          : {}),
-        ...(options.resourcePaths.instructionFile
-          ? { instructionFile: options.resourcePaths.instructionFile }
-          : {}),
-      });
-  const promptAppend = [
-    roleAppend,
-    options.profile === 'restricted' && orchestrator ? RESTRICTED_COORDINATOR_PROMPT : '',
-    options.profile && options.profileLanguage
-      ? profileLanguagePrompt(options.profileLanguage)
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const roleAppend = buildRolePromptAppend(role, {
+    worker: workerToolset !== undefined,
+    inPlace: options.inPlace === true,
+    ...(options.workflows && options.workflows.length > 0 ? { workflows: options.workflows } : {}),
+    ...(options.resourcePaths.instructionFile
+      ? { instructionFile: options.resourcePaths.instructionFile }
+      : {}),
+  });
+  const promptAppend = [roleAppend, group ? GROUP_SAFETY_PROMPT : ''].filter(Boolean).join('\n\n');
   const gate = createApprovalGate({
     mode: role.approvalMode,
     ...(options.approval ?? NO_APPROVAL_CHANNEL),
@@ -316,6 +276,18 @@ export async function createRoleSession(input: CreateRoleSessionOptions): Promis
     ...(options.profile ? { profile: () => options.profile } : {}),
     ...(options.profile || options.readonlyRoots?.length ? { cwd } : {}),
     ...(options.readonlyRoots?.length ? { readonlyRoots: options.readonlyRoots } : {}),
+    ...(group
+      ? {
+          group: {
+            sensitivePaths: options.groupSensitivePaths ?? [],
+            readableRoots: [
+              ...options.resourcePaths.skills,
+              ...(options.readonlyRoots ?? []),
+              ...(options.groupReadableRoots ?? []),
+            ],
+          },
+        }
+      : {}),
   });
   const extensionFactories: InlineExtension[] = [
     // 第一个注册：拦截在其他扩展的 tool_call 处理之前
@@ -414,12 +386,7 @@ function selectTools(
   memoryWrite: boolean
 ): { customTools: ToolDefinition[]; noTools?: 'builtin' } {
   const { role, cwd } = options;
-  // 受限会话：所有命令子进程先经过宿主的 commandEnv（如有），再只留白名单变量，去掉密钥
-  const commandEnv =
-    options.profile === 'restricted'
-      ? (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-          pickRestrictedEnv(options.commandEnv ? options.commandEnv(env) : env)
-      : options.commandEnv;
+  const commandEnv = options.commandEnv;
   const customExec = options.exec;
   const exec =
     customExec ??
@@ -453,17 +420,6 @@ function selectTools(
     proxyEnv: () => (options.commandEnv ? options.commandEnv(process.env) : process.env),
     ...(options.webFetch?.allowLoopback === true ? { allowLoopback: true } : {}),
   });
-  // triage 优先于角色的工具策略：只读文件（不含 git_readonly）与 triage_report
-  if (options.profile === 'triage') {
-    if (!options.triageHost) throw new Error('a triage session needs a TriageHost');
-    return {
-      noTools: 'builtin',
-      customTools: [
-        ...createReadonlyTools(cwd).filter((tool) => tool.name !== 'git_readonly'),
-        createTriageReportTool(options.triageHost),
-      ],
-    };
-  }
   switch (role.tools) {
     case 'orchestrator': {
       if (!options.host) {
@@ -481,7 +437,6 @@ function selectTools(
             ...(options.roles ? { roles: options.roles } : {}),
             ...(options.workflows ? { workflows: options.workflows } : {}),
             ...(options.planMode ? { planMode: options.planMode } : {}),
-            ...(options.profile === 'restricted' ? { restricted: true } : {}),
           }),
           createWritePlanTool(cwd),
           createWriteDocTool(cwd, { planMode: options.planMode ?? (() => false) }),
@@ -536,7 +491,8 @@ function selectTools(
 function withSensitiveFilter(
   cwd: string,
   tools: ToolDefinition[],
-  builtinDisabled: boolean
+  builtinDisabled: boolean,
+  sensitive?: (path: string) => boolean
 ): ToolDefinition[] {
   const present = new Set(tools.map((tool) => tool.name));
   const overrides = builtinDisabled
@@ -549,7 +505,7 @@ function withSensitiveFilter(
       ? {
           ...tool,
           execute: async (...args: Parameters<ToolDefinition['execute']>) =>
-            filterSensitiveResults(tool.name, await tool.execute(...args)),
+            filterSensitiveResults(tool.name, await tool.execute(...args), sensitive),
         }
       : tool
   );

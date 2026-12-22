@@ -15,7 +15,8 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-react';
-import { Fragment, useId, useState } from 'react';
+import { Fragment, useId, useMemo, useState } from 'react';
+import { BotsSection } from '@/components/bots/BotsSection';
 import { SessionList } from '@/components/chat/SessionList';
 import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Badge } from '@/components/ui/badge';
@@ -35,13 +36,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useT } from '@/i18n/I18nProvider';
 import { initGitWorkspace } from '@/lib/gitInit';
 import { cn } from '@/lib/utils';
+import { useSessionsStore } from '@/stores/sessions';
+import { findSession } from '@/stores/sessions/selectors';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { CustomAppDialog } from './CustomAppDialog';
 
 /** 左栏：工作区独立展开会话列表；选中工作区仍只有一个。 */
 export function Sidebar() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const allWorkspaces = useWorkspacesStore((state) => state.workspaces);
+  const workspaces = useMemo(
+    () => allWorkspaces.filter((workspace) => !workspace.hidden),
+    [allWorkspaces]
+  );
   const selectedId = useWorkspacesStore((state) => state.selectedId);
+  const botSessionActive = useSessionsStore((state) =>
+    state.activeSessionId ? findSession(state, state.activeSessionId)?.bot !== undefined : false
+  );
   const expandedWorkspaces = useWorkspacesStore((state) => state.expandedWorkspaces);
   const adding = useWorkspacesStore((state) => state.adding);
   const add = useWorkspacesStore((state) => state.add);
@@ -52,27 +62,27 @@ export function Sidebar() {
 
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
-      <div className="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
-        <span className="font-medium text-muted-foreground text-xs">{t('workspaces.title')}</span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('workspaces.add')}
-                disabled={adding}
-              />
-            }
-            onClick={() => void add()}
-          >
-            <Plus />
-          </TooltipTrigger>
-          <TooltipContent>{t('workspaces.add')}</TooltipContent>
-        </Tooltip>
-      </div>
-
       <ScrollArea className="flex-1">
+        <BotsSection />
+        <div className="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
+          <span className="font-medium text-muted-foreground text-xs">{t('workspaces.title')}</span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('workspaces.add')}
+                  disabled={adding}
+                />
+              }
+              onClick={() => void add()}
+            >
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent>{t('workspaces.add')}</TooltipContent>
+          </Tooltip>
+        </div>
         {workspaces.length === 0 ? (
           <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
             <p className="text-muted-foreground text-sm">{t('workspaces.empty')}</p>
@@ -84,7 +94,7 @@ export function Sidebar() {
         ) : (
           <ul className="flex flex-col gap-0.5 px-2 pb-2">
             {workspaces.map((workspace) => {
-              const selected = workspace.id === selectedId;
+              const selected = workspace.id === selectedId && !botSessionActive;
               const expanded = expandedWorkspaces[workspace.id] === true;
               return (
                 <Fragment key={workspace.id}>
@@ -171,7 +181,7 @@ function WorkspaceItem({
         })}
         aria-expanded={expanded}
         onClick={onToggle}
-        className="absolute top-1.5 left-0 z-10 flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        className="absolute top-1/2 left-0 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
         <ChevronRight
           aria-hidden
@@ -188,11 +198,11 @@ function WorkspaceItem({
           changeMenuOpen(true);
         }}
         className={cn(
-          'flex w-full items-start gap-2 rounded-md py-1.5 pr-2 pl-6 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
+          'flex w-full items-center gap-2.5 rounded-md py-1.5 pr-2 pl-6 text-left text-sm outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground'
         )}
       >
-        <FolderIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <FolderIcon className="size-5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 pr-6">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-medium">{workspace.name}</span>
@@ -227,7 +237,7 @@ function WorkspaceItem({
               variant="ghost"
               size="icon-xs"
               aria-label={t('workspaces.moreActions', { name: workspace.name })}
-              className="absolute top-1.5 right-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100"
+              className="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100"
             />
           }
         >

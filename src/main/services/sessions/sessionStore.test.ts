@@ -109,15 +109,41 @@ describe('parseSessionsFile', () => {
     expect(parsed[2]).not.toHaveProperty('profile');
   });
 
+  it('keeps the bot field (with or without chat) and drops sessions whose bot field is unreadable', () => {
+    const desk = session({ id: 'desk', bot: { id: 'assistant' } });
+    const group = session({
+      id: 'group',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } },
+    });
+    const parsed = parseSessionsFile({
+      sessions: [
+        desk,
+        group,
+        { ...session({ id: 'bad1' }), bot: 'assistant' },
+        { ...session({ id: 'bad2' }), bot: { id: 'assistant', chat: { pluginId: 'p' } } },
+        { ...session({ id: 'extra' }), bot: { id: 'b', note: 'x' } },
+      ],
+    });
+    expect(parsed).toEqual([desk, group, session({ id: 'extra', bot: { id: 'b' } })]);
+  });
+
   it('normalizes the approval mode of profile sessions to supervised', () => {
     const parsed = parseSessionsFile({
       sessions: [
         session({ id: 'triage', profile: 'triage', approvalMode: 'auto-edits' }),
         session({ id: 'restricted', profile: 'restricted', approvalMode: 'full' }),
         session({ id: 'plain', approvalMode: 'auto-edits' }),
+        // 群会话保留角色的审批档位（重启后不变成需要审批）
+        session({ id: 'group', profile: 'group', approvalMode: 'full' }),
       ],
     });
-    expect(parsed.map((s) => s.approvalMode)).toEqual(['supervised', 'supervised', 'auto-edits']);
+    expect(parsed.map((s) => s.approvalMode)).toEqual([
+      'supervised',
+      'supervised',
+      'auto-edits',
+      'full',
+    ]);
+    expect(parsed[3]?.profile).toBe('group');
   });
 
   it('keeps the thinking level of the session model and drops only a level fynvra does not know', () => {
@@ -269,6 +295,52 @@ describe('createSessionStore', () => {
     expect(first.flush()).toBe(true);
     const second = createSessionStore({ filePath });
     expect(second.get('session-1')).toEqual(session({ autoTitle: true }));
+  });
+
+  it('modelPinned 只认字面量 true，不进 IPC 视图，可清除并持久化', () => {
+    const parsed = parseSessionsFile({
+      sessions: [
+        session({ id: 'pinned', modelPinned: true }),
+        { ...session({ id: 'str' }), modelPinned: 'yes' },
+        { ...session({ id: 'false-val' }), modelPinned: false },
+        { ...session({ id: 'num' }), modelPinned: 1 },
+      ],
+    });
+    expect(parsed.map((item) => item.modelPinned)).toEqual([true, undefined, undefined, undefined]);
+    expect(parsed[1]).not.toHaveProperty('modelPinned');
+
+    const store = createSessionStore({ filePath });
+    store.put(session({ id: 'group-1' }));
+    store.update('group-1', { modelPinned: true });
+    expect(store.get('group-1')?.modelPinned).toBe(true);
+    expect(store.list('ws-1')[0]).not.toHaveProperty('modelPinned');
+    expect(store.flush()).toBe(true);
+    expect(createSessionStore({ filePath }).get('group-1')?.modelPinned).toBe(true);
+
+    store.update('group-1', { modelPinned: false });
+    expect(store.get('group-1')).not.toHaveProperty('modelPinned');
+    expect(store.flush()).toBe(true);
+    expect(createSessionStore({ filePath }).get('group-1')).not.toHaveProperty('modelPinned');
+  });
+
+  it('重启后群会话（group 档位）保留档位与角色自己的审批档位，渠道档位仍规范成 supervised', () => {
+    const first = createSessionStore({ filePath });
+    const group = session({
+      id: 'group',
+      roleId: 'assistant',
+      approvalMode: 'full',
+      profile: 'group',
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    const worker = session({ id: 'group-worker', approvalMode: 'auto-edits', profile: 'group' });
+    first.put(group);
+    first.put(worker);
+    first.put(session({ id: 'restricted', approvalMode: 'full', profile: 'restricted' }));
+    expect(first.flush()).toBe(true);
+    const second = createSessionStore({ filePath });
+    expect(second.get('group')).toEqual(group);
+    expect(second.get('group-worker')).toEqual(worker);
+    expect(second.get('restricted')?.approvalMode).toBe('supervised');
   });
 
   it('debounces writes and replaces the file atomically', () => {

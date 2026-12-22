@@ -174,6 +174,14 @@ export const IPC_CHANNELS = {
   ROLES_REMOVE: 'roles:remove',
   /** Main → Renderer：角色已变更 */
   ROLES_CHANGED: 'roles:changed',
+  /** 角色市场：Renderer 只传市场 id、版本、本机 id 与 MCP 的 env / header 值 */
+  ROLES_MARKET_STATE: 'roles:market-state',
+  ROLES_MARKET_REFRESH: 'roles:market-refresh',
+  ROLES_MARKET_README: 'roles:market-readme',
+  ROLES_MARKET_PREPARE: 'roles:market-prepare',
+  ROLES_MARKET_INSTALL: 'roles:market-install',
+  ROLES_MARKET_PUBLISH_CHECK: 'roles:market-publish-check',
+  ROLES_MARKET_PUBLISH: 'roles:market-publish',
 
   // --- workflows ---
   WORKFLOWS_LIST: 'workflows:list',
@@ -375,6 +383,46 @@ export const IPC_CHANNELS = {
   BROWSER_CHANGED: 'browser:changed',
   /** Main → Renderer：内置浏览器内按下截图抓取快捷键（`{ workspaceId }`） */
   BROWSER_CAPTURE_SHORTCUT: 'browser:capture-shortcut',
+
+  // --- bots ---
+  /** 无参 / `{}` → `{ view: BotsView }`（全部 Bot、默认 Bot id、群与候选、连接器状态） */
+  BOTS_LIST: 'bots:list',
+  /** `{ name, copyFromRoleId?, workspaceId?, avatar?, groups? }` → `{ bot }` */
+  BOTS_CREATE: 'bots:create',
+  /** `{ id, name?, config?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }` → `{ bot }` */
+  BOTS_UPDATE: 'bots:update',
+  /** `{ id }`；会话保留，若为默认 Bot 一并清除默认设置 */
+  BOTS_REMOVE: 'bots:remove',
+  /** `{ id: string | null }`：设置或清除全局默认群聊 Bot */
+  BOTS_SET_DEFAULT: 'bots:set-default',
+  /** `{ pluginId, chatId, botId }`：候选 → 已允许（并加入指定 Bot） */
+  BOTS_ALLOW_CANDIDATE: 'bots:allow-candidate',
+  /** `{ pluginId, chatId }`：从候选移除 */
+  BOTS_IGNORE_CANDIDATE: 'bots:ignore-candidate',
+  /** `{ pluginId, chatId, botId, joined }`：把 Bot 加入群或从群里移除 */
+  BOTS_SET_CHAT_BOT: 'bots:set-chat-bot',
+  /** `{ pluginId, chatId }`：移除已允许的群 */
+  BOTS_REMOVE_CHAT: 'bots:remove-chat',
+  /** `{ id }` → `BotModelInfo`：查询 Bot 当前解析到的桌面与群聊模型及来源 */
+  BOTS_MODEL_INFO: 'bots:model-info',
+  /** `{ id }` → `{ session }`：最近一次桌面会话，没有（或角色 / 工作区变了）就新建 */
+  BOTS_OPEN_SESSION: 'bots:open-session',
+  /** `{ id }` → `{ session }`：新建桌面会话 */
+  BOTS_NEW_SESSION: 'bots:new-session',
+  /** `{ id }` → `{ canceled: true } | { path }`：Main 弹目录选择框并校验后更换工作文件夹 */
+  BOTS_CHOOSE_WORK_DIR: 'bots:choose-work-dir',
+  /** `{ id }`：恢复默认私有工作文件夹（不存在时自动创建） */
+  BOTS_RESET_WORK_DIR: 'bots:reset-work-dir',
+  /** `{ botId? }` → `{ schedules }`：列出指定 Bot 或全部定时任务 */
+  BOTS_SCHEDULES_LIST: 'bots:schedules-list',
+  /** `{ id?, botId, name, prompt, when, deliver, enabled }` → `{ schedule }`：新建或修改定时任务 */
+  BOTS_SCHEDULE_SAVE: 'bots:schedule-save',
+  /** `{ id }`：删除定时任务 */
+  BOTS_SCHEDULE_REMOVE: 'bots:schedule-remove',
+  /** `{ id }`：立即运行一次定时任务 */
+  BOTS_SCHEDULE_RUN_NOW: 'bots:schedule-run-now',
+  /** Main → Renderer：Bot 数据或连接器状态变了 */
+  BOTS_CHANGED: 'bots:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

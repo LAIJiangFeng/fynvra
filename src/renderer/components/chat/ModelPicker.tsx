@@ -25,6 +25,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
+import { useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import {
   isBusy,
@@ -55,8 +56,16 @@ export function useSessionModel(sessionId: string) {
   const roleThinking = useRolesStore(
     (state) => state.roles.find((role) => role.id === session?.roleId)?.model?.thinking
   );
+  const bot = useBotsStore((state) =>
+    session?.bot ? state.view?.bots.find((item) => item.id === session.bot?.id) : undefined
+  );
+  const fallbackThinking = session?.bot
+    ? bot
+      ? bot.config.model?.thinking
+      : roleThinking
+    : roleThinking;
   const current = findModel(providers, session?.model);
-  const thinking = effectiveThinking(current?.model, session?.model?.thinking, roleThinking);
+  const thinking = effectiveThinking(current?.model, session?.model?.thinking, fallbackThinking);
   // 服务信息还没读到时按会话记录显示；读到了就只在协议支持时显示（切到别的协议后 Main 也会清）
   const fastMode =
     (current ? supportsFastMode(current.provider.api) : true) && session?.model?.fastMode === true;
@@ -419,29 +428,37 @@ export function ThinkingLevelPicker({
   );
 }
 
-/** 新建会话弹层的模型下拉：按服务分组 */
+/** 模型下拉：按服务分组 */
 export function ModelSelect({
   id,
   providers,
   value,
+  disabled,
+  triggerClassName,
   onChange,
 }: {
   id: string;
   providers: readonly ModelProviderOption[];
   value: SessionModelRef | undefined;
+  disabled?: boolean;
+  triggerClassName?: string;
   onChange: (found: FoundModel) => void;
 }) {
   const t = useT();
-  const items = providers.flatMap((provider) =>
+  const providerItems = providers.flatMap((provider) =>
     provider.models.map((model) => ({
       value: modelKey({ providerId: provider.providerId, modelId: model.id }),
       label: `${provider.name} · ${model.name}`,
     }))
   );
+  const selectedKey = value ? modelKey(value) : undefined;
+  const items = providerItems;
+  const selectValue = selectedKey ?? null;
   return (
     <Select
       items={items}
-      value={value ? modelKey(value) : null}
+      value={selectValue}
+      disabled={disabled}
       onValueChange={(next) => {
         for (const provider of providers) {
           const model = provider.models.find(
@@ -455,7 +472,7 @@ export function ModelSelect({
         }
       }}
     >
-      <SelectTrigger id={id}>
+      <SelectTrigger id={id} className={triggerClassName}>
         <SelectValue placeholder={t('model.pick')} />
       </SelectTrigger>
       <SelectContent>

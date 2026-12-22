@@ -1,10 +1,11 @@
 import { USAGE_RANGES, type UsageRange, type UsageSummary } from '@shared/types/usage';
 import { RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
 import { getUsageApi } from '@/lib/api/usage';
 import { cn } from '@/lib/utils';
+import { useWorkspacesStore } from '@/stores/workspaces';
 import { InlineMessage } from './common';
 import { UsageActivityStrip } from './UsageActivityStrip';
 import {
@@ -16,7 +17,13 @@ import {
 } from './UsageBreakdowns';
 import { UsageDailyChart } from './UsageDailyChart';
 import { UsageIntensityCard } from './UsageIntensityCard';
-import { formatChange, formatCompact, formatCost, formatDuration } from './usageFormat';
+import {
+  filterUsageWorkspaces,
+  formatChange,
+  formatCompact,
+  formatCost,
+  formatDuration,
+} from './usageFormat';
 
 function UsageKpiGrid({ summary }: { summary: UsageSummary }) {
   const t = useT();
@@ -115,6 +122,12 @@ export function UsageSettings() {
 
   const visible = summary?.range === range ? summary : null;
   const historyDays = visible ? (historySummary ?? visible).current.daily : [];
+  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  // 过滤独立 Bot 的私有隐藏工作区，避免在用量统计按工作区列表里露出来
+  const visibleWorkspaces = useMemo(
+    () => (visible ? filterUsageWorkspaces(visible.byWorkspace, workspaces) : []),
+    [visible, workspaces]
+  );
 
   return (
     <div className="@container grid gap-4" aria-busy={loading}>
@@ -177,7 +190,7 @@ export function UsageSettings() {
             <UsageModels models={visible.byModel} />
             <UsageRoles roles={visible.byRole} />
             <UsageOrchestrationCard stats={visible.orchestration} />
-            <UsageWorkspaces workspaces={visible.byWorkspace} />
+            <UsageWorkspaces workspaces={visibleWorkspaces} />
           </div>
         </>
       )}

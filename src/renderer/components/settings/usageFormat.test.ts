@@ -2,6 +2,7 @@ import type { UsageDay } from '@shared/types/usage';
 import { describe, expect, it } from 'vitest';
 import {
   buildIntensityGrid,
+  filterUsageWorkspaces,
   formatChange,
   formatCompact,
   formatCost,
@@ -98,5 +99,20 @@ describe('buildIntensityGrid', () => {
     const grid = buildIntensityGrid(days, 10);
     expect(grid.bestDay?.date).toBe('2026-12-09');
     expect(grid.cells.map((c) => c.level)).toEqual([0, 2, 4]);
+  });
+});
+
+describe('filterUsageWorkspaces', () => {
+  it('过滤 Bot 私有隐藏工作区，保留可见工作区与未归属项', () => {
+    const byWorkspace = [
+      { workspaceId: 'ws-1', name: 'Repo', totalTokens: 100, cost: 0.1 },
+      { workspaceId: 'ws-hidden', name: 'SoloBot', totalTokens: 200, cost: 0.2 },
+      { workspaceId: null, name: null, totalTokens: 50, cost: 0.05 },
+    ];
+    const workspaces = [{ id: 'ws-1' }, { id: 'ws-hidden', hidden: true as const }];
+    expect(filterUsageWorkspaces(byWorkspace, workspaces).map((w) => w.workspaceId)).toEqual([
+      'ws-1',
+      null,
+    ]);
   });
 });

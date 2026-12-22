@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { isValidBotId } from '@fynvra/core';
 import type { Workspace, WorkspaceAddResult, WorkspaceSummary } from '@shared/types/workspace';
 import { translate } from '../i18n';
 import { type GitInitResult, initGitRepository } from './gitInit';
@@ -30,6 +32,8 @@ export interface WorkspaceServiceOptions {
   run?: GitRunner;
   /** initGit 的默认提交者名（测试注入） */
   gitUserName?: () => string;
+  /** 独立 Bot 私有目录根（`<userData>/bots`） */
+  botsDir?: string;
 }
 
 /** 同一工作区两次 vcs 重新检测的最小间隔。 */
@@ -52,6 +56,7 @@ export function createWorkspaceService({
   watchGitInit = false,
   run = runGit,
   gitUserName,
+  botsDir,
 }: WorkspaceServiceOptions) {
   const lastChecked = new Map<string, number>();
   const gitInit = watchGitInit
@@ -66,7 +71,7 @@ export function createWorkspaceService({
       new Map(
         settings
           .read()
-          .workspaces.filter((workspace) => workspace.vcs === 'none')
+          .workspaces.filter((workspace) => workspace.vcs === 'none' && !workspace.hidden)
           .map((workspace) => [workspace.id, workspace.repoPath])
       )
     );
@@ -76,6 +81,7 @@ export function createWorkspaceService({
     displayPath: toDisplayPath(workspace.repoPath, home, platform),
     vcs: workspace.vcs,
     ...(workspace.defaultBranch ? { defaultBranch: workspace.defaultBranch } : {}),
+    ...(workspace.hidden ? { hidden: true as const } : {}),
   });
 
   const service = {
@@ -86,6 +92,81 @@ export function createWorkspaceService({
     /** Main 内部按 id 取完整记录（含 repoPath），不经 IPC 暴露。 */
     get(id: string): Workspace | undefined {
       return settings.read().workspaces.find((workspace) => workspace.id === id);
+    },
+
+    /** 按 Bot id 查找它的独立私有工作区 */
+    findByBotId(botId: string): Workspace | undefined {
+      return settings.read().workspaces.find((workspace) => workspace.botId === botId);
+    },
+
+    /** 计算 Bot 默认私有目录路径；未配置 botsDir 或 botId 非法时返回 undefined */
+    defaultBotPath(botId: string): string | undefined {
+      if (!botsDir || !isValidBotId(botId)) return undefined;
+      return join(botsDir, botId);
+    },
+
+    /**
+     * 为独立 Bot 准备私有目录与隐藏普通工作区（同一个 Bot 复用同一个，按 botId 查找）。
+     * 仅默认路径缺失时用 mkdir recursive 创建，自定义私有路径不存在时不静默建目录；首次登记时广播工作区变更。
+     */
+    async ensureForBot(botId: string, name: string): Promise<Workspace> {
+      if (!isValidBotId(botId)) throw new Error(`invalid bot id: ${botId}`);
+      if (!botsDir) throw new Error('botsDir is not configured');
+      const defaultPath = join(botsDir, botId);
+      const existing = service.findByBotId(botId);
+      if (existing) {
+        if (samePath(resolve(existing.repoPath), resolve(defaultPath), platform)) {
+          await mkdir(existing.repoPath, { recursive: true });
+        }
+        return existing;
+      }
+      const repoPath = defaultPath;
+      await mkdir(repoPath, { recursive: true });
+      const candidate: Workspace = {
+        id: newId(),
+        name: name.trim() || botId,
+        repoPath,
+        vcs: 'none',
+        hidden: true,
+        botId,
+      };
+      let resolved: Workspace | undefined;
+      let created = false;
+      settings.update((current) => {
+        const found = current.workspaces.find((item) => item.botId === botId);
+        if (found) {
+          resolved = found;
+          return current;
+        }
+        created = true;
+        resolved = candidate;
+        return { ...current, workspaces: [...current.workspaces, candidate] };
+      });
+      if (created) onChanged?.();
+      return resolved ?? candidate;
+    },
+
+    /** 修改 Bot 唯一私有工作区的目录路径（保持工作区 id 不变），有变更时广播工作区变更 */
+    relocateForBot(botId: string, repoPath: string): Workspace | undefined {
+      if (!isValidBotId(botId)) throw new Error(`invalid bot id: ${botId}`);
+      let updated: Workspace | undefined;
+      const { changed } = settings.update((current) => {
+        const existing = current.workspaces.find((workspace) => workspace.botId === botId);
+        if (!existing) return current;
+        if (samePath(resolve(existing.repoPath), resolve(repoPath), platform)) {
+          updated = existing;
+          return current;
+        }
+        updated = { ...existing, repoPath };
+        return {
+          ...current,
+          workspaces: current.workspaces.map((workspace) =>
+            workspace.id === existing.id ? (updated as Workspace) : workspace
+          ),
+        };
+      });
+      if (changed) onChanged?.();
+      return updated;
     },
 
     /**
@@ -128,6 +209,7 @@ export function createWorkspaceService({
         .read()
         .workspaces.filter(
           (workspace) =>
+            !workspace.hidden &&
             (id === undefined || workspace.id === id) &&
             (!onlyPlain ||
               (workspace.vcs === 'none' && existsSync(join(workspace.repoPath, '.git')))) &&

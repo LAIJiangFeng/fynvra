@@ -162,13 +162,16 @@ describe('parseAgentCommand', () => {
       expect(parseAgentCommand(withSpec({ instructionFile: invalid }))).toBeNull();
     }
   });
-  it('accepts only the known session profiles', () => {
-    for (const profile of ['triage', 'restricted']) {
-      expect(parseAgentCommand(withSpec({ profile }))).toEqual(withSpec({ profile }));
-    }
-    for (const invalid of ['admin', '', null, true]) {
+  it('accepts only the group profile; retired triage / restricted specs are rejected', () => {
+    expect(parseAgentCommand(withSpec({ profile: 'group' }))).toEqual(
+      withSpec({ profile: 'group' })
+    );
+    for (const invalid of ['triage', 'restricted', 'admin', '', null, true]) {
       expect(parseAgentCommand(withSpec({ profile: invalid }))).toBeNull();
     }
+    const guarded = withSpec({ profile: 'group', groupSensitivePaths: ['/data/fynvra'] });
+    expect(parseAgentCommand(guarded)).toEqual(guarded);
+    expect(parseAgentCommand(withSpec({ profile: 'group', groupSensitivePaths: [1] }))).toBeNull();
   });
   it('accepts an optional compaction threshold within range', () => {
     for (const tokens of [64_000, 200_000, 2_000_000]) {
@@ -567,14 +570,6 @@ describe('parseAgentWorkerEvent', () => {
       kind: 'config',
       method: 'configure',
       input: { action: 'list' },
-    },
-    {
-      type: 'host-invoke',
-      identity,
-      callId: '6',
-      kind: 'telegram',
-      method: 'triageReport',
-      input: { kind: 'question', title: 't', summary: 's', reply: 'r' },
     },
     {
       type: 'host-invoke',

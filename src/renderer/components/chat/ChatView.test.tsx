@@ -12,6 +12,9 @@ vi.mock('./Composer', () => ({}));
 vi.mock('./NewSessionButton', () => ({}));
 vi.mock('./SessionBadges', () => ({}));
 vi.mock('./Timeline', () => ({}));
+vi.mock('@/stores/bots', () => ({
+  useBotsStore: (select: (state: { view: null }) => unknown) => select({ view: null }),
+}));
 vi.mock('@/stores/settings', () => ({}));
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (select: (state: SessionsState) => unknown) => select(data.state),

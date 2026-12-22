@@ -35,6 +35,7 @@ import {
   dequeueApproval,
   emptyProjection,
   enqueueApproval,
+  formatGroupMessagesInProjection,
   isContextMetadata,
   type PendingApproval,
   reduceSessionEvent,
@@ -304,8 +305,11 @@ export interface SessionsState extends ChatProjection {
   requestRemoveSessions(workspaceId: string, sessionIds: readonly string[]): void;
   confirmRemoveSessions(force?: boolean): Promise<BulkResult>;
   cancelRemoveSessions(): void;
-  /** 一键归档工作区里的闲置会话：跳过运行中、等审批、消息在途、正在查看与已归档的；还有 worker 在跑的主 agent 经 archiveSessions 跳过并提示 */
-  archiveIdleSessions(workspaceId: string): Promise<BulkResult>;
+  /**
+   * 一键归档工作区里的闲置会话：跳过运行中、等审批、消息在途、正在查看与已归档的；还有 worker 在跑的主 agent 经 archiveSessions 跳过并提示。
+   * 传了 `onlyIds` 时只在其中挑（列表里看得见的会话，不连带 Bot 分区的会话）
+   */
+  archiveIdleSessions(workspaceId: string, onlyIds?: readonly string[]): Promise<BulkResult>;
   /** Main 推送的会话事件：攒批后经 reducer 归并 */
   receiveEvent(envelope: SessionEventEnvelope): void;
   /** Main 推送的审批请求 */
@@ -317,7 +321,7 @@ export interface SessionsStoreOptions {
   schedule?: (flush: () => void) => void;
   now?: () => number;
   /** 同步侧栏选中与文件视图；在选中会话时调用，不在后台加载列表时调用 */
-  onSelectSession?: (workspaceId: string) => void;
+  onSelectSession?: (workspaceId: string, session?: SessionSummary) => void;
 }
 
 const EVENT_BATCH_MS = 16;
@@ -488,6 +492,9 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
   /** 正在撤回已交出消息的会话：期间不再交出 */
   const takingBack = new Set<string>();
 
+  const isGroupChat = (state: SessionsState, sessionId: string): boolean =>
+    findSession(state, sessionId)?.bot?.chat !== undefined;
+
   return create<SessionsState>()((set, get) => {
     /** 推进这个会话的建议代数，并作废所有在途回包 */
     function bumpSuggestionVersion(sessionId: string): number {
@@ -606,7 +613,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         function flushStreams() {
           for (const [sessionId, { event, lastSeq, startedAt }] of streams) {
             const envelope = { sessionId, event };
-            next = reduceSessionEvent(next, envelope, startedAt, stops.has(sessionId), lastSeq);
+            next = reduceSessionEvent(
+              next,
+              envelope,
+              startedAt,
+              stops.has(sessionId),
+              lastSeq,
+              isGroupChat(next, sessionId)
+            );
             batch.push(envelope);
           }
           streams.clear();
@@ -627,7 +641,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
             continue;
           }
           if (streams.size) flushStreams();
-          const reduced = reduceSessionEvent(next, envelope, now(), stops.has(sessionId));
+          const reduced = reduceSessionEvent(
+            next,
+            envelope,
+            now(),
+            stops.has(sessionId),
+            envelope.event.seq,
+            isGroupChat(next, sessionId)
+          );
           // Stale events must not run side effects either (drain/suggestions).
           if (reduced !== next) {
             batch.push(envelope);
@@ -1319,6 +1340,9 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           }
           let next = state;
           for (const session of sessions) {
+            if (session.bot?.chat !== undefined && !isGroupChat(state, session.id)) {
+              next = formatGroupMessagesInProjection(next, session.id);
+            }
             if (skip.has(session.id)) continue;
             const hydrated = applyContextRuntime(
               next,
@@ -1409,9 +1433,8 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
       async selectSession(sessionId, workspaceId) {
         if (sessionId && removedSessions.has(sessionId)) return;
         const state = get();
-        const target = sessionId
-          ? (findSession(state, sessionId)?.workspaceId ?? workspaceId ?? state.workspaceId)
-          : state.workspaceId;
+        const session = sessionId ? findSession(state, sessionId) : undefined;
+        const target = session?.workspaceId ?? workspaceId ?? state.workspaceId;
         selectionVersion++;
         // 切会话就丢弃旧的灰字建议与在途回包；回到同一会话也不复活
         if (state.activeSessionId !== sessionId) clearAllSuggestions();
@@ -1419,7 +1442,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         set({ workspaceId: target, activeSessionId: sessionId });
         if (!sessionId) return;
         if (target) {
-          options.onSelectSession?.(target);
+          options.onSelectSession?.(target, session);
           if (target !== state.workspaceId) void get().loadSessions(target);
         }
         const request = ++requestSeq;
@@ -1440,7 +1463,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
                 : {}),
             };
           }
-          let next = applyHistory(state, sessionId, result.messages);
+          let next = applyHistory(state, sessionId, result.messages, isGroupChat(state, sessionId));
           if (
             (state.runtimeBySession[sessionId]?.lastSeq ?? 0) === (snapshotRuntime?.lastSeq ?? 0) &&
             state.runtimeBySession[sessionId]?.contextSeq === snapshotRuntime?.contextSeq
@@ -1974,7 +1997,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           const updated = result.session;
           set((state) => ({
             ...mapLists(state, sessionId, () => updated),
-            ...(updated.model && updated.dispatchId === undefined
+            ...(updated.model && updated.dispatchId === undefined && updated.bot === undefined
               ? {
                   lastModelByWorkspace: {
                     ...state.lastModelByWorkspace,
@@ -2114,11 +2137,13 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         set({ pendingRemoval: null });
       },
 
-      archiveIdleSessions(workspaceId) {
+      archiveIdleSessions(workspaceId, onlyIds) {
         flushEvents();
         const state = get();
+        const only = onlyIds ? new Set(onlyIds) : null;
         const idle = (state.sessionsByWorkspace[workspaceId] ?? []).filter(
           (session) =>
+            (only === null || only.has(session.id)) &&
             session.id !== state.activeSessionId &&
             !sending.has(session.id) &&
             !isBusy(statusOf(state, session.id))

@@ -44,6 +44,8 @@ export interface Role {
   tools: ToolPolicy;
   /** 审批档位。 */
   approvalMode: ApprovalMode;
+  /** 从角色市场安装时记下的市场 id 与版本；导出和复制时去掉。 */
+  market?: { id: string; version: string };
 }
 
 /**
@@ -64,6 +66,10 @@ export interface Workspace {
   defaultBranch?: string;
   /** Fynvra 一键初始化的仓库：派发和合并前自动提交主检出目录里未提交的改动 */
   autoCommit?: boolean;
+  /** 独立 Bot 的私有工作区：界面列表隐藏，只供该 Bot 使用 */
+  hidden?: true;
+  /** 独立 Bot 私有工作区对应的 Bot id */
+  botId?: string;
 }
 
 /** agent 会话的元数据引用；会话正文的权威源是 pi jsonl。 */
@@ -79,10 +85,114 @@ export interface SessionRef {
   parentSessionId?: string;
   /** 会话档位：只由 Main 写入，缺省为普通会话。 */
   profile?: SessionProfile;
+  /** 会话所属的 Bot：只由 Main 写入；缺省为普通会话。 */
+  bot?: SessionBotRef;
 }
 
-/** 会话档位（渠道插件会话，如群反馈值班）：triage 分诊、restricted 受限值班与其 worker。 */
-export type SessionProfile = 'triage' | 'restricted';
+/** 会话的 Bot 归属：`chat` 只有群会话才有（每个群 / 私聊一个会话）。 */
+export interface SessionBotRef {
+  id: string;
+  chat?: { pluginId: string; chatId: string };
+}
+
+/** 预设 Bot 头像 id。 */
+export type BotAvatarPresetId =
+  | 'assistant'
+  | 'conductor'
+  | 'builder'
+  | 'reviewer'
+  | 'tester'
+  | 'guardian';
+
+/** Bot 头像：Fynvra 预设小精灵，或上传后经 Main 重编码的 PNG data URL。 */
+export type BotAvatar =
+  | { kind: 'preset'; id: BotAvatarPresetId; color: string }
+  | { kind: 'image'; dataUrl: string; color: string };
+
+/** Bot 自己的一份配置：新建时可从角色复制，之后与角色互不影响。各字段含义同 Role */
+export type BotConfig = Pick<
+  Role,
+  | 'systemPrompt'
+  | 'model'
+  | 'skillIds'
+  | 'instructionFileId'
+  | 'mcpServerIds'
+  | 'pluginIds'
+  | 'tools'
+  | 'approvalMode'
+>;
+
+/** Bot：拥有独立配置的智能体，可绑定工作区并允许在群聊里使用。 */
+export interface Bot {
+  id: string;
+  /** 显示名，1–40 字符（只在 Fynvra 里显示）。 */
+  name: string;
+  /** Bot 自己的独立配置。 */
+  config: BotConfig;
+  /** 关联的工作区；缺省时在打开或新建会话前懒建私有工作区。 */
+  workspaceId?: string;
+  /** 头像；缺省时由 `defaultBotAvatar` 按 Bot 推导。 */
+  avatar?: BotAvatar;
+  /** 允许在飞书 / Telegram 群聊里使用（点名或作为默认 Bot）。 */
+  groups?: true;
+}
+
+/** 群聊类型：群或私聊。 */
+export type BotChatType = 'group' | 'p2p';
+
+/** 已允许的群 / 私聊；`botIds` 表示哪些 Bot 在这个群（或私聊）里工作。 */
+export interface BotChat {
+  pluginId: string;
+  chatId: string;
+  type: BotChatType;
+  title: string;
+  botIds: string[];
+}
+
+/** 发过消息但还没被允许的群 / 私聊。 */
+export interface BotCandidate {
+  pluginId: string;
+  chatId: string;
+  type: BotChatType;
+  title: string;
+  lastSeenAt: number;
+}
+
+/** Bot 定时任务的触发规则（按本机本地时间）。 */
+export type BotScheduleWhen =
+  | { kind: 'daily'; time: string; weekdays?: number[] }
+  | { kind: 'interval'; minutes: number };
+
+/** Bot 定时任务的推送目标。 */
+export interface BotScheduleDeliver {
+  desktop: boolean;
+  chats: { pluginId: string; chatId: string }[];
+}
+
+/** Bot 定时任务最近一次运行结果。 */
+export type BotScheduleStatus = 'ok' | 'failed' | 'skipped';
+
+/** Bot 定时任务（§7.17）。 */
+export interface BotSchedule {
+  id: string;
+  botId: string;
+  /** 名称，1–40 字。 */
+  name: string;
+  /** 提示词，1–8000 字。 */
+  prompt: string;
+  when: BotScheduleWhen;
+  deliver: BotScheduleDeliver;
+  enabled: boolean;
+  lastRunAt?: number;
+  lastStatus?: BotScheduleStatus;
+  lastSessionId?: string;
+}
+
+/**
+ * 会话档位（只由 Main 写入）：triage / restricted 是已停用的旧渠道档位，只用来标识旧会话（只读，不能继续对话）；
+ * group 是 Bot 群会话与它派出的 worker：照常用角色能力，加安全提示词与执行兜底，审批档位取角色自己的。
+ */
+export type SessionProfile = 'triage' | 'restricted' | 'group';
 
 /** 任务状态。合法迁移见 `canTransitionTask`。 */
 export type TaskStatus =

@@ -1,13 +1,25 @@
+import type { Bot } from '@fynvra/core';
 import type { SessionSummary } from '@shared/types/chat';
 import { Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
+import { botIdsOf, workspaceSessions } from '@/components/bots/botView';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
+import { useBotsStore } from '@/stores/bots';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { runAction, useActionHandler } from './handlers';
 import { filterSessionsByTitle, searchOf, useSessionSearchStore } from './sessionFilter';
 import { useChordLabel } from './useKeybindings';
+
+/** 在工作区会话搜索按 Enter 时取第一条可见会话（排除仍存在 Bot 的会话） */
+export function firstMatchedWorkspaceSession(
+  sessions: SessionSummary[],
+  query: string,
+  botsState: { view: { bots: readonly Pick<Bot, 'id'>[] } | null; error?: string | null }
+): SessionSummary | undefined {
+  return filterSessionsByTitle(workspaceSessions(sessions, botIdsOf(botsState)), query)[0];
+}
 
 /** 侧栏的会话列表按搜索框过滤；搜索框空着时原样返回 */
 export function useFilteredSessions(
@@ -66,8 +78,11 @@ export function SessionSearchInput({ workspaceId }: { workspaceId: string }) {
   };
 
   const openFirst = () => {
-    const sessions = useSessionsStore.getState().sessionsByWorkspace[workspaceId] ?? [];
-    const first = filterSessionsByTitle(sessions, query)[0];
+    const first = firstMatchedWorkspaceSession(
+      useSessionsStore.getState().sessionsByWorkspace[workspaceId] ?? [],
+      query,
+      useBotsStore.getState()
+    );
     if (!first) return;
     close();
     void useSessionsStore.getState().selectSession(first.id, workspaceId);

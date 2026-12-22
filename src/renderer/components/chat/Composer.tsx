@@ -3,6 +3,7 @@ import {
   type ChatImage,
   type ChatImageMimeType,
   isChatImageMimeType,
+  isLegacySessionProfile,
   MAX_CHAT_FILE_BYTES,
   MAX_CHAT_FILES,
   MAX_CHAT_IMAGE_BYTES,
@@ -39,6 +40,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { isGroupSession } from '@/components/bots/botView';
+import { GroupReadOnlyComposer } from '@/components/bots/GroupReadOnlyComposer';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -52,6 +55,7 @@ import {
   useComposerHints,
 } from '@/lib/keybindings';
 import { cn } from '@/lib/utils';
+import { useBotsStore } from '@/stores/bots';
 import {
   type FileRejection,
   type ImageRejection,
@@ -96,7 +100,7 @@ import { ModelPicker } from './ModelPicker';
 import { applyMention, filterMentionTargets, findMentionTrigger, mentionKind } from './mentions';
 import { PlanModeToggle } from './PlanModeToggle';
 import { ReplySuggestionGhost } from './ReplySuggestionGhost';
-import { isOrchestratorRole, useRoles } from './roles';
+import { isOrchestratorSession, useRoles } from './roles';
 
 /** 换内容后的光标：开头、末尾或具体位置 */
 type Caret = 'start' | 'end' | number;
@@ -280,13 +284,13 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const status = useSessionsStore(selectStatusOf(sessionId));
   const suggestion = useSessionsStore(selectReplySuggestionOf(sessionId));
   const approvals = useSessionsStore(selectApprovalsOf(sessionId));
-  const approvalMode = useSessionsStore((state) => selectSessionOf(sessionId)(state)?.approvalMode);
-  const profile = useSessionsStore((state) => selectSessionOf(sessionId)(state)?.profile);
-  const roleId = useSessionsStore((state) => selectSessionOf(sessionId)(state)?.roleId);
-  const planMode = useSessionsStore(
-    (state) => selectSessionOf(sessionId)(state)?.planMode === true
-  );
+  const session = useSessionsStore(selectSessionOf(sessionId));
+  const approvalMode = session?.approvalMode;
+  const profile = session?.profile;
+  const planMode = session?.planMode === true;
+  const groupSession = isGroupSession(session);
   const roles = useRoles();
+  const bots = useBotsStore((state) => state.view?.bots);
   const messages = useSessionsStore(selectMessagesOf(sessionId));
   const setDraft = useSessionsStore((state) => state.setDraft);
   const setDraftImages = useSessionsStore((state) => state.setDraftImages);
@@ -356,7 +360,7 @@ export function Composer({ sessionId }: { sessionId: string }) {
   );
 
   // `/` 选工作流、`@` 选角色：只在编排会话里，符号在开头或空白之后，筛选词不含空白和 `/`
-  const orchestrator = roleId !== undefined && isOrchestratorRole(roleId, roles);
+  const orchestrator = isOrchestratorSession(session, roles, bots);
   const { options: mentionOptions, workflowsLoaded } = useMentionOptions(orchestrator);
   const mentionTrigger =
     orchestrator && focused && !browsing
@@ -404,14 +408,16 @@ export function Composer({ sessionId }: { sessionId: string }) {
     draft.length < suggestion.text.length &&
     suggestion.text.startsWith(draft);
   const ghostSuffix = ghostVisible && suggestion ? suggestion.text.slice(draft.length) : '';
-  // 占位提示按角色（主 agent / 其他）与计划模式说明能做什么并举一例，不进草稿、不影响发送；
-  // 会话记录还没读到（角色未知）时用通用文案
+  // 占位提示按群会话 / 角色（主 agent / 其他）与计划模式说明能做什么并举一例，不进草稿、不影响发送；
+  // 会话记录还没读到时用通用文案
   const placeholder =
-    roleId === undefined
+    session === undefined
       ? t('chat.placeholder')
-      : isOrchestratorRole(roleId, roles)
-        ? t(planMode ? 'chat.placeholderOrchestratorPlan' : 'chat.placeholderOrchestrator')
-        : t(planMode ? 'chat.placeholderOtherRolePlan' : 'chat.placeholderOtherRole');
+      : groupSession
+        ? t('bots.groupPlaceholder')
+        : orchestrator
+          ? t(planMode ? 'chat.placeholderOrchestratorPlan' : 'chat.placeholderOrchestrator')
+          : t(planMode ? 'chat.placeholderOtherRolePlan' : 'chat.placeholderOtherRole');
   // While running the message is queued (sent when the turn settles) instead of being refused
   const canSend = draft.trim().length > 0 || images.length > 0 || files.length > 0;
   const submit = () => {
@@ -673,8 +679,10 @@ export function Composer({ sessionId }: { sessionId: string }) {
     }
     if (matchAction(event, 'cycle-approval')) {
       event.preventDefault();
-      // 档位会话的审批由档位规则决定，快捷键不切换
-      if (approvalMode && !profile) void setApprovalMode(sessionId, nextApprovalMode(approvalMode));
+      // 已停用的旧分诊 / 值班会话审批固定，快捷键不切换；群会话与普通会话一样可切换
+      if (approvalMode && !isLegacySessionProfile(profile)) {
+        void setApprovalMode(sessionId, nextApprovalMode(approvalMode));
+      }
       return;
     }
     // 排队非空时在第一行按 ↑：撤回全部排队消息到输入框（对应 Claude Code 的 Up），队列为空时照旧翻历史
@@ -787,6 +795,18 @@ export function Composer({ sessionId }: { sessionId: string }) {
   );
 
   const hasQueue = queue.length > 0;
+
+  if (isLegacySessionProfile(profile)) {
+    return (
+      <GroupReadOnlyComposer
+        busy={busy}
+        stopping={stopping}
+        onStop={() => void abort()}
+        // 旧的分诊 / 值班会话已停用：只能查看（Main 也会拒绝发送）
+        message={t('chat.legacyProfileReadOnly')}
+      />
+    );
+  }
 
   return (
     <div className="shrink-0 px-4 pb-6">

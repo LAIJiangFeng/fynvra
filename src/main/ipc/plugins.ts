@@ -46,6 +46,7 @@ import type {
   PluginToggleResult,
 } from '../../preload/domains/plugins';
 import { translate } from '../i18n';
+import { getBotService } from '../services/bots/instance';
 import { freshCommandEnvironment } from '../services/commandNetwork';
 import { showDesktopNotification } from '../services/notifications/desktop';
 import { detectVsCode, launchApplication, validCustomAppPath } from '../services/openWith';
@@ -1089,8 +1090,8 @@ function uninstallError(error: unknown, kind: 'npm' | 'git'): string {
 }
 
 /**
- * 把已删除的插件从所有角色的 pluginIds 中去掉；有角色改动就广播一次 roles:changed。
- * 单个角色失败只记 warning（不带路径），不影响删除结果：会话启动时本就会跳过不存在的插件。
+ * 把已删除的插件从所有角色与 Bot 的 pluginIds 中去掉；有角色改动就广播一次 roles:changed，
+ * Bot 通过 update 写回并在有改动时广播 bots:changed。单个目标失败只记 warning，不影响删除结果。
  */
 async function unbindFromRoles(id: string): Promise<void> {
   let changed = false;
@@ -1113,6 +1114,31 @@ async function unbindFromRoles(id: string): Promise<void> {
     console.warn(`[plugins] failed to list roles while unbinding ${id}`);
   }
   if (changed) sendToAllWindows(IPC_CHANNELS.ROLES_CHANGED);
+
+  const bots = getBotService();
+  if (!bots) return;
+  try {
+    const { bots: botList } = await bots.view();
+    for (const bot of botList) {
+      if (!bot.config.pluginIds?.includes(id)) continue;
+      try {
+        const result = await bots.update({
+          id: bot.id,
+          config: {
+            ...bot.config,
+            pluginIds: bot.config.pluginIds.filter((pluginId) => pluginId !== id),
+          },
+        });
+        if (!result.ok) {
+          console.warn(`[plugins] failed to unbind ${id} from bot ${bot.id}`);
+        }
+      } catch {
+        console.warn(`[plugins] failed to unbind ${id} from bot ${bot.id}`);
+      }
+    }
+  } catch {
+    console.warn(`[plugins] failed to list bots while unbinding ${id}`);
+  }
 }
 
 /** 只接受 `name` 与 `serviceId` 两个键；serviceId 为 null 或 registry id */

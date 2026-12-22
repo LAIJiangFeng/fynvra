@@ -2,6 +2,7 @@ import { GitBranch, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n/I18nProvider';
+import { useBotsStore } from '@/stores/bots';
 import {
   selectNotice,
   selectSessionOf,
@@ -23,6 +24,9 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const session = useSessionsStore(selectSessionOf(sessionId));
   const status = useSessionsStore(selectStatusOf(sessionId));
   const branch = useSessionBranch(sessionId);
+  const bot = useBotsStore((state) =>
+    session?.bot ? state.view?.bots.find((item) => item.id === session.bot?.id) : undefined
+  );
   const t = useT();
 
   return (
@@ -30,7 +34,12 @@ export function ChatView({ sessionId }: { sessionId: string }) {
       <header className="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
         <StatusDot status={status} awaitingWorkers={session?.awaitingWorkers} />
         <h1 className="min-w-0 truncate font-medium">{session?.title ?? t('sessions.title')}</h1>
-        {session && <RoleBadge roleId={session.roleId} profile={session.profile} />}
+        {session &&
+          (session.bot ? (
+            bot && <Badge variant="outline">{bot.name}</Badge>
+          ) : (
+            <RoleBadge roleId={session.roleId} profile={session.profile} />
+          ))}
         {branch && <BranchBadge branch={branch.branch} cwd={branch.cwd} />}
         <span className="ml-auto shrink-0 text-muted-foreground text-xs">
           {t(`sessions.status.${status}`)}

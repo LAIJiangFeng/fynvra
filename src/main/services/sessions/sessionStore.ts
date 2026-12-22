@@ -6,6 +6,7 @@ import {
   isApprovalMode,
   isThinkingLevel,
   isValidRoleId,
+  type SessionBotRef,
 } from '@fynvra/core';
 import { asRecord, isNonEmptyString } from '@shared/guards';
 import { isSessionStatus } from '@shared/types/agent';
@@ -22,6 +23,8 @@ export const SESSIONS_WRITE_DEBOUNCE_MS = 300;
 export interface StoredSession extends Omit<SessionSummary, 'branch'> {
   /** 标题仍是创建时的默认值：第一条 prompt 到达时换成它的摘要 */
   autoTitle?: boolean;
+  /** 群会话里用户手动选过模型：投递群消息前不再跟随 Bot 配置；保存 Bot 配置后清除 */
+  modelPinned?: boolean;
 }
 
 export interface SessionStore {
@@ -115,9 +118,13 @@ export function createSessionStore({
     update(id, patch) {
       const current = sessions.get(id);
       if (!current) return undefined;
-      const { archivedAt, planMode, ...others } = { ...current, ...patch, id };
-      // 计划模式只在开启时留在记录里（落盘也只在开启时带），关掉就去掉字段
-      const rest: StoredSession = planMode === true ? { ...others, planMode: true } : others;
+      const { archivedAt, planMode, modelPinned, ...others } = { ...current, ...patch, id };
+      // 计划模式只在开启时留在记录里（落盘也只在开启时带），关掉就去掉字段；modelPinned 同理
+      const rest: StoredSession = {
+        ...others,
+        ...(planMode === true ? { planMode: true } : {}),
+        ...(modelPinned === true ? { modelPinned: true } : {}),
+      };
       const next: StoredSession =
         archivedAt === undefined || patch.status === 'running' ? rest : { ...rest, archivedAt };
       sessions.set(id, next);
@@ -143,7 +150,11 @@ export function createSessionStore({
 }
 
 /** IPC 视图：去掉内部字段 */
-export function toSummary({ autoTitle: _autoTitle, ...summary }: StoredSession): SessionSummary {
+export function toSummary({
+  autoTitle: _autoTitle,
+  modelPinned: _modelPinned,
+  ...summary
+}: StoredSession): SessionSummary {
   return summary;
 }
 
@@ -195,9 +206,21 @@ function parseStoredSession(raw: unknown): StoredSession | null {
   }
   // 档位读不懂就丢整条：退成普通会话会放开安全边界
   if (record.profile !== undefined) {
-    if (record.profile !== 'triage' && record.profile !== 'restricted') return null;
-    // 档位会话的审批由档位规则决定，记录里的档位只作兜底：一律规范成最严格的 supervised
-    session = { ...session, profile: record.profile, approvalMode: 'supervised' };
+    if (record.profile === 'group') {
+      // 群会话的护栏与审批档位无关：保留角色的审批档位（内置 assistant 是 full）
+      session = { ...session, profile: 'group' };
+    } else if (record.profile !== 'triage' && record.profile !== 'restricted') {
+      return null;
+    } else {
+      // 档位会话的审批由档位规则决定，记录里的档位只作兜底：一律规范成最严格的 supervised
+      session = { ...session, profile: record.profile, approvalMode: 'supervised' };
+    }
+  }
+  // Bot 归属读不懂就丢整条：退成普通会话会让群会话在桌面端变成可写
+  if (record.bot !== undefined) {
+    const bot = parseSessionBot(record.bot);
+    if (!bot) return null;
+    session = { ...session, bot };
   }
   if (record.model !== undefined) {
     const model = asRecord(record.model);
@@ -214,7 +237,17 @@ function parseStoredSession(raw: unknown): StoredSession | null {
   // 归档时间读不懂只丢时间（回到会话列表），不丢会话
   if (Number.isFinite(record.archivedAt)) session.archivedAt = record.archivedAt as number;
   if (record.autoTitle === true) session.autoTitle = true;
+  if (record.modelPinned === true) session.modelPinned = true;
   return session;
+}
+
+function parseSessionBot(raw: unknown): SessionBotRef | null {
+  const record = asRecord(raw);
+  if (!record || !isNonEmptyString(record.id)) return null;
+  if (record.chat === undefined) return { id: record.id };
+  const chat = asRecord(record.chat);
+  if (!isNonEmptyString(chat?.pluginId) || !isNonEmptyString(chat?.chatId)) return null;
+  return { id: record.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } };
 }
 
 function restoredStatus(status: SessionStatus): SessionStatus {

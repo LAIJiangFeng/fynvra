@@ -1,9 +1,10 @@
 import { Folder, FolderGit2, LoaderCircle } from 'lucide-react';
 import { useT } from '@/i18n/I18nProvider';
+import { useBotsStore } from '@/stores/bots';
 import { selectSessionOf, useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { FynvraMark } from './FynvraMark';
-import { isOrchestratorRole, useRoles } from './roles';
+import { isOrchestratorSession, useRoles } from './roles';
 
 /**
  * 空会话极简留白欢迎页（贴近 Claude Desktop / Cursor）：
@@ -13,10 +14,13 @@ export function EmptySessionState({ sessionId, loading }: { sessionId: string; l
   const session = useSessionsStore(selectSessionOf(sessionId));
   const workspace = useWorkspacesStore((state) =>
     session?.workspaceId
-      ? state.workspaces.find((candidate) => candidate.id === session.workspaceId)
+      ? state.workspaces.find(
+          (candidate) => candidate.id === session.workspaceId && !candidate.hidden
+        )
       : undefined
   );
   const roles = useRoles();
+  const bots = useBotsStore((state) => state.view?.bots);
   const t = useT();
 
   if (loading) {
@@ -30,7 +34,7 @@ export function EmptySessionState({ sessionId, loading }: { sessionId: string; l
   const orchestrator =
     session !== undefined &&
     session.profile !== 'triage' &&
-    isOrchestratorRole(session.roleId, roles);
+    isOrchestratorSession(session, roles, bots);
   const WorkspaceIcon = workspace?.vcs === 'none' ? Folder : FolderGit2;
 
   return (

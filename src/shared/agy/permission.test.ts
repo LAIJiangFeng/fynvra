@@ -290,6 +290,116 @@ describe('decideAgyPermission', () => {
       })
     ).toEqual({ kind: 'selected', optionId: 'allow-once' });
   });
+
+  it('群会话拒绝一切自带工具（含 full 档与无 reject 选项返回 cancelled），仅放行 Fynvra MCP 工具且不影响非群会话', () => {
+    const builtinRequests: AgyPermissionRequest[] = [
+      req({ kind: 'edit', name: 'edit_file', rawInput: { Path: 'D:/repo/a.ts' } }),
+      req({ kind: 'edit', name: 'write_file', rawInput: { Path: 'D:/repo/PLAN.md' } }),
+      req({ kind: 'execute', name: 'run_command', rawInput: { CommandLine: 'echo hi' } }),
+      req({ kind: 'read', name: 'read_file', rawInput: { Path: 'D:/repo/a.ts' } }),
+      req({ kind: 'search', name: 'web_fetch', rawInput: { Url: 'https://example.com' } }),
+      req({ name: 'read_url_content', rawInput: { Url: 'https://example.com' } }),
+      req({ name: 'invoke_subagent', rawInput: { Prompt: 'help' } }),
+      req({ name: 'swarm', rawInput: { action: 'add' } }),
+      req({ name: 'ask_question' }),
+      req({ name: 'mcp_fynvra_fynvra_config', title: 'Run mcp_fynvra_fynvra_config' }),
+    ];
+
+    for (const request of builtinRequests) {
+      for (const approvalMode of ['supervised', 'auto-edits', 'full'] as const) {
+        for (const planMode of [false, true]) {
+          expect(
+            decideAgyPermission({
+              request,
+              roleTools: 'all',
+              isWorker: false,
+              isGroup: true,
+              approvalMode,
+              planMode,
+              confirmDangerousActions: false,
+              workspaceRoot: 'D:/repo',
+              ownMcpTools: ['read', 'write', 'edit', 'bash'],
+            })
+          ).toEqual({ kind: 'selected', optionId: 'reject-once' });
+        }
+      }
+    }
+
+    // 请求中不含 reject 选项时，群会话必须返回 cancelled，绝不变成 ask
+    const allowOnlyRequest: AgyPermissionRequest = {
+      toolCall: { toolCallId: 'call-no-reject', kind: 'edit', name: 'edit_file' },
+      options: [{ optionId: 'allow-once', kind: 'allow_once' }],
+    };
+    expect(
+      decideAgyPermission({
+        request: allowOnlyRequest,
+        roleTools: 'all',
+        isWorker: false,
+        isGroup: true,
+        approvalMode: 'full',
+        planMode: false,
+        confirmDangerousActions: false,
+        workspaceRoot: 'D:/repo',
+        ownMcpTools: ['read', 'edit'],
+      })
+    ).toEqual({ kind: 'cancelled' });
+
+    // 群会话暴露的 Fynvra MCP 工具（直呼或经 call_mcp_tool 代理）正常选 allow_once 放行
+    expect(
+      decideAgyPermission({
+        request: req({ name: 'mcp_fynvra_read', title: 'Run mcp_fynvra_read' }),
+        roleTools: 'all',
+        isWorker: false,
+        isGroup: true,
+        approvalMode: 'supervised',
+        planMode: false,
+        confirmDangerousActions: true,
+        workspaceRoot: 'D:/repo',
+        ownMcpTools: ['read', 'bash'],
+      })
+    ).toEqual({ kind: 'selected', optionId: 'allow-once' });
+    expect(
+      decideAgyPermission({
+        request: req({
+          name: 'call_mcp_tool',
+          title: 'MCP Tool bash',
+          rawInput: { ServerName: 'fynvra', ToolName: 'bash' },
+        }),
+        roleTools: 'all',
+        isWorker: false,
+        isGroup: true,
+        approvalMode: 'supervised',
+        planMode: false,
+        confirmDangerousActions: true,
+        workspaceRoot: 'D:/repo',
+        ownMcpTools: ['read', 'bash'],
+      })
+    ).toEqual({ kind: 'selected', optionId: 'allow-once' });
+
+    // 非群会话结果保持不变
+    expect(
+      decideAgyPermission({
+        request: req({ kind: 'edit', name: 'edit_file', rawInput: { Path: 'D:/repo/a.ts' } }),
+        roleTools: 'all',
+        isWorker: false,
+        approvalMode: 'full',
+        planMode: false,
+        confirmDangerousActions: false,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'selected', optionId: 'allow-once' });
+    expect(
+      decideAgyPermission({
+        request: allowOnlyRequest,
+        roleTools: 'readonly',
+        isWorker: false,
+        approvalMode: 'supervised',
+        planMode: false,
+        confirmDangerousActions: true,
+        workspaceRoot: 'D:/repo',
+      })
+    ).toEqual({ kind: 'ask' });
+  });
 });
 
 describe('isAllowedOrchestratorGitCommand', () => {

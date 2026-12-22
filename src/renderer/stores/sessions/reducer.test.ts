@@ -1,10 +1,12 @@
 import type { FynvraSessionEventBody } from '@fynvra/core';
+import { formatChatMessage, withAttachmentBlocks } from '@shared/botChatMessage';
 import type {
   ApprovalRequest,
   ChatImage,
   ChatMessage,
   SessionEventEnvelope,
 } from '@shared/types/chat';
+import { splitChatFiles } from '@shared/types/chat';
 import { describe, expect, it } from 'vitest';
 import {
   addOptimisticMessage,
@@ -909,5 +911,53 @@ describe('manual compaction result line', () => {
       { type: 'compaction', state: { ...done, reason: 'threshold' } },
     ]);
     expect(runtimeOf(state)?.status).toBe('running');
+  });
+});
+
+describe('群会话消息去包装投影', () => {
+  it('groupChat 为 true 时在 applyHistory 与 reduceSessionEvent 中把群消息显示为「发送者：内容」，普通会话不受影响', () => {
+    const rawGroup = formatChatMessage('研发群', 'Ann', '登录页报错了');
+    const rawWithFiles = withAttachmentBlocks(formatChatMessage('研发群', 'Bob', '看日志'), [
+      { name: 'error.log', text: 'boom' },
+    ]);
+    const history: ChatMessage[] = [
+      chat({ id: 'h1', role: 'user', text: rawGroup }),
+      chat({ id: 'h2', role: 'user', text: rawWithFiles }),
+      chat({ id: 'h3', role: 'assistant', text: '好的' }),
+    ];
+
+    // 普通会话：原样保留
+    const normal = applyHistory(emptyProjection(), S, history, false);
+    expect(messagesOf(normal).map((m) => m.text)).toEqual([rawGroup, rawWithFiles, '好的']);
+
+    // 群会话：用户消息去掉包装；附件块交由 splitChatFiles 识别
+    const grouped = applyHistory(emptyProjection(), S, history, true);
+    expect(messagesOf(grouped)[0]?.text).toBe('Ann：登录页报错了');
+    expect(splitChatFiles(messagesOf(grouped)[1]?.text ?? '')).toEqual({
+      files: [{ name: 'error.log', text: 'boom' }],
+      text: 'Bob：看日志',
+    });
+    expect(messagesOf(grouped)[2]?.text).toBe('好的');
+
+    // 实时 user message_end：群会话去包装，普通会话不去
+    const liveNormal = reduceSessionEvent(
+      emptyProjection(),
+      envelope(1, { type: 'message_end', role: 'user', text: rawGroup }),
+      T0,
+      false,
+      1,
+      false
+    );
+    expect(messagesOf(liveNormal)[0]?.text).toBe(rawGroup);
+
+    const liveGroup = reduceSessionEvent(
+      emptyProjection(),
+      envelope(1, { type: 'message_end', role: 'user', text: rawGroup }),
+      T0,
+      false,
+      1,
+      true
+    );
+    expect(messagesOf(liveGroup)[0]?.text).toBe('Ann：登录页报错了');
   });
 });

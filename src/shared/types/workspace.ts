@@ -1,3 +1,4 @@
+import { isValidBotId } from '@fynvra/core';
 import { asRecord, isNonEmptyString } from '../guards';
 import type { IpcResult } from './ipc';
 
@@ -20,6 +21,10 @@ export interface Workspace {
   defaultBranch?: string;
   /** Fynvra 一键初始化的仓库：派发和合并前自动提交未提交的改动；只存 true */
   autoCommit?: boolean;
+  /** 独立 Bot 的私有工作区：界面列表隐藏，只供该 Bot 使用 */
+  hidden?: true;
+  /** 独立 Bot 私有工作区对应的 Bot id */
+  botId?: string;
 }
 
 /** 给 Renderer 的工作区视图：后续操作只回传 id，不含可回传的仓库路径。 */
@@ -30,6 +35,8 @@ export interface WorkspaceSummary {
   displayPath: string;
   vcs: WorkspaceVcs;
   defaultBranch?: string;
+  /** 独立 Bot 的私有工作区：Renderer 列表过滤掉它，按 id 仍可取名、加载会话与打开文件 */
+  hidden?: true;
 }
 
 /** 任意目录都能挂入（仓库子目录由 Main 先问用户），所以失败只有取消与出错。 */
@@ -60,7 +67,7 @@ export function parseWorkspace(raw: unknown): Workspace | null {
   const record = asRecord(raw);
   if (!record) return null;
   const id = parseWorkspaceId(record.id);
-  const { name, repoPath, vcs = 'git', defaultBranch, autoCommit } = record;
+  const { name, repoPath, vcs = 'git', defaultBranch, autoCommit, hidden, botId } = record;
   if (!id || !isNonEmptyString(name) || !isNonEmptyString(repoPath)) return null;
   if (!isWorkspaceVcs(vcs)) return null;
   if (defaultBranch !== undefined && !isNonEmptyString(defaultBranch)) return null;
@@ -72,5 +79,7 @@ export function parseWorkspace(raw: unknown): Workspace | null {
     ...(defaultBranch !== undefined ? { defaultBranch } : {}),
     // 只保留 true，其他值丢弃（不让整条记录失效）
     ...(autoCommit === true ? { autoCommit } : {}),
+    ...(hidden === true ? { hidden: true as const } : {}),
+    ...(isValidBotId(botId) ? { botId } : {}),
   };
 }

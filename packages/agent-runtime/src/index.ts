@@ -79,6 +79,7 @@ export {
   type WorkerHost,
 } from './host';
 export type { McpServerConfig } from './pi/mcp';
+export { GROUP_SAFETY_PROMPT } from './prompts/groupSafetyPrompt';
 export { type MemoryPromptInput, memoryPrompt } from './prompts/memoryPrompt';
 export {
   buildRolePromptAppend,

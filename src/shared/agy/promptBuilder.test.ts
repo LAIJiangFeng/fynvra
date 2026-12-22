@@ -33,6 +33,21 @@ describe('buildAgyPrompt', () => {
     expect(text).toContain('`git commit`');
     expect(text).toContain('`mcp_fynvra_merge_worktree`');
     expect(text).toContain('never force-push');
+
+    const groupBlocks = buildAgyPrompt({
+      messages: [{ role: 'user', content: '查看 git 状态' }],
+      interactionMode: 'default',
+      includeInstructions: true,
+      includeRuntimeInfo: false,
+      modelLabel: 'Gemini 4',
+      roleTools: 'orchestrator',
+      isWorker: false,
+      isGroup: true,
+      fynvraTools: ['dispatch_task', 'git'],
+    });
+    const groupText = groupBlocks[0]?.type === 'text' ? groupBlocks[0].text : '';
+    expect(groupText).toContain('native shell commands are disabled in group sessions');
+    expect(groupText).not.toContain('or native `git` shell commands');
   });
 
   it('readonly 角色提示词依然禁止所有文件编辑与 shell 命令', () => {

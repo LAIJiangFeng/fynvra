@@ -1,4 +1,5 @@
 import type { ApprovalMode, FynvraSessionEventBody } from '@fynvra/core';
+import { formatChatMessage } from '@shared/botChatMessage';
 import type {
   ApprovalRequest,
   ChatFile,
@@ -376,7 +377,10 @@ describe('createSessionsStore · 列表与选择', () => {
 
     const selectingOther = store.getState().selectSession('other');
     expect(store.getState()).toMatchObject({ workspaceId: 'ws-2', activeSessionId: 'other' });
-    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2');
+    expect(onSelectSession).toHaveBeenLastCalledWith(
+      'ws-2',
+      expect.objectContaining({ id: 'other' })
+    );
     await store.getState().selectSession('s1');
     slowList.resolve({ ok: true, sessions: [summary('other', { workspaceId: 'ws-2' })] });
     slowHistory.resolve({ ok: false, error: '旧项目读取失败' });
@@ -388,7 +392,10 @@ describe('createSessionsStore · 列表与选择', () => {
       activeSessionId: 's1',
       notice: null,
     });
-    expect(onSelectSession.mock.calls).toEqual([['ws-2'], [WS]]);
+    expect(onSelectSession.mock.calls).toEqual([
+      ['ws-2', expect.objectContaining({ id: 'other' })],
+      [WS, expect.objectContaining({ id: 's1' })],
+    ]);
   });
 
   it('非当前分组新建使用该项目及其模型，并同步选中新会话所在项目', async () => {
@@ -407,7 +414,7 @@ describe('createSessionsStore · 列表与选择', () => {
     });
     expect(store.getState()).toMatchObject({ workspaceId: 'ws-2', activeSessionId: 's2' });
     expect(store.getState().lastModelByWorkspace).toEqual({ 'ws-2': GPT });
-    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2');
+    expect(onSelectSession).toHaveBeenLastCalledWith('ws-2', expect.objectContaining({ id: 's2' }));
   });
 
   it('创建在途时用户切走又切回，晚到的新会话保留在目标列表但不抢回选中', async () => {
@@ -2570,5 +2577,72 @@ describe('createSessionsStore · slash command settlement', () => {
     await settle();
     expect(api.list).toHaveBeenCalledTimes(1);
     expect(selectStatusOf('s1')(store.getState())).toBe('idle');
+  });
+
+  it('群会话（bot.chat）的历史与实时用户消息显示为「发送者：内容」，普通会话与桌面 Bot 会话不变，且 Bot 会话换模型不写 lastModelByWorkspace', async () => {
+    const rawGroup = formatChatMessage('研发群', 'Ann', '请查一下');
+    const groupSession = summary('s-group', {
+      bot: { id: 'b1', chat: { pluginId: 'p1', chatId: 'g1' } },
+      profile: 'group',
+    });
+    const desktopBot = summary('s-bot', { bot: { id: 'b1' }, model: OPUS });
+    const normal = summary('s-normal');
+    const { store, api, emitEvent } = await setup([groupSession, desktopBot, normal]);
+
+    // 群会话：history 与实时 message_end 都去掉包装
+    api.history.mockResolvedValueOnce({
+      ok: true,
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 's-group',
+          role: 'user',
+          text: rawGroup,
+          toolCalls: [],
+          createdAt: 10,
+          streaming: false,
+        },
+      ],
+    });
+    await store.getState().selectSession('s-group');
+    expect(selectMessagesOf('s-group')(store.getState()).map((m) => m.text)).toEqual([
+      'Ann：请查一下',
+    ]);
+    emitEvent(
+      1,
+      { type: 'message_end', role: 'user', text: formatChatMessage('研发群', 'Bob', '再来一条') },
+      's-group'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(selectMessagesOf('s-group')(store.getState()).map((m) => m.text)).toEqual([
+      'Ann：请查一下',
+      'Bob：再来一条',
+    ]);
+
+    // 普通会话：不受影响
+    api.history.mockResolvedValueOnce({
+      ok: true,
+      messages: [
+        {
+          id: 'm2',
+          sessionId: 's-normal',
+          role: 'user',
+          text: rawGroup,
+          toolCalls: [],
+          createdAt: 11,
+          streaming: false,
+        },
+      ],
+    });
+    await store.getState().selectSession('s-normal');
+    expect(selectMessagesOf('s-normal')(store.getState()).map((m) => m.text)).toEqual([rawGroup]);
+
+    // 桌面 Bot 会话切模型不改 lastModelByWorkspace
+    api.setModel.mockResolvedValueOnce({
+      ok: true,
+      session: { ...desktopBot, model: GPT, updatedAt: 20 },
+    });
+    await store.getState().setSessionModel('s-bot', GPT);
+    expect(store.getState().lastModelByWorkspace[WS]).toBeUndefined();
   });
 });

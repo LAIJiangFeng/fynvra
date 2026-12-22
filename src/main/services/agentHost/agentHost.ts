@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
 import type {
   ApprovalMode,
@@ -8,24 +8,21 @@ import type {
   FynvraSessionEvent,
   FynvraSessionEventBody,
   Role,
+  SessionBotRef,
   SessionProfile,
   ThinkingLevel,
   Workflow,
 } from '@fynvra/core';
 import {
-  checkRestrictedCommand,
-  getBuiltinRole,
   isStandardThinkingLevel,
   isThinkingLevel,
-  ORCHESTRATOR_ROLE_ID,
+  isValidBotId,
   summarizeWorkflow,
   thinkingLevelName,
-  WORKER_ROLE_ID,
 } from '@fynvra/core';
 import { AGY_API_ID, AGY_PROVIDER_ID, AGY_PROVIDER_NAME } from '@shared/agy/constants';
 import type { AgyModelEntry } from '@shared/agy/types';
-import { asRecord, errorMessage } from '@shared/guards';
-import type { Locale } from '@shared/i18n';
+import { errorMessage } from '@shared/guards';
 import { isOpenAiRelay } from '@shared/modelCatalog';
 import { supportsFastMode } from '@shared/modelFast';
 import {
@@ -59,6 +56,7 @@ import {
   type SpawnMemorySpec,
   type TextCompletedResult,
 } from '@shared/types/agent';
+import type { BotModelInfo, BotResolvedModel } from '@shared/types/bots';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -73,7 +71,11 @@ import type {
   SessionStatus,
   SessionSummary,
 } from '@shared/types/chat';
-import { normalizeReplySuggestion, splitChatFiles } from '@shared/types/chat';
+import {
+  isLegacySessionProfile,
+  normalizeReplySuggestion,
+  splitChatFiles,
+} from '@shared/types/chat';
 import { IPC_CHANNELS, type IpcResult } from '@shared/types/ipc';
 import type { ModelProviderView } from '@shared/types/llm';
 import { MEMORY_INDEX_MAX_CHARS } from '@shared/types/memory';
@@ -83,8 +85,8 @@ import {
   compactionTimeoutMsOf,
 } from '@shared/types/settings';
 import type { Workspace } from '@shared/types/workspace';
-import { mainLocale, translate } from '../../i18n';
-import { isInsideDirectory } from '../orchestration/worktreesRoot';
+import { translate } from '../../i18n';
+import { locateImportSources } from '../providers/import/locate';
 import type { SessionAttachments } from '../sessions/attachments';
 import type { BranchTracker } from '../sessions/branches';
 import { readHistory, readHistoryProjection, sessionFilePath } from '../sessions/history';
@@ -155,8 +157,14 @@ export interface AgentHostDeps {
    * 超过内联上限的聊天附件副本：spawn 时把会话的副本目录作为只读根交给 worker，删除会话时一并删掉。缺省不带
    */
   attachments?: Pick<SessionAttachments, 'dirOf' | 'remove'>;
-  workspaces: { get(id: string): Workspace | undefined };
+  workspaces: {
+    get(id: string): Workspace | undefined;
+    findByBotId?(botId: string): Workspace | undefined;
+    ensureForBot?(botId: string, name: string): Promise<Workspace>;
+  };
   roles: RoleSource;
+  /** 按 Bot id 读取 Bot 自身独立配置对应的 Role 视图；缺省时不加载 */
+  botRoles?: { get(botId: string): Role | undefined | Promise<Role | undefined> };
   models: ModelResolver;
   /** 「设置 → 模型服务」的脱敏视图（不带 key）：model-options 的列表。缺省为空列表 */
   providers?: { list(): Promise<readonly ModelProviderView[]> };
@@ -216,8 +224,7 @@ export interface AgentHostDeps {
   config?: {
     invoke(method: string, input: unknown, signal: AbortSignal): Promise<HostCallResult>;
   };
-  /** triage_report 等 host-invoke（kind: 'telegram'）的宿主（渠道插件路由，kind 名沿用 telegram）；只有 triage 会话能调，缺省时一律失败 */
-  telegram?: TelegramHostDeps;
+
   /** 项目记忆桥；缺省时会话不带记忆，memory 调用一律失败 */
   memory?: AgentHostMemoryBridge;
   /** 内置开发预览浏览器桥；缺省时 browser 调用一律失败 */
@@ -247,27 +254,10 @@ export interface CreateSessionInput {
   workspaceId: string;
   roleId: string;
   model?: SessionModelRef;
-}
-
-export interface TelegramHostDeps {
-  /** sessionId 已由 Main 确认是 triage 会话；input 未收窄，由实现方校验；永不抛异常为佳 */
-  invoke(
-    sessionId: string,
-    method: string,
-    input: unknown,
-    signal: AbortSignal
-  ): Promise<HostCallResult>;
-}
-
-/** Main 内部创建档位会话（不经 IPC）：triage 用内置 worker 角色的固定配置，restricted 用 orchestrator 角色 */
-export interface CreateProfileSessionInput {
-  workspaceId: string;
-  profile: SessionProfile;
-  /** 必须是工作区仓库根，或工作区 worktree 根目录（`<worktreesRoot>/<workspaceId>`）下的目录；按真实路径校验 */
-  cwd: string;
-  /** 缺省为角色名 */
+  /** Main 内部（Bot 服务）用：会话归属的 Bot；IPC 入参不接受 */
+  bot?: SessionBotRef;
+  /** Main 内部用：固定标题（不再按第一条消息自动取名）；IPC 入参不接受 */
   title?: string;
-  model?: SessionModelRef;
 }
 
 export interface SetModelInput {
@@ -308,20 +298,7 @@ export interface AgentHostService extends AgentHost {
   setCoordinatorLookup(f: (workspaceId: string, runId: string) => string | undefined): void;
   /** 主 agent 会话是否还有未完成的编排任务（摘要的 awaitingWorkers）；由 orchestration 接线时注入 */
   setActiveWorkLookup(f: (sessionId: string) => boolean): void;
-  /**
-   * 工作区里未结束的任务，每个任务给出它所属 Run 的主 agent 会话 id；restricted 的 dispatchTask 并发上限用。
-   * 由 orchestration 接线时注入；未注入时 restricted 会话不能派发
-   */
-  setOpenTaskLookup(f: (workspaceId: string) => Promise<readonly string[]>): void;
-  /** 工作区的 worktree 托管根目录（`worktreesRoot.ts`）；未注入时档位会话只能建在仓库根 */
-  setWorktreesRootLookup(f: (workspace: Workspace) => Promise<string>): void;
-  /** Main 内部入口（T4 用，不暴露成 IPC）：创建带档位与指定 cwd 的会话 */
-  createProfileSession(
-    input: CreateProfileSessionInput
-  ): Promise<IpcResult<{ session: SessionSummary }>>;
-  /** 档位会话的默认模型（同 createProfileSession 不指定模型时）：角色配的模型，没配用解析器默认 */
-  profileDefaultModel(profile: SessionProfile): Promise<IpcResult<{ model: SessionModelRef }>>;
-  /** 模型是否支持该思考档位（不支持推理的模型只接受 off）；渠道 API 指定档位前校验用 */
+  /** 模型是否支持该思考档位（不支持推理的模型只接受 off） */
   checkThinking(ref: ModelRef, thinking: ThinkingLevel): Promise<IpcResult<object>>;
   start(): void;
   /** Push updated `agy` CLI configuration to the running worker (no-op when worker is stopped). */
@@ -386,6 +363,10 @@ export interface AgentHostService extends AgentHost {
     sessionId: string;
     roundId: number;
   }): Promise<IpcResult<{ suggestion: ReplySuggestion | null }>>;
+  /** 计算指定 Bot 运行时应使用的模型与来源 */
+  botModelFor(input: { botId: string }): Promise<IpcResult<BotModelInfo>>;
+  /** 标记指定 Bot 已加载的会话需要按最新配置重新加载（不打断运行中会话），并同步群会话审批档位 */
+  refreshBot(botId: string): Promise<void>;
   /**
    * 换会话的模型 / 思考档位：解析成功后更新记录（落 sessions.json），会话在 worker 里时发 set-model，
    * 下一次 prompt 起生效。运行中拒绝；解析失败返回可读错误，记录不变。
@@ -416,6 +397,11 @@ export interface AgentHostService extends AgentHost {
    * 超时、worker 崩溃或退出都结算为失败，永不抛异常
    */
   completeText(input: CompleteTextInput): Promise<TextCompletedResult>;
+  /**
+   * Main 内部（Bot 定时任务）用：开启期间该会话收到的审批请求自动以 deny 拒绝，
+   * 不推给 Renderer 也不通知旁路观察者；关闭后恢复正常审批。
+   */
+  setUnattended(sessionId: string, enabled: boolean): void;
 }
 
 interface PendingCompactionRecovery {
@@ -435,6 +421,8 @@ interface LiveSession {
   generation: number;
   /** spawn-session 已交给当前 worker 进程，且没有关闭 / 失败 */
   spawned: boolean;
+  /** 所属 Bot 配置已变更：下次空闲发起新回合时按最新配置重新 spawn */
+  botConfigStale?: boolean;
   /** worker 崩溃时它在 worker 里：重启后重新 spawn */
   respawn: boolean;
   /** 最近一次 spawn 的参数（含 API key，只在 Main 内存里），崩溃重启时原样重发 */
@@ -500,14 +488,48 @@ const NO_ORCHESTRATION_HOST =
   'orchestration is not wired yet: this build has no OrchestrationHost for this session, so orchestration tools cannot run';
 const NO_WORKER_HOST =
   'this session has no coordinator: it was not dispatched by an orchestrator, or the worker host is not wired yet';
-/** 界面语言 → 档位会话提示词里的语言名 */
-const PROFILE_LANGUAGE_NAMES: Record<Locale, string> = {
-  'zh-CN': 'Simplified Chinese',
-  en: 'English',
-};
+
+/** 家目录下的凭据目录与文件：group 档位不可读写 */
+const HOME_SECRET_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.azure',
+  '.kube',
+  '.docker',
+  join('.config', 'gh'),
+  join('.config', 'gcloud'),
+  '.git-credentials',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  // 其他编码助手的配置与凭据（auth.json 里有 API key 明文）与本机 agy 对话/配置目录
+  '.pi',
+  '.codex',
+  '.claude',
+  '.gemini',
+];
+
+/**
+ * group 档位禁止读写的绝对路径：Fynvra userData（agentDir 的上级）、pi agentDir（含 auth.json）、家目录下的凭据，
+ * 以及导入服务商时已知的第三方凭据位置（含 PI_CODING_AGENT_DIR 指向的目录）
+ */
+export function groupSensitivePaths(
+  agentDir: string,
+  options?: { home?: string; env?: Readonly<Record<string, string | undefined>> }
+): string[] {
+  const home = options?.home ?? homedir();
+  const env = options?.env ?? process.env;
+  return [
+    dirname(agentDir),
+    agentDir,
+    ...HOME_SECRET_PATHS.map((name) => join(home, name)),
+    ...Object.values(locateImportSources(home, env)),
+  ];
+}
+
 const TITLE_MAX_CHARS = 60;
-/** restricted 会话所在工作区同时未结束的任务上限（§7.14 第 12 条） */
-const MAX_RESTRICTED_OPEN_TASKS = 3;
+
 const DESCRIBE_TIMEOUT_MS = 15_000;
 /** complete-text：worker 自己按 timeoutMs 中止，Main 多等这么久再判超时 */
 const COMPLETE_TEXT_GRACE_MS = 5_000;
@@ -546,6 +568,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   const describeTimeoutMs = deps.describeTimeoutMs ?? DESCRIBE_TIMEOUT_MS;
   const live = new Map<string, LiveSession>();
   const approvals = new Map<string, PendingApproval>();
+  /** 处于无人值守模式（自动拒绝审批且不推给 Renderer）的会话 id */
+  const unattendedSessions = new Set<string>();
   /** 在途的建议请求：requestId → 结算；同时用它限制并发并丢弃旧回包 */
   const suggestions = new Map<string, PendingSuggestion>();
   /** 等 worker 回执 session-disposed 的结算：`${sessionId}:${generation}` → resolve */
@@ -573,10 +597,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   let workerHostFor: (sessionId: string) => WorkerHost | null = () => null;
   let coordinatorOf: (workspaceId: string, runId: string) => string | undefined = () => undefined;
   let hasActiveWork: (sessionId: string) => boolean = () => false;
-  let openTasksOf: ((workspaceId: string) => Promise<readonly string[]>) | undefined;
-  let worktreesRootOf: ((workspace: Workspace) => Promise<string>) | undefined;
-  /** 各工作区 restricted 会话正在进行的 dispatchTask：并发调用也计入上限 */
-  const restrictedDispatching = new Map<string, number>();
+
   const observers = new Set<SessionObserver>();
   const failureListeners = new Set<() => void>();
   const roundWaiters = new Set<() => void>();
@@ -769,6 +790,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 会话不再在 worker 里：中止它进行中的 host 调用，作废待审批请求，丢弃建议 */
   function detach(sessionId: string, state: LiveSession): void {
     state.spawned = false;
+    state.botConfigStale = false;
     state.workerRelease = undefined;
     state.contextRuntime = undefined;
     state.contextRuntimeSeq = undefined;
@@ -838,8 +860,48 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     state.lastSettledSeq = 0;
     state.suggestedRound = 0;
     state.spec = spec;
+    state.botConfigStale = false;
     state.spawned = send({ type: 'spawn-session', identity: identityOf(sessionId, state), spec });
     return state.spawned;
+  }
+
+  /**
+   * 按会话解析对应的 Role：
+   * - Bot 会话优先读取 Bot 自己的独立配置（使历史会话自动切换为 Bot 独立配置）；
+   * - 已加载旧会话且 Bot 已被删除时，按 `stored.roleId` 回退角色表以继续旧会话，仍取不到则返回只读错误；
+   * - 新建会话或非 Bot 会话按对应来源校验，不跨源误用。
+   */
+  async function roleForSession(
+    target: Pick<StoredSession, 'roleId' | 'bot'>,
+    fallbackRoleOnDeletedBot: boolean
+  ): Promise<Result<{ role: Role }>> {
+    if (target.bot) {
+      let botRole: Role | undefined;
+      try {
+        botRole = await deps.botRoles?.get(target.bot.id);
+      } catch (error) {
+        return fail(errorMessage(error));
+      }
+      if (botRole) return { ok: true, role: botRole };
+      if (fallbackRoleOnDeletedBot) {
+        try {
+          const fallback = await deps.roles.get(target.roleId);
+          if (fallback) return { ok: true, role: fallback };
+        } catch (error) {
+          return fail(errorMessage(error));
+        }
+        return fail(translate('bots.deletedSessionReadOnly'));
+      }
+      return fail(translate('bots.notFound'));
+    }
+    let role: Role | undefined;
+    try {
+      role = await deps.roles.get(target.roleId);
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+    if (!role) return fail(translate('agent.roleNotFound', { id: target.roleId }));
+    return { ok: true, role };
   }
 
   async function buildSpec(
@@ -847,22 +909,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   ): Promise<Result<{ spec: SpawnSessionSpec; ref: ModelRef }>> {
     try {
       const { profile } = stored;
-      // triage 不认用户改过的角色：用内置 worker 的固定配置（工具与提示词由档位决定）
-      const role =
-        profile === 'triage' ? getBuiltinRole(WORKER_ROLE_ID) : await deps.roles.get(stored.roleId);
-      if (!role) return fail(translate('agent.roleNotFound', { id: stored.roleId }));
+      if (isLegacySessionProfile(profile)) return fail(translate('agent.legacyProfileReadOnly'));
+      const roleResult = await roleForSession(stored, true);
+      if (!roleResult.ok) return roleResult;
+      const { role } = roleResult;
       const resolved = await deps.models.resolve(stored.model ?? modelRefOf(role));
       if (!resolved.ok) return resolved;
-      if (profile !== undefined && resolved.model.api === AGY_API_ID) {
-        return fail(translate('agy.profileForbidden'));
-      }
-      if (profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
-        return fail(translate('piUltra.profileForbidden'));
-      }
-      // 档位会话不带用户的个人配置：MCP、插件、skills、全局指令文件都不读
-      const resources: RoleResources = profile
-        ? { skills: [], mcpServers: [], warnings: [] }
-        : await resolveResources(role);
+      const resources: RoleResources = await resolveResources(role);
       for (const warning of resources.warnings) log('warn', `session ${stored.id}: ${warning}`);
       const roles = role.tools === 'orchestrator' ? roleOptions(await deps.roles.list()) : [];
       const workflows = role.tools === 'orchestrator' ? await workflowOptions(stored.id) : [];
@@ -920,9 +973,12 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
           ...(stored.planMode === true && stored.dispatchId === undefined
             ? { planMode: true }
             : {}),
-          // 档位会话按界面语言输出：只带语言名，不读用户的指令文件
-          ...(profile
-            ? { profile, plugins: [], profileLanguage: PROFILE_LANGUAGE_NAMES[mainLocale()] }
+
+          ...(profile === 'group'
+            ? {
+                profile,
+                groupSensitivePaths: groupSensitivePaths(deps.agentDir),
+              }
             : {}),
           ...(memory ? { memory } : {}),
         },
@@ -932,10 +988,28 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
   }
 
-  function memoryCallerOf(stored: StoredSession): MemoryCaller {
+  /**
+   * 桌面 Bot 会话（`session.bot` 有值且没有 `bot.chat`）的记忆归属该 Bot 的私有工作区（还没有就懒创建），
+   * 不再使用会话所在的工作区；普通会话与群会话保持原 workspaceId。
+   */
+  async function resolveMemoryWorkspaceId(stored: StoredSession): Promise<string | undefined> {
+    if (!stored.bot || stored.bot.chat !== undefined || stored.profile !== undefined) {
+      return stored.workspaceId;
+    }
+    const current = deps.workspaces.get(stored.workspaceId);
+    if (current?.botId === stored.bot.id) return current.id;
+    const found = deps.workspaces.findByBotId?.(stored.bot.id);
+    if (found) return found.id;
+    if (!isValidBotId(stored.bot.id) || !deps.workspaces.ensureForBot) return undefined;
+    return (await deps.workspaces.ensureForBot(stored.bot.id, stored.bot.id)).id;
+  }
+
+  async function resolveMemoryCaller(stored: StoredSession): Promise<MemoryCaller | undefined> {
+    const workspaceId = await resolveMemoryWorkspaceId(stored);
+    if (!workspaceId) return undefined;
     return {
       sessionId: stored.id,
-      workspaceId: stored.workspaceId,
+      workspaceId,
       ...(stored.dispatchId !== undefined ? { dispatchId: stored.dispatchId } : {}),
       ...(stored.profile !== undefined ? { profile: stored.profile } : {}),
       ...(stored.title ? { title: stored.title } : {}),
@@ -948,8 +1022,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (!bridge) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const caller = await resolveMemoryCaller(stored);
+      if (!caller) return undefined;
       const spec = await Promise.race([
-        bridge.specFor(memoryCallerOf(stored)),
+        bridge.specFor(caller),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new Error(`timed out after ${MEMORY_SPEC_TIMEOUT_MS} ms`)),
@@ -1068,6 +1144,141 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
     const checked = await checkQuery(ref, queryOf(model), thinking);
     return checked.ok ? resolved : checked;
+  }
+
+  /** 查找模型在设置里的显示名（有配置时返回 name，读不到则 undefined） */
+  async function findModelDisplayName(ref: ModelRef): Promise<string | undefined> {
+    if (ref.providerId === AGY_PROVIDER_ID) {
+      return deps.agy?.offeredModels().find((entry) => entry.id === ref.modelId)?.name;
+    }
+    if (ref.providerId === PI_ULTRA_PROVIDER_ID) {
+      return deps.piUltra?.offeredModels().find((entry) => entry.id === ref.modelId)?.name;
+    }
+    try {
+      const views = await providerViews();
+      return views
+        .find((view) => view.id === ref.providerId)
+        ?.models.find((entry) => entry.id === ref.modelId)?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 把模型引用与显示名拼成供 Bot 界面展示和同步使用的描述 */
+  async function toBotResolvedModel(
+    ref: ModelRef,
+    thinking?: ThinkingLevel,
+    fastMode?: boolean
+  ): Promise<BotResolvedModel> {
+    const base = sessionModelOf(ref, thinking, fastMode);
+    const modelName = await findModelDisplayName(base);
+    return {
+      ...base,
+      ...(modelName ? { modelName } : {}),
+    };
+  }
+
+  /**
+   * 按角色（或显式传入模型）算出该用的模型与来源：
+   * 规则与会话创建一致：`explicit ?? modelRefOf(role)` → `resolveChoice` → `sessionModelOf`。
+   */
+  async function resolveRoleModel(
+    role: Role,
+    explicit?: SessionModelRef
+  ): Promise<
+    Result<{
+      model: SessionModelRef;
+      resolved: Extract<Awaited<ReturnType<ModelResolver['resolve']>>, { ok: true }>;
+    }>
+  > {
+    const requested = explicit ?? modelRefOf(role);
+    const resolved = await resolveChoice(requested);
+    if (!resolved.ok) return resolved;
+    return {
+      ok: true,
+      model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
+      resolved,
+    };
+  }
+
+  /**
+   * 解析 Bot 应使用的模型与来源（桌面会话、群会话、定时任务共用此唯一规则）：
+   * 按 `config.model` → 默认模型（`resolveDefault`）两级解析；
+   * 若 `config.model` 解析失败（服务停用/删除或模型不可用），退回默认并附带 `warning` 说明，
+   * 避免 Bot 因旧选择失效而建不出会话。
+   */
+  async function resolveBotModel(role: Role): Promise<IpcResult<BotModelInfo>> {
+    const configured = modelRefOf(role);
+    if (!configured) {
+      const resolved = await resolveChoice(undefined);
+      if (!resolved.ok) return resolved;
+      return {
+        ok: true,
+        model: await toBotResolvedModel(resolved.ref, undefined, resolved.model.fastMode),
+        source: 'default',
+      };
+    }
+    const attempt = await resolveChoice(configured);
+    if (attempt.ok) {
+      return {
+        ok: true,
+        model: await toBotResolvedModel(attempt.ref, configured.thinking, attempt.model.fastMode),
+        source: 'bot',
+      };
+    }
+    const selected = (await findModelDisplayName(configured)) ?? qualifiedModelId(configured);
+    const fallbackResolved = await resolveChoice(undefined);
+    if (!fallbackResolved.ok) return fallbackResolved;
+    const model = await toBotResolvedModel(
+      fallbackResolved.ref,
+      undefined,
+      fallbackResolved.model.fastMode
+    );
+    const actual = model.modelName ?? qualifiedModelId(model);
+    return {
+      ok: true,
+      model,
+      source: 'default',
+      warning: translate('bots.modelUnavailableFallback', { selected, actual }),
+    };
+  }
+
+  /** 计算指定 Bot 运行时应使用的模型与来源 */
+  async function botModelFor(input: { botId: string }): Promise<IpcResult<BotModelInfo>> {
+    let role: Role | undefined;
+    try {
+      role = await deps.botRoles?.get(input.botId);
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+    if (!role) return fail(translate('bots.notFound'));
+    return resolveBotModel(role);
+  }
+
+  /** Bot 配置变更后：把已加载会话标为过期（下次空闲发消息时重新加载），并同步群会话审批档位、清除手动模型锁定 */
+  async function refreshBot(botId: string): Promise<void> {
+    let botRole: Role | undefined;
+    try {
+      botRole = await deps.botRoles?.get(botId);
+    } catch {
+      botRole = undefined;
+    }
+    const touchedWorkspaces = new Set<string>();
+    for (const stored of deps.store.all()) {
+      if (stored.bot?.id !== botId) continue;
+      const state = live.get(stored.id);
+      if (state?.spawned) state.botConfigStale = true;
+      if (stored.bot.chat === undefined) continue;
+      const approvalChanged = Boolean(botRole && stored.approvalMode !== botRole.approvalMode);
+      const modelWasPinned = stored.modelPinned === true;
+      if (!approvalChanged && !modelWasPinned) continue;
+      deps.store.update(stored.id, {
+        ...(approvalChanged && botRole ? { approvalMode: botRole.approvalMode } : {}),
+        ...(modelWasPinned ? { modelPinned: false } : {}),
+      });
+      if (approvalChanged) touchedWorkspaces.add(stored.workspaceId);
+    }
+    for (const workspaceId of touchedWorkspaces) changed(workspaceId);
   }
 
   async function checkQuery(
@@ -1291,7 +1502,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     reload = false
   ): Promise<Result> {
     const state = liveOf(stored.id);
-    if (state.spawned && !reload) {
+    // 已加载但配置过期的 Bot 会话在空闲后发起新消息时按新配置重新 spawn；正在运行中则不打断
+    const botReload =
+      !reload &&
+      state.spawned &&
+      state.botConfigStale === true &&
+      !state.running &&
+      stored.status !== 'running' &&
+      stored.status !== 'waiting-approval' &&
+      state.recovery === undefined;
+    if (state.spawned && !reload && !botReload) {
       const generation = state.generation;
       const checked = await checkLiveChoice(state);
       if (!state.spawned || state.generation !== generation || !wanted()) {
@@ -1308,7 +1528,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const current = deps.store.get(stored.id);
     if (!current) return fail(translate('common.sessionNotFound'));
     if (!wanted()) return fail('The session operation was cancelled.');
-    if (state.spawned && !reload) return { ok: true };
+    if (state.spawned && !reload && !state.botConfigStale) return { ok: true };
     // 构建 spec 的这段等待里用户可能切过计划模式：以记录的当前值为准
     // 先记引用：spawn 后的第一个 context_runtime 快照就要用它判断是否探测
     state.modelRef = built.ref;
@@ -1659,10 +1879,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
               ? await deps.config.invoke(method, input, controller.signal)
               : fail('Fynvra configuration is not available in this session');
       } else if (kind === 'memory') {
-        // 权限只在记忆服务里按会话记录判断，这里只转发
-        result = deps.memory
-          ? await deps.memory.handle(memoryCallerOf(stored), method, input, controller.signal)
-          : fail('project memory is unavailable');
+        // 权限只在记忆服务里按会话记录判断，这里只做工作区映射与转发
+        const caller = deps.memory
+          ? await resolveMemoryCaller(stored).catch(() => undefined)
+          : undefined;
+        result =
+          deps.memory && caller
+            ? await deps.memory.handle(caller, method, input, controller.signal)
+            : fail('project memory is unavailable');
       } else if (kind === 'browser') {
         result =
           stored.profile !== undefined
@@ -1671,15 +1895,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
               ? await deps.browser.invoke(stored.workspaceId, method, input, controller.signal)
               : fail('built-in browser is unavailable');
       } else if (kind === 'orchestration') {
-        result = await invokeOrchestration(stored, method, input, controller.signal);
-      } else if (kind === 'telegram') {
-        // 只认会话记录的档位，不信任工具参数
-        result =
-          stored.profile !== 'triage'
-            ? fail('Telegram tools are only available in triage sessions')
-            : deps.telegram
-              ? await deps.telegram.invoke(stored.id, method, input, controller.signal)
-              : fail('Telegram is not available');
+        const host = orchestrationHostFor(stored.id, stored.workspaceId);
+        result = host
+          ? await invokeOrchestrationHost(host, method, input, controller.signal)
+          : fail(NO_ORCHESTRATION_HOST);
       } else {
         // Never rebind an old run to a retry inserted while report_done is returning.
         if (stored.dispatchId !== undefined) state.workerHost ??= workerHostFor(stored.id);
@@ -1702,94 +1921,14 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
   }
 
-  /** 编排调用：档位会话先按会话记录的 profile 拦截（与 agent-runtime 工具层的拦截互为纵深防御） */
-  async function invokeOrchestration(
-    stored: StoredSession,
-    method: string,
-    input: unknown,
-    signal: AbortSignal
-  ): Promise<HostCallResult> {
-    if (stored.profile === 'triage') {
-      return fail('triage session: orchestration tools are not available; use triage_report');
-    }
-    const restricted = stored.profile === 'restricted';
-    if (restricted) {
-      const denied = await restrictedDenial(stored.workspaceId, method, input);
-      if (denied) return fail(denied);
-    }
-    const host = orchestrationHostFor(stored.id, stored.workspaceId);
-    if (!host) return fail(NO_ORCHESTRATION_HOST);
-    if (!restricted || method !== 'dispatchTask') {
-      return invokeOrchestrationHost(host, method, input, signal);
-    }
-    const workspaceId = stored.workspaceId;
-    restrictedDispatching.set(workspaceId, (restrictedDispatching.get(workspaceId) ?? 0) + 1);
-    try {
-      return await invokeOrchestrationHost(host, method, input, signal);
-    } finally {
-      const left = (restrictedDispatching.get(workspaceId) ?? 1) - 1;
-      if (left > 0) restrictedDispatching.set(workspaceId, left);
-      else restrictedDispatching.delete(workspaceId);
-    }
-  }
-
-  /** restricted 会话的编排拦截；放行返回 undefined */
-  async function restrictedDenial(
-    workspaceId: string,
-    method: string,
-    input: unknown
-  ): Promise<string | undefined> {
-    if (method === 'mergeWorktree') {
-      return 'restricted session: merge_worktree is not allowed; deliver the work with open_pull_request instead';
-    }
-    if (method === 'runChecks') {
-      const command = asRecord(input)?.command;
-      if (typeof command !== 'string') return 'runChecks needs a command';
-      // 单独、不带参数的 `pnpm test` 直接放行；运行时环境变量按 pickRestrictedEnv 去掉密钥
-      const checked = checkRestrictedCommand(command, { mode: 'checks' });
-      return checked.ok ? undefined : `restricted session: ${checked.reason}`;
-    }
-    if (method !== 'dispatchTask') return undefined;
-    if (!openTasksOf) return 'restricted session: the task count is unavailable, cannot dispatch';
-    const coordinators = await openTasksOf(workspaceId);
-    const open =
-      coordinators.filter((id) => deps.store.get(id)?.profile === 'restricted').length +
-      (restrictedDispatching.get(workspaceId) ?? 0);
-    return open >= MAX_RESTRICTED_OPEN_TASKS
-      ? `restricted session: at most ${MAX_RESTRICTED_OPEN_TASKS} unfinished tasks per workspace; wait for a task to finish (or abandon one) before dispatching another`
-      : undefined;
-  }
-
-  /** 档位会话的 cwd：真实路径必须是仓库根，或在 `<worktreesRoot>/<workspaceId>` 之下 */
-  async function profileCwdOf(workspace: Workspace, cwd: string): Promise<Result<{ cwd: string }>> {
-    const refused = fail(
-      'session directory must be the workspace repository or under its worktrees root'
-    );
-    if (!isAbsolute(cwd)) return refused;
-    let real: string;
-    try {
-      real = await realpath(cwd);
-      if (!(await stat(real)).isDirectory()) return refused;
-    } catch {
-      return refused;
-    }
-    const repo = await realpath(workspace.repoPath).catch(() => undefined);
-    if (repo && isInsideDirectory(real, repo) && isInsideDirectory(repo, real)) {
-      return { ok: true, cwd: real };
-    }
-    if (!worktreesRootOf) return refused;
-    const root = await realpath(join(await worktreesRootOf(workspace), workspace.id)).catch(
-      () => undefined
-    );
-    return root && isInsideDirectory(real, root) && !isInsideDirectory(root, real)
-      ? { ok: true, cwd: real }
-      : refused;
-  }
-
   /** 审批门的请求：记为待审批，推给 Renderer 的审批条（kind / 标题 / 详情 / 到期时间以 worker 为准） */
   function announceApproval(identity: SessionIdentity, request: AgentApprovalRequest): void {
     const { sessionId, generation } = identity;
     const { requestId, kind, title, detail, protectedAction, expiresAt } = request;
+    if (unattendedSessions.has(sessionId)) {
+      send({ type: 'respond-approval', identity, requestId, decision: 'deny' });
+      return;
+    }
     approvals.set(requestId, { sessionId, generation, expiresAt });
     const pushed: ApprovalRequest = {
       id: requestId,
@@ -2031,6 +2170,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (signal?.aborted) return fail('feedback delivery was aborted');
     const stored = deps.store.get(sessionId);
     if (!stored) return fail(translate('common.sessionNotFound'));
+    if (isLegacySessionProfile(stored.profile))
+      return fail(translate('agent.legacyProfileReadOnly'));
     const pending = liveOf(sessionId);
     if (pending.recovery || pending.contextRuntime?.recoveryRequired)
       return fail(translate('agent.compactionRecoveryRequired'));
@@ -2135,12 +2276,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     if (isBusy(stored)) return fail(translate('agent.switchWhileRunning'));
     const resolved = await resolveChoice(model);
     if (!resolved.ok) return resolved;
-    if (stored.profile !== undefined && resolved.model.api === AGY_API_ID) {
-      return fail(translate('agy.profileForbidden'));
-    }
-    if (stored.profile !== undefined && resolved.model.api === PI_ULTRA_API_ID) {
-      return fail(translate('piUltra.profileForbidden'));
-    }
     const current = deps.store.get(sessionId);
     if (!current) return fail(translate('common.sessionNotFound'));
     if (isBusy(current)) return fail(translate('agent.switchWhileRunning'));
@@ -2168,7 +2303,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         detach(sessionId, state);
       }
     }
-    if (current.dispatchId === undefined) deps.lastModels?.set(current.workspaceId, next);
+    if (current.dispatchId === undefined && current.bot === undefined) {
+      deps.lastModels?.set(current.workspaceId, next);
+    }
     changed(current.workspaceId);
     return { ok: true, session: summaryOf(updated) };
   }
@@ -2183,8 +2320,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   }: SetApprovalModeInput): Promise<Result<{ session: SessionSummary }>> {
     const stored = deps.store.get(sessionId);
     if (!stored) return fail(translate('common.sessionNotFound'));
-    // 档位会话从不弹审批，记录里的 supervised 只作兜底，不许切换
-    if (stored.profile !== undefined) return fail(translate('sessions.profileApprovalLocked'));
+    // 已停用的旧分诊 / 值班会话固定 supervised 且不可操作，不允许切换；群会话与普通会话一样可在三档间切换
+    if (isLegacySessionProfile(stored.profile)) {
+      return fail(translate('sessions.profileApprovalLocked'));
+    }
     if (stored.approvalMode === mode) return { ok: true, session: summaryOf(stored) };
     const updated =
       deps.store.update(sessionId, { approvalMode: mode, updatedAt: now() }) ?? stored;
@@ -2373,6 +2512,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   }
 
   function dropRecord(stored: StoredSession): void {
+    unattendedSessions.delete(stored.id);
     disposeLive(stored.id);
     live.delete(stored.id);
     // 只删注册表记录；pi jsonl 保留（会话正文的权威源，误删可从文件恢复）
@@ -2394,37 +2534,6 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     changed(stored.workspaceId);
   }
 
-  /** 档位会话的角色：triage 用内置 worker 角色的固定配置，restricted 用 orchestrator 角色 */
-  async function profileRoleOf(
-    profile: SessionProfile
-  ): Promise<Result<{ roleId: string; role: Role }>> {
-    const roleId = profile === 'triage' ? WORKER_ROLE_ID : ORCHESTRATOR_ROLE_ID;
-    let role: Role | undefined;
-    try {
-      role = profile === 'triage' ? getBuiltinRole(roleId) : await deps.roles.get(roleId);
-    } catch (error) {
-      return fail(errorMessage(error));
-    }
-    if (!role) return fail(translate('agent.roleNotFound', { id: roleId }));
-    return { ok: true, roleId, role };
-  }
-
-  /** 档位会话的模型：指定的优先，其次角色配的，最后是解析器默认；指定的不可用时报错，不退回默认 */
-  async function profileModelOf(
-    role: Role,
-    model?: SessionModelRef
-  ): Promise<Result<{ model: SessionModelRef }>> {
-    const requested = model ?? modelRefOf(role);
-    const resolved = await resolveChoice(requested);
-    if (!resolved.ok) return resolved;
-    if (resolved.model.api === AGY_API_ID) return fail(translate('agy.profileForbidden'));
-    if (resolved.model.api === PI_ULTRA_API_ID) return fail(translate('piUltra.profileForbidden'));
-    return {
-      ok: true,
-      model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
-    };
-  }
-
   const launcher: WorkerSessionLauncher = {
     async createWorkerSession(input) {
       if (!deps.workspaces.get(input.workspaceId))
@@ -2438,8 +2547,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
       const parentSessionId = coordinatorOf(input.workspaceId, input.runId);
       const parent = parentSessionId ? deps.store.get(parentSessionId) : undefined;
+      // 群会话派出的 worker 继承 group：同样的安全提示词与执行兜底，审批档位照普通规则随主会话
+      const groupParent = parent?.profile === 'group';
       // 派发时指定的模型优先；否则角色配了模型用角色的；没配就跟主 agent 当前的模型、思考档位与 Fast
-      // （restricted 主会话例外：主会话模型优先于角色模型）
+
       let requested: SessionModelRef | undefined;
       if (input.model !== undefined) {
         const picked = await pickModel(input.model);
@@ -2447,26 +2558,11 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         requested = picked.ref;
       } else {
         requested =
-          // 值班（restricted）协调者派出的修复跟值班会话当前的模型：插件为值班单独选的模型要管到 worker
-          parent?.profile === 'restricted'
-            ? (parent.model ?? modelRefOf(role))
-            : (modelRefOf(role) ??
-              (parentSessionId ? deps.store.get(parentSessionId)?.model : undefined));
+          modelRefOf(role) ??
+          (parentSessionId ? deps.store.get(parentSessionId)?.model : undefined);
       }
       const resolved = await resolveChoice(requested, input.thinking);
       if (!resolved.ok) return resolved;
-      if (
-        (parent === undefined || parent.profile === 'restricted') &&
-        resolved.model.api === AGY_API_ID
-      ) {
-        return fail(translate('agy.profileForbidden'));
-      }
-      if (
-        (parent === undefined || parent.profile === 'restricted') &&
-        resolved.model.api === PI_ULTRA_API_ID
-      ) {
-        return fail(translate('piUltra.profileForbidden'));
-      }
       // 模型落定后覆盖 Fast（包括没有角色 / 主会话模型的默认分支）；false 明确关闭继承。
       // 只存协议允许的值，随后 buildSpec 从会话记录解析最终 spec，不支持时仍用同一模型。
       const fastMode =
@@ -2488,17 +2584,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         updatedAt: time,
         model: sessionModelOf(resolved.ref, input.thinking ?? requested?.thinking, fastMode),
         // 权限随主 agent：按派发时主 agent 会话的当前档位（用户可能切过）；没有主 agent 时才用角色自己的
-        // 受限 worker 的档位只作兜底，固定 supervised
-        approvalMode:
-          parent === undefined || parent.profile === 'restricted'
-            ? 'supervised'
-            : ((parentSessionId ? deps.store.get(parentSessionId)?.approvalMode : undefined) ??
-              role.approvalMode),
+        approvalMode: parent?.approvalMode ?? role.approvalMode,
         // 计划模式不随主 agent：worker 会话永远没有
-        // restricted 协调者派出的 worker 一律受限；查不到协调者或它的记录时也按受限（fail-closed）
-        ...(parent === undefined || parent.profile === 'restricted'
-          ? { profile: 'restricted' as const }
-          : {}),
+        ...(groupParent ? { profile: 'group' as const } : {}),
       };
       deps.store.put(stored);
       changed(stored.workspaceId);
@@ -2571,45 +2659,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     setActiveWorkLookup(lookup) {
       hasActiveWork = lookup;
     },
-    setOpenTaskLookup(lookup) {
-      openTasksOf = lookup;
-    },
-    setWorktreesRootLookup(lookup) {
-      worktreesRootOf = lookup;
-    },
-    async createProfileSession(input) {
-      const workspace = deps.workspaces.get(input.workspaceId);
-      if (!workspace) return fail(translate('common.workspaceNotFound'));
-      const checked = await profileCwdOf(workspace, input.cwd);
-      if (!checked.ok) return checked;
-      const profileRole = await profileRoleOf(input.profile);
-      if (!profileRole.ok) return profileRole;
-      const { roleId, role } = profileRole;
-      const model = await profileModelOf(role, input.model);
-      if (!model.ok) return model;
-      const time = now();
-      const stored: StoredSession = {
-        id: newId(),
-        workspaceId: workspace.id,
-        roleId,
-        title: input.title ?? role.name,
-        cwd: checked.cwd,
-        status: 'idle',
-        createdAt: time,
-        updatedAt: time,
-        model: model.model,
-        // 档位会话从不弹审批（档位规则直接放行或拒绝）；万一规则失效，退回人工审批卡住而不是放开
-        approvalMode: 'supervised',
-        profile: input.profile,
-      };
-      deps.store.put(stored);
-      changed(workspace.id);
-      return { ok: true, session: summaryOf(stored) };
-    },
-    async profileDefaultModel(profile) {
-      const profileRole = await profileRoleOf(profile);
-      return profileRole.ok ? profileModelOf(profileRole.role) : profileRole;
-    },
+
     start() {
       client.start();
     },
@@ -2627,6 +2677,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       wakeRounds();
       deps.store.flush();
       await client.shutdown(timeoutMs);
+      unattendedSessions.clear();
       failDescribes(translate('agent.workerUnavailable'));
       failCompletions(translate('agent.workerUnavailable'));
       for (const [sessionId, state] of live) {
@@ -2652,34 +2703,43 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     async create(input) {
       const workspace = deps.workspaces.get(input.workspaceId);
       if (!workspace) return fail(translate('common.workspaceNotFound'));
-      let role: Role | undefined;
-      try {
-        role = await deps.roles.get(input.roleId);
-      } catch (error) {
-        return fail(errorMessage(error));
+      const roleResult = await roleForSession(
+        { roleId: input.roleId, ...(input.bot ? { bot: input.bot } : {}) },
+        false
+      );
+      if (!roleResult.ok) return roleResult;
+      const { role } = roleResult;
+      // Bot 会话（桌面与群聊一致）走与 botModelFor 相同的规则
+      let model: SessionModelRef;
+      if (input.bot) {
+        const resolved = await resolveBotModel(role);
+        if (!resolved.ok) return resolved;
+        model = sessionModelOf(resolved.model, resolved.model.thinking, resolved.model.fastMode);
+      } else {
+        const resolved = await resolveRoleModel(role, input.model);
+        if (!resolved.ok) return resolved;
+        model = resolved.model;
       }
-      if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
-      // 没选模型时用角色的模型与思考档位，角色也没配就由解析器取默认模型
-      const requested = input.model ?? modelRefOf(role);
-      const resolved = await resolveChoice(requested);
-      if (!resolved.ok) return resolved;
-      const model = sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode);
       const time = now();
       const stored: StoredSession = {
         id: newId(),
         workspaceId: workspace.id,
         roleId: role.id,
-        title: role.name,
+        title: input.title ?? role.name,
         cwd: workspace.repoPath,
         status: 'idle',
         createdAt: time,
         updatedAt: time,
         model,
         approvalMode: role.approvalMode,
-        autoTitle: true,
+        ...(input.title === undefined ? { autoTitle: true } : {}),
+        ...(input.bot ? { bot: input.bot } : {}),
+        // Bot 的群会话：加护栏，审批档位取 Bot 配置的值
+        ...(input.bot?.chat ? { profile: 'group' as const } : {}),
       };
       deps.store.put(stored);
-      deps.lastModels?.set(workspace.id, model);
+      // Bot 会话不改动所属工作区的「上次用的模型」
+      if (!input.bot) deps.lastModels?.set(workspace.id, model);
       changed(workspace.id);
       return { ok: true, session: summaryOf(stored) };
     },
@@ -2855,6 +2915,8 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         ? { ok: true }
         : fail(translate('agent.workerUnavailable'));
     },
+    botModelFor,
+    refreshBot,
     setModel,
     modelOptions,
     checkThinking,
@@ -2879,6 +2941,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       return () => {
         observers.delete(observer);
       };
+    },
+    setUnattended(sessionId, enabled) {
+      if (enabled) unattendedSessions.add(sessionId);
+      else unattendedSessions.delete(sessionId);
     },
   };
 }

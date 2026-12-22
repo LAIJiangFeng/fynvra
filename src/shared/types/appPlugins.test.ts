@@ -5,6 +5,7 @@ import {
   parseAppPluginToggleInput,
   parseHostInbound,
   parseHostOutbound,
+  requestsRetiredChannelPermission,
 } from './appPlugins';
 
 const manifest = (patch: Record<string, unknown> = {}) => ({
@@ -14,7 +15,7 @@ const manifest = (patch: Record<string, unknown> = {}) => ({
   version: '1.0.0',
   kind: 'fynvra',
   host: { main: 'dist/host.js' },
-  permissions: ['network', 'shell', 'channel'],
+  permissions: ['network', 'shell', 'bot'],
   ...patch,
 });
 
@@ -26,8 +27,21 @@ describe('parseAppPluginManifest', () => {
       version: '1.0.0',
       kind: 'fynvra',
       host: { main: 'dist/host.js' },
-      permissions: ['network', 'channel'],
+      permissions: ['network', 'bot'],
     });
+  });
+
+  it('fynvra 词表含 bot（连接器 API），已删的 channel 被丢弃', () => {
+    expect(
+      parseAppPluginManifest(manifest({ permissions: ['bot', 'channel'] }))?.permissions
+    ).toEqual(['bot']);
+  });
+
+  it('清单声明已删的 channel 权限时可识别（旧版渠道插件拒绝加载）', () => {
+    expect(requestsRetiredChannelPermission(manifest({ permissions: ['bot', 'channel'] }))).toBe(
+      true
+    );
+    expect(requestsRetiredChannelPermission(manifest())).toBe(false);
   });
 
   it('kind 不对、host.main 缺失 / 越界 / 反斜杠 / 非 js 时为 null', () => {

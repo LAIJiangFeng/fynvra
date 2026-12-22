@@ -1134,7 +1134,7 @@ describe('SessionSupervisor 项目记忆', () => {
     supervisor.handle({
       type: 'spawn-session',
       identity: { sessionId: 's2', generation: 1 },
-      spec: spec({ memory, profile: 'triage' }),
+      spec: spec({ memory, profile: 'group' }),
     });
     supervisor.handle({
       type: 'spawn-session',
@@ -1167,15 +1167,10 @@ describe('SessionSupervisor 内置浏览器', () => {
     supervisor.handle({
       type: 'spawn-session',
       identity: { sessionId: 's2', generation: 1 },
-      spec: spec({ profile: 'triage' }),
-    });
-    supervisor.handle({
-      type: 'spawn-session',
-      identity: { sessionId: 's3', generation: 1 },
-      spec: spec({ profile: 'restricted' }),
+      spec: spec({ profile: 'group' }),
     });
     await settle();
-    expect(inputs.map((input) => input.browserHost != null)).toEqual([true, false, false]);
+    expect(inputs.map((input) => input.browserHost != null)).toEqual([true, false]);
     const call = inputs[0]?.browserHost?.inspect({ url: 'http://localhost:5173' });
     expect(of('host-invoke')[0]).toMatchObject({
       identity: id1,

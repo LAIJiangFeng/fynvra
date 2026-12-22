@@ -3,6 +3,7 @@ import {
   type ApprovalMode,
   type ContextRuntimeSnapshot,
   type FynvraSessionEvent,
+  type SessionBotRef,
   type SessionProfile,
   type ThinkingLevel,
 } from '@fynvra/core'; // 事件类型由 Task 10 挪进 core；src/shared 不得 import agent-runtime
@@ -27,6 +28,11 @@ export interface SessionModelRef {
   thinking?: ThinkingLevel;
   fastMode?: boolean;
 }
+/** 已停用的旧档位（triage 分诊 / restricted 值班）：记录保留、可查看，Main 拒绝继续对话 */
+export function isLegacySessionProfile(profile: SessionProfile | undefined): boolean {
+  return profile === 'triage' || profile === 'restricted';
+}
+
 export interface SessionSummary {
   id: string;
   workspaceId: string;
@@ -38,6 +44,8 @@ export interface SessionSummary {
   dispatchId?: string;
   /** 会话档位（只读）：只由 Main 内部创建时写入，任何 IPC 入参都不接受 */
   readonly profile?: SessionProfile;
+  /** 所属 Bot（只读）：只由 Main 内部创建时写入；带 chat 的是小助理的群会话，桌面端不能发消息 */
+  readonly bot?: SessionBotRef;
   status: SessionStatus;
   /** Present only while loaded. Compare contextRuntimeSeq with live event seq before applying. */
   contextRuntime?: ContextRuntimeSnapshot;

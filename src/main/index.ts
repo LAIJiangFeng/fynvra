@@ -3,31 +3,45 @@ import { optimizer } from '@electron-toolkit/utils';
 import { ORCHESTRATOR_ROLE_ID } from '@fynvra/core';
 import { errorMessage } from '@shared/guards';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { watchdogPreferencesOf } from '@shared/types/settings';
-import { app, BrowserWindow, dialog, session } from 'electron';
+import { notificationPreferencesOf, watchdogPreferencesOf } from '@shared/types/settings';
+import { app, BrowserWindow, dialog, nativeImage, session } from 'electron';
 import appIcon from '../../resources/icon.png?asset';
 import { configureMainLocale, translate } from './i18n';
 import { registerIpcHandlers } from './ipc';
-import { getAppPluginRuntime, shutdownAppPlugins, startAppPlugins } from './ipc/appPlugins';
+import {
+  getAppPluginRuntime,
+  getAppPluginService,
+  shutdownAppPlugins,
+  startAppPlugins,
+} from './ipc/appPlugins';
 import { disposeAllBrowsers } from './ipc/browser';
 import { getGitSetup } from './ipc/git';
 import { getMemoryService } from './ipc/memory';
 import { getOrchestrationRegistry } from './ipc/orchestration';
 import { getRoleStore } from './ipc/roles';
-import { getAgentHost, getSessionAttachments, getSessionStore } from './ipc/sessions';
+import {
+  getAgentHost,
+  getSessionArchive,
+  getSessionAttachments,
+  getSessionStore,
+} from './ipc/sessions';
 import { getSettingsFile } from './ipc/settings';
-import { getWorkspaceService } from './ipc/workspaces';
+import { getWorkspaceService, removeWorkspaceEntry } from './ipc/workspaces';
 import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/workspaceUi';
 import { connectOrchestration } from './services/agentHost/connectOrchestration';
 import { installCoordinatorWake } from './services/agentHost/coordinatorWake';
 import { installSessionWatchdog } from './services/agentHost/watchdog';
-import { createCleanCheckout } from './services/channels/cleanCheckout';
-import { createChannelHost } from './services/channels/host';
-import { setChannelHost } from './services/channels/instance';
+import {
+  getBotScheduler,
+  getBotService,
+  setBotScheduler,
+  setBotService,
+} from './services/bots/instance';
+import { createBotScheduler } from './services/bots/scheduler';
+import { createBotService } from './services/bots/service';
+import { createBotStore } from './services/bots/store';
 import { collectLocalInfo } from './services/channels/localInfo';
-import { createChannelStore } from './services/channels/store';
-import { savedCommandEnvironment } from './services/commandNetwork';
-import { setPullRequestBodyExtension } from './services/orchestration/pullRequest';
+import { showDesktopNotification } from './services/notifications/desktop';
 import {
   createWorktreesRootResolver,
   fallbackWorktreesRoot,
@@ -45,6 +59,34 @@ import { createQuitGuard } from './windows/quitGuard';
 const AGENT_SHUTDOWN_TIMEOUT_MS = 5_000;
 /** 渠道会话附件副本的定期清理间隔 */
 const CHANNEL_COPY_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** Bot 上传头像的最大源宽高（像素）与存储边长 */
+const MAX_BOT_AVATAR_SOURCE_PX = 512;
+const BOT_AVATAR_OUTPUT_PX = 256;
+
+/** 用 Electron nativeImage 重新解码并缩放到 256×256 PNG，失败或超限返回 null */
+function normalizeBotAvatarImage(dataUrl: string): string | null {
+  try {
+    const image = nativeImage.createFromDataURL(dataUrl);
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize();
+    if (
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_BOT_AVATAR_SOURCE_PX ||
+      height > MAX_BOT_AVATAR_SOURCE_PX
+    ) {
+      return null;
+    }
+    const resized =
+      width === BOT_AVATAR_OUTPUT_PX && height === BOT_AVATAR_OUTPUT_PX
+        ? image
+        : image.resize({ width: BOT_AVATAR_OUTPUT_PX, height: BOT_AVATAR_OUTPUT_PX });
+    return resized.toDataURL();
+  } catch {
+    return null;
+  }
+}
 
 /** 启动记忆维护；失败时不挡应用启动。 */
 function startProjectMemory(): void {
@@ -133,8 +175,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     },
     shutdown: () =>
-      // Fynvra 插件：逐个 deactivate，5 秒后强杀
-      shutdownAppPlugins()
+      // 停掉 Bot 定时调度器，避免退出期间触发新回合
+      Promise.resolve(getBotScheduler()?.stop())
+        // Fynvra 插件：逐个 deactivate，5 秒后强杀
+        .then(() => shutdownAppPlugins())
         .catch((error: unknown) => console.error('[fynvra] 停止 Fynvra 插件失败', error))
         .then(() => getAgentHost().shutdown(AGENT_SHUTDOWN_TIMEOUT_MS))
         // 编排状态每次变更都已在一个微任务里写盘，这里等最后一次写完
@@ -144,6 +188,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', quitGuard.beforeQuit);
   app.on('window-all-closed', quitGuard.allWindowsClosed);
   app.on('will-quit', () => {
+    getBotScheduler()?.stop();
     getUpdateService().stop();
     disposeAllBrowsers();
     getPiUltraService().dispose();
@@ -180,7 +225,7 @@ if (!app.requestSingleInstanceLock()) {
       // worker 会话由 agent host 启动，编排 / worker 工具经注册表找到 Host；
       // 启动或恢复任何会话之前先加载全部工作区的编排快照
       await connectOrchestration(agentHost, getOrchestrationRegistry());
-      // 档位会话的 cwd 校验、编排建 worktree 与渠道干净检出用同一套根目录规则
+      // Bot 的本机信息过滤与编排建 worktree 用同一套根目录规则
       const listWorkspaces = () => {
         const workspaces = getWorkspaceService();
         return workspaces.list().flatMap((item) => workspaces.get(item.id) ?? []);
@@ -190,53 +235,86 @@ if (!app.requestSingleInstanceLock()) {
         configured: () => getSettingsFile().read().preferences.worktreesRoot,
         repoPaths: () => listWorkspaces().map((workspace) => workspace.repoPath),
       });
-      agentHost.setWorktreesRootLookup(worktreesRoot);
       // 主 agent 派发后不阻塞等待：worker 汇报到达且主 agent 空闲时自动唤醒它
       installCoordinatorWake({ agentHost, registry: getOrchestrationRegistry() });
-      // 渠道插件用的核心能力
-      const snapshot = async (workspaceId: string) =>
-        getOrchestrationRegistry().serviceFor(workspaceId)?.snapshot();
-      const cleanCheckout = createCleanCheckout({
-        worktreesRoot,
-        commandEnv: savedCommandEnvironment,
-      });
       const localInfo = () =>
         collectLocalInfo({
           userDataPath: app.getPath('userData'),
           workspaces: listWorkspaces(),
           worktreesRoot,
         });
-      // 渠道宿主：Fynvra 插件经 channel API 用这些能力，只能碰自己拥有的会话 / 工作区 / 任务
-      const channelHost = createChannelHost({
-        store: createChannelStore({
-          filePath: join(app.getPath('userData'), 'fynvra-plugin-sessions.json'),
-        }),
+      // Bot：桌面会话，以及连接器插件交来的群消息（按点名或默认 Bot 路由）
+      const botStore = createBotStore({
+        filePath: join(app.getPath('userData'), 'bots.json'),
+        roles: getRoleStore(),
+      });
+      const workspaceService = getWorkspaceService();
+      const emitToPlugin = (pluginId: string, event: string, payload: unknown) =>
+        getAppPluginRuntime().emit(pluginId, event, payload);
+      const notifyBotsChanged = () => sendToAllWindows(IPC_CHANNELS.BOTS_CHANGED);
+      const botService = createBotService({
+        store: botStore,
+        agentDir: join(app.getPath('userData'), 'agent'),
         agentHost,
-        attachments: getSessionAttachments(),
-        workspaces: getWorkspaceService(),
-        snapshot,
-        cleanCheckout,
+        sessions: () => getSessionStore().all(),
+        workspaces: {
+          get: (id) => workspaceService.get(id),
+          list: listWorkspaces,
+          findByBotId: (botId) => workspaceService.findByBotId(botId),
+          ensureForBot: (botId, name) => workspaceService.ensureForBot(botId, name),
+          relocateForBot: (botId, path) => workspaceService.relocateForBot(botId, path),
+          removeForBot: async (botId) => {
+            const workspace = workspaceService.findByBotId(botId);
+            if (workspace) await removeWorkspaceEntry(workspace.id);
+          },
+        },
+        roles: getRoleStore(),
+        connectors: async () =>
+          (await getAppPluginService().list())
+            .filter((record) => record.permissions.includes('bot'))
+            .map((record) => ({ id: record.id, name: record.name })),
         knownSecrets: collectAppSecrets,
         localInfo,
-        call: (pluginId, name, args) => getAppPluginRuntime().call(pluginId, name, args),
-        emit: (pluginId, event, payload) => getAppPluginRuntime().emit(pluginId, event, payload),
+        emit: emitToPlugin,
+        onChanged: notifyBotsChanged,
+        attachments: getSessionAttachments(),
+        unarchive: (id) => getSessionArchive().unarchive(id),
+        normalizeAvatarImage: normalizeBotAvatarImage,
       });
-      setChannelHost(channelHost);
-      setPullRequestBodyExtension('channel', (taskId) => channelHost.pullRequestNote(taskId));
+      setBotService(botService);
+      const botScheduler = createBotScheduler({
+        store: botStore,
+        agentHost,
+        createSession: (botId, title) => botService.newSession(botId, { title }),
+        knownSecrets: collectAppSecrets,
+        localInfo,
+        emit: emitToPlugin,
+        notifyDesktop: showDesktopNotification,
+        desktopSilent: () => !notificationPreferencesOf(getSettingsFile().read().preferences).sound,
+        onChanged: notifyBotsChanged,
+      });
+      setBotScheduler(botScheduler);
 
       // 会话守护（默认关闭）：主 agent 出错或卡住时自动恢复
       installSessionWatchdog({
         agentHost,
         preferences: () => watchdogPreferencesOf(getSettingsFile().read().preferences),
-        isOrchestrator: async (session) =>
-          session.roleId === ORCHESTRATOR_ROLE_ID ||
-          (await getRoleStore().get(session.roleId))?.tools === 'orchestrator',
+        isOrchestrator: async (session) => {
+          if (session.bot) {
+            const botRole = await getBotService()?.roleOf(session.bot.id);
+            if (botRole) return botRole.tools === 'orchestrator';
+          }
+          return (
+            session.roleId === ORCHESTRATOR_ROLE_ID ||
+            (await getRoleStore().get(session.roleId))?.tools === 'orchestrator'
+          );
+        },
       });
       await systemProxyReady;
-      // 会话启动前读入归属，triage_report 的路由从一开始就准
-      await channelHost
-        .start()
-        .catch((error: unknown) => console.error('[fynvra] 渠道宿主启动失败', error));
+      await botService
+        .load()
+        .catch((error: unknown) => console.error('[fynvra] Bot 数据读取失败', error));
+      botScheduler.start();
       startProjectMemory();
       agentHost.start();
       // 启动后台静默校验官方 pi CLI 登录态（带 --no-refresh，不阻塞应用主流程启动）

@@ -1,4 +1,4 @@
-// 渠道附件文档解析的隔离层（ARCHITECTURE §7.12 channel.prompt）：附件来自公开群，属不可信输入。
+// 连接器附件文档解析的隔离层（ARCHITECTURE §7.12 bots.inbound）：附件来自公开群，属不可信输入。
 // 每个非图片文件在新 fork 的独立 utilityProcess 里抽文本（pdf / docx / xlsx / 文本解码，32 MB 文本解码也要数秒）：
 // 解压炸弹的内存是 ArrayBuffer（不受 V8 堆上限约束），只有独立进程才能保证 OOM 不波及 Main。
 // 环境变量只给白名单；内存看门狗、硬超时；全进程串行排队；超时、超限、崩溃一律记为 unreadable。

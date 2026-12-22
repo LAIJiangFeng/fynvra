@@ -97,7 +97,6 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     host,
     workerHost,
     configHost,
-    triageHost,
     memoryHost,
     browserHost,
     approval,
@@ -183,8 +182,10 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
         ...(spec.profile
           ? {
               profile: spec.profile,
-              triageHost: triageHost ?? null,
-              ...(spec.profileLanguage ? { profileLanguage: spec.profileLanguage } : {}),
+              ...(spec.groupSensitivePaths
+                ? { groupSensitivePaths: spec.groupSensitivePaths }
+                : {}),
+              ...(spec.groupReadableRoots ? { groupReadableRoots: spec.groupReadableRoots } : {}),
             }
           : {}),
         // 项目记忆：只有 spec 带了、不是档位会话且有宿主时才装配
@@ -238,7 +239,7 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
     }
     const { session } = created;
     const loadedSkills =
-      !spec.profile && spec.skills.length > 0
+      spec.skills.length > 0
         ? loadSkills({
             cwd: spec.cwd,
             agentDir: options.agentDir,
@@ -246,29 +247,25 @@ export function createPiSessionFactory(options: PiSessionFactoryOptions): OpenSe
             includeDefaults: false,
           }).skills
         : [];
-    const agyBridge = !spec.profile
-      ? attachAgyBridgeToSession({
-          session,
-          sessionId: identity.sessionId,
-          agentDir: options.agentDir,
-          spec,
-          skills: loadedSkills,
-          getApprovalMode: () => currentApprovalMode,
-          getPlanMode: () => planMode,
-          getConfirmDangerousActions: () => confirmDangerousActions,
-          requestApproval: approval?.request ?? (async () => 'deny'),
-          onContextUpdated: () => recoveryGate?.publish(),
-        })
-      : undefined;
-    const piUltraBridge = !spec.profile
-      ? attachPiUltraBridgeToSession({
-          session,
-          sessionId: identity.sessionId,
-          agentDir: options.agentDir,
-          spec,
-          onContextUpdated: () => recoveryGate?.publish(),
-        })
-      : undefined;
+    const agyBridge = attachAgyBridgeToSession({
+      session,
+      sessionId: identity.sessionId,
+      agentDir: options.agentDir,
+      spec,
+      skills: loadedSkills,
+      getApprovalMode: () => currentApprovalMode,
+      getPlanMode: () => planMode,
+      getConfirmDangerousActions: () => confirmDangerousActions,
+      requestApproval: approval?.request ?? (async () => 'deny'),
+      onContextUpdated: () => recoveryGate?.publish(),
+    });
+    const piUltraBridge = attachPiUltraBridgeToSession({
+      session,
+      sessionId: identity.sessionId,
+      agentDir: options.agentDir,
+      spec,
+      onContextUpdated: () => recoveryGate?.publish(),
+    });
     const recovery = createContextRecovery({
       session,
       strategy,

@@ -193,14 +193,14 @@ export function roleThinking(
  * 换模型（`ref` 缺省为跟随会话模型）：角色的档位在新模型的集合里就沿用，不在就取它的默认档位，
  * 不支持推理就去掉（与新建会话、worker 落定档位同一条规则）；读不到新模型的档位时原样保留。
  */
-export function withRoleModel(
-  role: Role,
+export function withRoleModel<T extends { model?: Role['model'] }>(
+  role: T,
   ref: ModelRef | undefined,
   options: readonly ModelProviderOption[] | null
-): Role {
+): T {
   if (!ref) {
     const { model: _omit, ...rest } = role;
-    return rest;
+    return rest as T;
   }
   const thinking = role.model?.thinking;
   const found = options ? findModel(options, ref)?.model : undefined;
@@ -216,10 +216,10 @@ export function withRoleModel(
 }
 
 /** 保存前：读得到模型的档位时去掉它不支持的 thinking（不支持推理的模型不留档位）；读不到就原样保存 */
-export function normalizeRoleThinking(
-  role: Role,
+export function normalizeRoleThinking<T extends { model?: Role['model'] }>(
+  role: T,
   options: readonly ModelProviderOption[] | null
-): Role {
+): T {
   const thinking = role.model?.thinking;
   if (!role.model || !thinking || !options) return role;
   const found = findModel(options, role.model)?.model;

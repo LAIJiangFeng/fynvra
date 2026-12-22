@@ -9,13 +9,15 @@ import { selectSelectedWorkspace, useWorkspacesStore } from '@/stores/workspaces
 /** 中栏：未选工作区时给出引导；选中会话时是聊天视图，否则展示工作区信息。 */
 export function MainArea() {
   const workspace = useWorkspacesStore(selectSelectedWorkspace);
-  const hasWorkspaces = useWorkspacesStore((state) => state.workspaces.length > 0);
+  const hasWorkspaces = useWorkspacesStore((state) =>
+    state.workspaces.some((candidate) => !candidate.hidden)
+  );
   const adding = useWorkspacesStore((state) => state.adding);
   const add = useWorkspacesStore((state) => state.add);
   const activeSessionId = useSessionsStore(selectActiveSessionId);
   const t = useT();
 
-  if (!workspace) {
+  if (!workspace || (workspace.hidden && !activeSessionId)) {
     return (
       <main className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <FolderGit2 className="size-10 text-muted-foreground/60" />
