@@ -28,6 +28,7 @@ import {
   useState,
 } from 'react';
 import { Field, InlineMessage } from '@/components/settings/common';
+import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -43,7 +44,6 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -55,11 +55,9 @@ import { useRolesStore } from '@/stores/roles';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { readBotAvatarFile } from './avatarImage';
 import { BotAvatar } from './BotAvatar';
-import { BotRoleDialog } from './BotRoleDialog';
 import {
   type BotForm,
   botFormValid,
-  botNameFromRole,
   botUpdateInput,
   filterVisibleWorkspaces,
   initialBotWorkspaceId,
@@ -73,10 +71,10 @@ const DEFAULT_CREATE_AVATAR: BotAvatarValue = {
   color: BOT_AVATAR_COLORS[0],
 };
 
-/** 角色下拉末尾「＋ 新建角色…」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
-const NEW_ROLE_OPTION = ':new';
+/** 「从角色复制」下拉第一项「空白」的哨兵值：含冒号，不可能与合法角色 id 冲突 */
+const BLANK_COPY_OPTION = ':blank';
 
-/** 新建（bot 为 null）或编辑 Bot：头像、名称、角色、工作文件夹。新建默认「Bot 专属文件夹」 */
+/** 新建（bot 为 null）或编辑 Bot：头像、名称、工作文件夹；新建可从角色复制一次配置 */
 export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
   const roles = useRolesStore((state) => state.roles);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -87,19 +85,17 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   const initialAvatar = bot ? resolveBotAvatar(bot) : DEFAULT_CREATE_AVATAR;
   const initialPresetIndex =
     initialAvatar.kind === 'preset' ? BOT_AVATAR_PRESETS.indexOf(initialAvatar.id) : 0;
-  const initialRole = roles[0];
   const [form, setForm] = useState<BotForm>(() =>
     bot
       ? {
           name: bot.name,
-          roleId: bot.roleId,
           workspaceId: initialBotWorkspaceId(bot, workspaces),
           avatar: initialAvatar,
           groups: bot.groups === true,
         }
       : {
-          name: initialRole ? botNameFromRole(initialRole.name) : '',
-          roleId: initialRole?.id ?? '',
+          name: '',
+          copyFromRoleId: '',
           workspaceId: '',
           avatar: initialAvatar,
           groups: false,
@@ -107,7 +103,6 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
   );
   const [presetIndex, setPresetIndex] = useState(Math.max(initialPresetIndex, 0));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [roleDialogOpen, setRoleDialogOpen] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,20 +162,25 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
     }));
   };
 
-  const roleItems = roles.map((role) => ({ value: role.id, label: role.name }));
-  // 引用的角色已被删时仍列出来，免得下拉框显示空白
-  if (form.roleId && !roles.some((role) => role.id === form.roleId))
-    roleItems.push({ value: form.roleId, label: t('bots.form.missing', { id: form.roleId }) });
+  const copyItems = [
+    { value: BLANK_COPY_OPTION, label: t('bots.form.copyBlankOption') },
+    ...roles.map((role) => ({ value: role.id, label: role.name })),
+  ];
 
-  /** 切换角色（含新建角色后自动选中）：名称为空或仍等于切换前角色名时，跟随新角色名 */
-  const selectRole = (nextRoleId: string, explicitNextName?: string) => {
+  /** 新建时切换复制源角色：名称为空或仍等于切换前角色名时，跟随新角色名 */
+  const selectCopyRole = (nextRoleId: string) => {
     setForm((prev) => {
-      if (prev.roleId === nextRoleId) return prev;
-      const prevRoleName = roles.find((role) => role.id === prev.roleId)?.name;
-      const nextRoleName = explicitNextName ?? roles.find((role) => role.id === nextRoleId)?.name;
+      const prevRoleId = prev.copyFromRoleId ?? '';
+      if (prevRoleId === nextRoleId) return prev;
+      const prevRoleName = prevRoleId
+        ? roles.find((role) => role.id === prevRoleId)?.name
+        : undefined;
+      const nextRoleName = nextRoleId
+        ? roles.find((role) => role.id === nextRoleId)?.name
+        : undefined;
       return {
         ...prev,
-        roleId: nextRoleId,
+        copyFromRoleId: nextRoleId,
         name: nextBotNameForRoleChange(prev.name, prevRoleName, nextRoleName),
       };
     });
@@ -190,7 +190,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
     event.preventDefault();
     const name = normalizeBotName(form.name);
     if (busy || addingWorkspace || !name || !botFormValid(form)) return;
-    let result: { ok: boolean; error?: string };
+    let createdBotId: string | undefined;
     if (bot) {
       const input = botUpdateInput(bot, form, workspaces);
       if (!input) {
@@ -199,26 +199,39 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
       }
       setError(null);
       setBusy(true);
-      result = await callBots((api) => api.update(input));
+      const updated = await callBots((api) => api.update(input));
+      setBusy(false);
+      if (!updated.ok) {
+        setError(updated.error ?? t('bots.actionFailed'));
+        return;
+      }
     } else {
+      const copyFromRoleId = form.copyFromRoleId || undefined;
       setError(null);
       setBusy(true);
-      result = await callBots((api) =>
+      const created = await callBots((api) =>
         api.create({
           name,
-          roleId: form.roleId,
+          ...(copyFromRoleId ? { copyFromRoleId } : {}),
           workspaceId: form.workspaceId || null,
           ...(form.avatar ? { avatar: form.avatar } : {}),
           ...(form.groups ? { groups: true } : {}),
         })
       );
-    }
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error ?? t('bots.actionFailed'));
-      return;
+      setBusy(false);
+      if (!created.ok) {
+        setError(created.error ?? t('bots.actionFailed'));
+        return;
+      }
+      createdBotId = created.bot?.id;
     }
     if (!form.workspaceId) void useWorkspacesStore.getState().refresh();
+    if (createdBotId && !form.copyFromRoleId) {
+      await useBotsStore.getState().refresh();
+      onClose();
+      useSettingsViewStore.getState().showBotConfig(createdBotId);
+      return;
+    }
     void useBotsStore.getState().refresh();
     onClose();
   };
@@ -227,7 +240,7 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy && !addingWorkspace && !roleDialogOpen) onClose();
+        if (!open && !busy && !addingWorkspace) onClose();
       }}
     >
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
@@ -378,35 +391,36 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
             </section>
           )}
 
-          <Field label={t('bots.form.role')} htmlFor={`${id}-role`}>
-            <Select
-              items={roleItems}
-              value={form.roleId}
-              disabled={busy}
-              onValueChange={(value) => {
-                if (value === NEW_ROLE_OPTION) {
-                  setRoleDialogOpen(true);
-                  return;
-                }
-                if (typeof value === 'string' && value) {
-                  selectRole(value);
-                }
-              }}
-            >
-              <SelectTrigger id={`${id}-role`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {roleItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-                {roleItems.length > 0 && <SelectSeparator />}
-                <SelectItem value={NEW_ROLE_OPTION}>{t('bots.form.newRoleOption')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
+          {creating && (
+            <Field label={t('bots.form.copyFromRole')} htmlFor={`${id}-copy-role`}>
+              <Select
+                items={copyItems}
+                value={form.copyFromRoleId || BLANK_COPY_OPTION}
+                disabled={busy}
+                onValueChange={(value) => {
+                  if (value === BLANK_COPY_OPTION) {
+                    selectCopyRole('');
+                    return;
+                  }
+                  if (typeof value === 'string' && value) {
+                    selectCopyRole(value);
+                  }
+                }}
+              >
+                <SelectTrigger id={`${id}-copy-role`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {copyItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">{t('bots.form.copyOnceHint')}</p>
+            </Field>
+          )}
           <Field label={t('bots.form.workspace')} htmlFor={`${id}-workspace`}>
             <BotWorkspacePicker
               id={`${id}-workspace`}
@@ -455,14 +469,6 @@ export function BotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => vo
           </DialogFooter>
         </form>
       </DialogContent>
-      {roleDialogOpen && (
-        <BotRoleDialog
-          onClose={() => setRoleDialogOpen(false)}
-          onCreated={(role) => {
-            selectRole(role.id, role.name);
-          }}
-        />
-      )}
     </Dialog>
   );
 }

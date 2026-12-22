@@ -130,8 +130,8 @@ function setState(
 /** 渲染工作区 ws 的会话列表；仍存在的 Bot 是小助理和 b1 */
 function renderList(): string {
   data.botIds = knownBotIds([
-    { id: 'assistant', name: '小助理', roleId: 'general', builtin: true },
-    { id: 'b1', name: 'Reviewer', roleId: 'reviewer', workspaceId: WS },
+    { id: 'assistant', name: '小助理' },
+    { id: 'b1', name: 'Reviewer' },
   ]);
   return renderToStaticMarkup(<SessionList workspaceId={WS} />);
 }

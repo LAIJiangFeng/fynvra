@@ -14,7 +14,20 @@ const data = vi.hoisted(() => ({
   sidebarOpen: false,
   activeSessionId: null as string | null,
   sessionsByWorkspace: {} as Record<string, SessionSummary[]>,
-  bots: [{ id: 'b1', name: 'Reviewer', roleId: 'worker', workspaceId: 'ws-1' }] as Bot[],
+  bots: [
+    {
+      id: 'b1',
+      name: 'Reviewer',
+      config: {
+        skillIds: [],
+        mcpServerIds: [],
+        pluginIds: [],
+        tools: 'all',
+        approvalMode: 'auto-edits',
+      },
+      workspaceId: 'ws-1',
+    },
+  ] as Bot[],
   openSidebar: vi.fn(),
   expandSessions: vi.fn(),
   selectSession: vi.fn(),

@@ -25,6 +25,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { T } from '@/i18n';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
+import { useBotsStore } from '@/stores/bots';
 import { useRolesStore } from '@/stores/roles';
 import {
   isBusy,
@@ -55,8 +56,16 @@ export function useSessionModel(sessionId: string) {
   const roleThinking = useRolesStore(
     (state) => state.roles.find((role) => role.id === session?.roleId)?.model?.thinking
   );
+  const bot = useBotsStore((state) =>
+    session?.bot ? state.view?.bots.find((item) => item.id === session.bot?.id) : undefined
+  );
+  const fallbackThinking = session?.bot
+    ? bot
+      ? bot.config.model?.thinking
+      : roleThinking
+    : roleThinking;
   const current = findModel(providers, session?.model);
-  const thinking = effectiveThinking(current?.model, session?.model?.thinking, roleThinking);
+  const thinking = effectiveThinking(current?.model, session?.model?.thinking, fallbackThinking);
   // 服务信息还没读到时按会话记录显示；读到了就只在协议支持时显示（切到别的协议后 Main 也会清）
   const fastMode =
     (current ? supportsFastMode(current.provider.api) : true) && session?.model?.fastMode === true;
@@ -419,15 +428,11 @@ export function ThinkingLevelPicker({
   );
 }
 
-const FOLLOW_ROLE_SELECT_VALUE = '__follow_role__';
-
-/** 模型下拉：按服务分组；可选前置首项（如「跟随角色」），以及选中已失效模型时的占位显示 */
+/** 模型下拉：按服务分组 */
 export function ModelSelect({
   id,
   providers,
   value,
-  followOption,
-  unavailableLabel,
   disabled,
   triggerClassName,
   onChange,
@@ -435,8 +440,6 @@ export function ModelSelect({
   id: string;
   providers: readonly ModelProviderOption[];
   value: SessionModelRef | undefined;
-  followOption?: { label: string; onSelect: () => void };
-  unavailableLabel?: string;
   disabled?: boolean;
   triggerClassName?: string;
   onChange: (found: FoundModel) => void;
@@ -449,26 +452,14 @@ export function ModelSelect({
     }))
   );
   const selectedKey = value ? modelKey(value) : undefined;
-  const inProviders =
-    selectedKey !== undefined && providerItems.some((item) => item.value === selectedKey);
-  const items = [
-    ...(followOption ? [{ value: FOLLOW_ROLE_SELECT_VALUE, label: followOption.label }] : []),
-    ...providerItems,
-    ...(selectedKey && !inProviders && unavailableLabel
-      ? [{ value: selectedKey, label: unavailableLabel }]
-      : []),
-  ];
-  const selectValue = selectedKey ?? (followOption ? FOLLOW_ROLE_SELECT_VALUE : null);
+  const items = providerItems;
+  const selectValue = selectedKey ?? null;
   return (
     <Select
       items={items}
       value={selectValue}
       disabled={disabled}
       onValueChange={(next) => {
-        if (followOption && next === FOLLOW_ROLE_SELECT_VALUE) {
-          followOption.onSelect();
-          return;
-        }
         for (const provider of providers) {
           const model = provider.models.find(
             (candidate) =>
@@ -485,9 +476,6 @@ export function ModelSelect({
         <SelectValue placeholder={t('model.pick')} />
       </SelectTrigger>
       <SelectContent>
-        {followOption && (
-          <SelectItem value={FOLLOW_ROLE_SELECT_VALUE}>{followOption.label}</SelectItem>
-        )}
         {providers.map((provider) => (
           <SelectGroup key={provider.providerId}>
             <SelectGroupLabel>{provider.name}</SelectGroupLabel>

@@ -1,8 +1,8 @@
-import type { Bot } from '@fynvra/core';
+import { type Bot, defaultBotConfig, type Role } from '@fynvra/core';
 import type { AgyStatusView } from '@shared/agy/types';
 import type { PiUltraStatusView } from '@shared/piUltra/types';
 import type { BotModelInfo, BotsView } from '@shared/types/bots';
-import type { ModelProviderOption, SessionModelRef } from '@shared/types/chat';
+import type { ModelProviderOption } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
 import { parseHTML } from 'linkedom';
 import { act, type ReactNode } from 'react';
@@ -16,11 +16,18 @@ const data = vi.hoisted(() => ({
   view: null as BotsView | null,
   error: null as string | null,
   workspaces: [] as Array<{ id: string; name: string; displayPath?: string; hidden?: true }>,
-  roles: [{ id: 'general', name: '通用' }] as Array<{
-    id: string;
-    name: string;
-    model?: SessionModelRef;
-  }>,
+  roles: [
+    {
+      id: 'general',
+      name: '通用',
+      systemPrompt: '',
+      skillIds: [],
+      mcpServerIds: [],
+      pluginIds: [],
+      tools: 'all',
+      approvalMode: 'auto-edits',
+    },
+  ] as Role[],
   modelOptions: null as { options: ModelProviderOption[]; providers: [] } | null,
   agy: null as AgyStatusView | null,
   piUltra: null as PiUltraStatusView | null,
@@ -43,6 +50,8 @@ const data = vi.hoisted(() => ({
   buttons: [] as Array<{ label: string; onClick?: () => void }>,
   menuItems: [] as Array<{ label: string; disabled?: boolean; onClick?: () => void }>,
   refresh: vi.fn(async () => {}),
+  confirmResult: true,
+  confirmCalls: [] as unknown[],
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
@@ -131,20 +140,54 @@ vi.mock('@/components/ui/button', async () => {
       children,
       onClick,
       disabled,
+      type = 'button',
     }: {
       children?: ReactNode;
       onClick?: () => void;
       disabled?: boolean;
+      type?: 'button' | 'submit' | 'reset';
     }) => {
       const label = extractText(children);
       if (label) {
         data.buttonClicks.set(label, onClick);
         data.buttons.push({ label, onClick });
       }
-      return createElement('button', { type: 'button', disabled, onClick }, children);
+      return createElement('button', { type, disabled, onClick }, children);
     },
   };
 });
+vi.mock('@/components/ui/badge', async () => {
+  const { createElement } = await import('react');
+  return {
+    Badge: ({ children }: { children?: ReactNode }) =>
+      createElement('span', { 'data-slot': 'badge' }, children),
+  };
+});
+vi.mock('@/components/ui/textarea', async () => {
+  const { createElement } = await import('react');
+  return {
+    Textarea: ({
+      id,
+      value,
+      disabled,
+      onChange,
+    }: {
+      id?: string;
+      value?: string;
+      disabled?: boolean;
+      onChange?: (event: { target: { value: string } }) => void;
+    }) => createElement('textarea', { id, value, disabled, onChange }),
+  };
+});
+vi.mock('@/components/chat/ModelPicker', () => ({
+  ThinkingSourceBadge: () => null,
+}));
+vi.mock('@/lib/appDialog', () => ({
+  confirmDialog: vi.fn(async (options: unknown) => {
+    data.confirmCalls.push(options);
+    return data.confirmResult;
+  }),
+}));
 vi.mock('@/components/ui/dropdown-menu', async () => {
   const { createElement } = await import('react');
   const extractText = (node: ReactNode): string => {
@@ -300,9 +343,17 @@ vi.mock('@/stores/bots', () => {
       data.setDefaultCalls.push(id);
       return { ok: true as const };
     }),
-    update: vi.fn(async (input: unknown) => {
+    update: vi.fn(async (input: { id: string; config?: Bot['config'] }) => {
       data.updateCalls.push(input);
-      return data.updateResult;
+      if (!data.updateResult.ok) return data.updateResult;
+      const existing = data.view?.bots.find((item) => item.id === input.id) ?? custom;
+      return {
+        ok: true as const,
+        bot: {
+          ...existing,
+          ...(input.config ? { config: input.config } : {}),
+        },
+      };
     }),
     allowCandidate: vi.fn(async (input: unknown) => {
       data.allowCandidateCalls.push(input);
@@ -353,12 +404,39 @@ vi.mock('@/stores/providers', () => {
   const loadModelOptions = vi.fn(async () => {});
   const state = () => ({
     modelOptions: data.modelOptions,
+    providers: data.modelOptions?.providers ?? [],
     agy: data.agy,
     piUltra: data.piUltra,
+    modelOptionsError: null,
     loadModelOptions,
   });
   return {
     useProvidersStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+  };
+});
+vi.mock('@/stores/instructions', () => {
+  const refresh = vi.fn(async () => {});
+  const state = () => ({ entries: [], refresh, error: null });
+  return {
+    useInstructionsStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+  };
+});
+vi.mock('@/stores/skills', () => {
+  const state = () => ({ skills: [] });
+  return {
+    useSkillsStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+  };
+});
+vi.mock('@/stores/mcp', () => {
+  const state = () => ({ servers: [] });
+  return {
+    useMcpStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
+  };
+});
+vi.mock('@/stores/plugins', () => {
+  const state = () => ({ plugins: [] });
+  return {
+    usePluginsStore: (select: (value: ReturnType<typeof state>) => unknown) => select(state()),
   };
 });
 vi.mock('@/stores/sessions', () => ({}));
@@ -401,13 +479,13 @@ const { BotsSettings } = await import('./BotsSettings');
 const assistant: Bot = {
   id: 'assistant',
   name: '小助理',
-  roleId: 'general',
+  config: defaultBotConfig(),
   workspaceId: 'ws-1',
 };
 const custom: Bot = {
   id: 'b1',
   name: 'Reviewer',
-  roleId: 'general',
+  config: defaultBotConfig(),
   workspaceId: 'ws-priv',
   groups: true,
 };
@@ -432,7 +510,7 @@ function mountSettings() {
         root.render(<BotsSettings />);
       });
     },
-    clickTab(tab: 'basic' | 'groups' | 'schedules' | 'memory') {
+    clickTab(tab: 'basic' | 'config' | 'groups' | 'schedules' | 'memory') {
       const btn = container.querySelector<HTMLButtonElement>(`button[data-tab="${tab}"]`);
       if (!btn) throw new Error(`missing tab ${tab}`);
       act(() => {
@@ -456,7 +534,29 @@ beforeEach(() => {
     { id: 'ws-1', name: 'Fynvra', displayPath: '/projects/fynvra' },
     { id: 'ws-priv', name: 'private', displayPath: '/userData/bots/b1', hidden: true },
   ];
-  data.roles = [{ id: 'general', name: '通用' }];
+  data.roles = [
+    {
+      id: 'general',
+      name: '通用',
+      systemPrompt: '',
+      skillIds: [],
+      mcpServerIds: [],
+      pluginIds: [],
+      tools: 'all',
+      approvalMode: 'auto-edits',
+    },
+    {
+      id: 'reviewer',
+      name: '代码审查员',
+      systemPrompt: '专注发现 Bug 和安全隐患',
+      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+      skillIds: ['skill-1'],
+      mcpServerIds: [],
+      pluginIds: [],
+      tools: 'readonly',
+      approvalMode: 'supervised',
+    },
+  ];
   data.modelOptions = {
     options: [
       {
@@ -528,15 +628,18 @@ beforeEach(() => {
   data.buttons = [];
   data.menuItems = [];
   data.refresh.mockClear();
+  data.confirmResult = true;
+  data.confirmCalls = [];
   useSettingsViewStore.setState({
     open: true,
     section: 'bots',
     pendingPluginTarget: null,
+    pendingBotTarget: null,
   });
 });
 
 describe('BotsSettings 设置页', () => {
-  it('头部展示头像/名称/角色/默认标记与编辑删除按钮，渲染「基本/群聊/定时任务/记忆」四个页签；基本页签直接显示路径且不出现「Bot 专属文件夹」', async () => {
+  it('头部展示头像/名称/默认标记与编辑删除按钮（不显示角色名），渲染「基本/配置/群聊/定时任务/记忆」五个页签；基本页签不含角色行与「Bot 专属文件夹」', async () => {
     data.view = {
       bots: [custom, assistant],
       defaultBotId: 'b1',
@@ -550,11 +653,13 @@ describe('BotsSettings 设置页', () => {
     };
 
     const html = renderToStaticMarkup(<BotsSettings />);
-    // 四个页签按顺序渲染
-    expect(html.indexOf('data-tab="basic"')).toBeLessThan(html.indexOf('data-tab="groups"'));
+    // 五个页签按顺序渲染
+    expect(html.indexOf('data-tab="basic"')).toBeLessThan(html.indexOf('data-tab="config"'));
+    expect(html.indexOf('data-tab="config"')).toBeLessThan(html.indexOf('data-tab="groups"'));
     expect(html.indexOf('data-tab="groups"')).toBeLessThan(html.indexOf('data-tab="schedules"'));
     expect(html.indexOf('data-tab="schedules"')).toBeLessThan(html.indexOf('data-tab="memory"'));
     expect(html).toContain('>基本<');
+    expect(html).toContain('>配置<');
     expect(html).toContain('>群聊<');
     expect(html).toContain('>定时任务<');
     expect(html).toContain('>记忆<');
@@ -565,10 +670,11 @@ describe('BotsSettings 设置页', () => {
     expect(html).toContain('>编辑<');
     expect(html).toContain('>删除<');
 
-    // 左侧列表：专属文件夹 Bot 只显示角色名，绑定项目的显示「角色 · 项目名」，不出现「专属文件夹」
+    // 头部和左侧列表不再显示角色名；不出现「Bot 专属文件夹」
     expect(html).not.toContain('Bot 专属文件夹');
     expect(html).not.toContain('专属文件夹');
-    expect(html).toContain('通用 · Fynvra');
+    expect(html).not.toContain('通用');
+    expect(html).toContain('>Fynvra<');
 
     // 去掉了长段说明文字（最多放进 title 悬停提示）
     expect(html).not.toContain('Bot 在桌面对话里自己记下的偏好和约定');
@@ -803,7 +909,14 @@ describe('BotsSettings 设置页', () => {
     // 找不到工作区时显示「已删除」且无「打开」按钮（仍有「更改…」）
     data.buttons = [];
     data.view = {
-      bots: [{ id: 'b-missing', name: 'Missing', roleId: 'general', workspaceId: 'ws-gone' }],
+      bots: [
+        {
+          id: 'b-missing',
+          name: 'Missing',
+          config: defaultBotConfig(),
+          workspaceId: 'ws-gone',
+        },
+      ],
       chats: [],
       candidates: [],
       connectors: [],
@@ -829,11 +942,7 @@ describe('BotsSettings 设置页', () => {
     expect(emptyHtml).toContain('新建 Bot');
   });
 
-  it('「基本」页签渲染模型下拉（含跟随角色与可用模型）、支持即时保存与失败回退、思考档位及警告/群回退提示', async () => {
-    const customWithModel: Bot = {
-      ...custom,
-      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
-    };
+  it('「基本」页签模型一行为只读（展示模型名、思考档位、默认标记、警告与群回退提示），不渲染模型下拉', async () => {
     data.view = {
       bots: [custom, assistant],
       chats: [],
@@ -848,7 +957,8 @@ describe('BotsSettings 设置页', () => {
         modelName: 'Gemini 4 Neon',
         thinking: 'high',
       },
-      source: 'role',
+      source: 'default',
+      warning: 'Bot 选择的模型（old/deleted）不可用，已改用 Gemini 4 Neon',
       groupModel: {
         providerId: 'anthropic',
         modelId: 'claude-sonnet-5-5',
@@ -859,11 +969,12 @@ describe('BotsSettings 设置页', () => {
     data.modelInfoByBot.set('assistant', {
       ok: true,
       model: {
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet-5-5',
-        modelName: 'Claude Sonnet 5.5',
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'low',
       },
-      source: 'default',
+      source: 'bot',
     });
 
     const mounted = mountSettings();
@@ -872,81 +983,16 @@ describe('BotsSettings 设置页', () => {
         await Promise.resolve();
       });
       expect(data.modelInfoCalls).toEqual(['b1']);
-      let basicHtml = mounted.container.innerHTML;
+      const basicHtml = mounted.container.innerHTML;
       expect(basicHtml).toContain('模型');
-      expect(basicHtml).toContain('跟随角色（当前：Gemini 4 Neon）');
+      expect(basicHtml).toContain('Gemini 4 Neon');
+      expect(basicHtml).toContain('>默认<');
+      expect(basicHtml).toContain('Bot 选择的模型（old/deleted）不可用');
       expect(basicHtml).toContain('群聊不能用本机 CLI 模型，群里会改用 Claude Sonnet 5.5');
-      expect(basicHtml).not.toContain('>修改<');
+      expect(basicHtml).not.toContain('data-select-trigger');
+      expect(basicHtml).not.toContain('role="option"');
 
-      // 1. 选一个单独模型：立即调用 bots:update；若失败则报错并回到原值
-      const gptOption = mounted.container.querySelector<HTMLButtonElement>(
-        'button[role="option"][data-value="openai:gpt-5.5"]'
-      );
-      expect(gptOption).not.toBeNull();
-      data.updateResult = { ok: false, error: '模型不存在' };
-      await act(async () => {
-        gptOption?.click();
-        await Promise.resolve();
-      });
-      expect(data.updateCalls).toEqual([
-        { id: 'b1', model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' } },
-      ]);
-      expect(data.notifyCalls).toEqual([
-        expect.objectContaining({ tone: 'error', detail: '模型不存在' }),
-      ]);
-      expect(
-        mounted.container.querySelector('[data-select-value]')?.getAttribute('data-select-value')
-      ).toBe('__follow_role__');
-
-      // 2. Bot 已单独配置模型且支持思考档位：旁置档位控制并即时保存；有 warning 时展示警告小字
-      data.view = {
-        bots: [customWithModel, assistant],
-        chats: [],
-        candidates: [],
-        connectors: [],
-      };
-      data.modelInfoByBot.set('b1', {
-        ok: true,
-        model: {
-          providerId: 'openai',
-          modelId: 'gpt-5.5',
-          modelName: 'GPT-5.5',
-          thinking: 'low',
-        },
-        source: 'bot',
-        warning: 'Bot 选择的模型（old/deleted）不可用，已改用 GPT-5.5',
-      });
-      data.updateResult = { ok: true };
-      mounted.rerender();
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(mounted.container.innerHTML).toContain('Bot 选择的模型（old/deleted）不可用');
-
-      const maxThinkingBtn = mounted.container.querySelector<HTMLButtonElement>(
-        'button[data-thinking-commit]'
-      );
-      expect(maxThinkingBtn).not.toBeNull();
-      await act(async () => {
-        maxThinkingBtn?.click();
-        await Promise.resolve();
-      });
-      expect(data.updateCalls.at(-1)).toEqual({
-        id: 'b1',
-        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
-      });
-
-      // 3. 选回「跟随角色」传 null 清空
-      const followOption = mounted.container.querySelector<HTMLButtonElement>(
-        'button[role="option"][data-value="__follow_role__"]'
-      );
-      await act(async () => {
-        followOption?.click();
-        await Promise.resolve();
-      });
-      expect(data.updateCalls.at(-1)).toEqual({ id: 'b1', model: null });
-
-      // 4. 切换 Bot（无群聊、无角色模型）显示「跟随角色（默认：X）」，且不显示群回退提示
+      // 切换 Bot 展示单独配置的模型，且无群聊回退和错误提示
       const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
         btn.textContent?.includes('小助理')
       );
@@ -954,12 +1000,9 @@ describe('BotsSettings 设置页', () => {
         assistantBtn?.click();
         await Promise.resolve();
       });
-      expect(data.modelInfoCalls).toEqual(['b1', 'b1', 'assistant']);
-      basicHtml = mounted.container.innerHTML;
-      expect(basicHtml).toContain('跟随角色（默认：Claude Sonnet 5.5）');
-      expect(basicHtml).not.toContain('群聊不能用本机 CLI 模型');
+      expect(mounted.container.innerHTML).toContain('GPT-5.5');
 
-      // 5. 切回「基本」页签重新查询：modelInfo 出错时在行下显示警告文字
+      // 切回「基本」页签重新查询：modelInfo 出错时显示错误文字
       mounted.clickTab('schedules');
       data.modelInfoByBot.set('assistant', {
         ok: false,
@@ -970,6 +1013,120 @@ describe('BotsSettings 设置页', () => {
         await Promise.resolve();
       });
       expect(mounted.container.innerHTML).toContain('模型服务「OpenAI」已停用');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('「配置」页签支持「从角色复制…」填表不自动保存、保存提交 config、失败报错，以及未保存时切换二次确认', async () => {
+    data.view = {
+      bots: [custom, assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const mounted = mountSettings();
+    try {
+      mounted.clickTab('config');
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const submitBtn = () =>
+        mounted.container.querySelector<HTMLButtonElement>('button[type="submit"]');
+      // 未改动时保存按钮禁用
+      expect(submitBtn()?.disabled).toBe(true);
+
+      // 「从角色复制…」选中角色：仅填表、不自动调 bots:update
+      const copyReviewer = mounted.container.querySelector<HTMLButtonElement>(
+        'button[role="option"][data-value="reviewer"]'
+      );
+      expect(copyReviewer).not.toBeNull();
+      act(() => {
+        copyReviewer?.click();
+      });
+      expect(data.updateCalls).toEqual([]);
+      expect(submitBtn()?.disabled).toBe(false);
+      expect(mounted.container.innerHTML).toContain('专注发现 Bug 和安全隐患');
+
+      // 未保存改动时切换页签：先确认，取消则保留当前页签与未保存改动
+      data.confirmResult = false;
+      await act(async () => {
+        mounted.container.querySelector<HTMLButtonElement>('button[data-tab="basic"]')?.click();
+        await Promise.resolve();
+      });
+      expect(data.confirmCalls).toHaveLength(1);
+      expect(
+        mounted.container.querySelector('button[data-tab="config"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+
+      // 未保存改动时切换 Bot 并确认放弃：切过去并清掉脏状态
+      data.confirmResult = true;
+      const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('小助理')
+      );
+      await act(async () => {
+        assistantBtn?.click();
+        await Promise.resolve();
+      });
+      expect(data.confirmCalls).toHaveLength(2);
+      expect(mounted.container.innerHTML).not.toContain('专注发现 Bug 和安全隐患');
+
+      // 再次复制角色并点保存：失败先报错，成功调 bots:update({ id, config })
+      act(() => {
+        mounted.container
+          .querySelector<HTMLButtonElement>('button[role="option"][data-value="reviewer"]')
+          ?.click();
+      });
+      const form = mounted.container.querySelector('form');
+      data.updateResult = { ok: false, error: '保存失败示例' };
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      expect(mounted.container.innerHTML).toContain('保存失败示例');
+
+      data.updateResult = { ok: true };
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(data.updateCalls.at(-1)).toEqual({
+        id: 'assistant',
+        config: {
+          systemPrompt: '专注发现 Bug 和安全隐患',
+          model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+          skillIds: ['skill-1'],
+          mcpServerIds: [],
+          pluginIds: [],
+          tools: 'readonly',
+          approvalMode: 'supervised',
+        },
+      });
+      expect(data.refresh).toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('通过 pendingBotTarget 打开设置时自动选中对应 Bot 并定位到「配置」页签', async () => {
+    data.view = {
+      bots: [custom, assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    useSettingsViewStore.getState().showBotConfig('assistant');
+    const mounted = mountSettings();
+    try {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        mounted.container.querySelector('button[data-tab="config"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+      expect(useSettingsViewStore.getState().pendingBotTarget).toBeNull();
     } finally {
       mounted.unmount();
     }

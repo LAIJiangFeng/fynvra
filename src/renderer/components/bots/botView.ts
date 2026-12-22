@@ -91,10 +91,10 @@ export function joinedChatsOfBot(chats: readonly BotChat[], botId: string): BotC
   return chats.filter((chat) => chat.botIds.includes(botId));
 }
 
-/** 新建 / 编辑表单；workspaceId 空字符串表示没选 */
+/** 新建 / 编辑表单；workspaceId 空字符串表示没选；copyFromRoleId 仅用于新建时从角色复制配置（空串表示空白） */
 export interface BotForm {
   name: string;
-  roleId: string;
+  copyFromRoleId?: string;
   workspaceId: string;
   avatar?: BotAvatar | null;
   groups?: boolean;
@@ -140,9 +140,9 @@ export function nextBotNameForRoleChange(
   return currentName;
 }
 
-/** 表单能否提交：名称 1–40 字符、选了角色 */
+/** 表单能否提交：名称 1–40 字符 */
 export function botFormValid(form: BotForm): boolean {
-  return normalizeBotName(form.name) !== null && form.roleId !== '';
+  return normalizeBotName(form.name) !== null;
 }
 
 /** 过滤供用户挑选的可见项目：排除独立 Bot 的 hidden 工作区，并按关键词筛选名称或路径 */
@@ -180,7 +180,6 @@ export function botUpdateInput(
   const input: BotUpdateInput = { id: bot.id };
   const name = normalizeBotName(form.name);
   if (name && name !== bot.name) input.name = name;
-  if (form.roleId && form.roleId !== bot.roleId) input.roleId = form.roleId;
   if (form.workspaceId !== initialBotWorkspaceId(bot, workspaces))
     input.workspaceId = form.workspaceId === '' ? null : form.workspaceId;
   if (form.avatar === null) {

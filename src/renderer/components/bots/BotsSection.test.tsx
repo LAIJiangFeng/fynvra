@@ -1,4 +1,4 @@
-import type { Bot, BotChat } from '@fynvra/core';
+import { type Bot, type BotChat, defaultBotConfig } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import type { ReactNode } from 'react';
@@ -18,6 +18,7 @@ const data = vi.hoisted(() => ({
   lists: {} as Record<string, SessionSummary[]>,
   botIds: null as ReadonlySet<string> | null,
   loadSessions: vi.fn(async (_workspaceId: string) => {}),
+  showBotConfig: vi.fn(),
   rows: [] as Row[],
   owns: null as ((sessionId: string) => boolean) | null,
   menuHandlers: [] as Array<{ label: string; onClick?: () => void }>,
@@ -72,12 +73,11 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
     DropdownMenuSeparator: () => null,
   };
 });
-vi.mock('@/stores/roles', () => {
-  const state = { roles: [{ id: 'general', name: '通用' }], loaded: true };
-  const useRolesStore = (select: (value: typeof state) => unknown) => select(state);
-  useRolesStore.getState = () => state;
-  return { useRolesStore };
-});
+vi.mock('@/components/settings/settingsViewStore', () => ({
+  useSettingsViewStore: {
+    getState: () => ({ showBotConfig: data.showBotConfig }),
+  },
+}));
 vi.mock('@/stores/workspaces', () => {
   const state = () => ({ workspaces: data.workspaces, selectedId: 'ws' });
   const useWorkspacesStore = (select: (value: ReturnType<typeof state>) => unknown) =>
@@ -112,8 +112,8 @@ vi.mock('./useBotIds', () => ({ useBotIds: () => data.botIds }));
 vi.mock('./BotDialog', () => ({ BotDialog: () => null }));
 vi.mock('./BotSchedulesDialog', () => ({ BotSchedulesDialog: () => null }));
 
-const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general' };
-const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'general' };
+const assistant: Bot = { id: 'assistant', name: '小助理', config: defaultBotConfig() };
+const custom: Bot = { id: 'b1', name: 'Reviewer', config: defaultBotConfig() };
 
 function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -137,6 +137,7 @@ beforeEach(() => {
   data.lists = {};
   data.botIds = null;
   data.loadSessions.mockClear();
+  data.showBotConfig.mockClear();
   data.rows = [];
   data.owns = null;
   data.menuHandlers = [];
@@ -148,28 +149,36 @@ function render(bots: Bot[], chats: BotChat[] = [], Section = BotsSection): stri
 }
 
 describe('Bot 分区：统一显示与菜单', () => {
-  it('不显示「内置」或「未选工作区」提示，更多菜单不含「群」入口', () => {
+  it('不显示「内置」或「未选工作区」提示，更多菜单包含「配置…」并可跳转 Bot 配置页签，不含「群」入口', () => {
     const html = render([assistant, custom]);
     expect(html).not.toContain(translatorOf('zh-CN')('bots.builtin'));
     expect(html).not.toContain('未选工作区');
     expect(
       data.menuHandlers.some((item) => item.label === translatorOf('zh-CN')('bots.edit'))
     ).toBe(true);
+    const configItem = data.menuHandlers.find(
+      (item) => item.label === translatorOf('zh-CN')('bots.configure')
+    );
+    expect(configItem).toBeDefined();
+    configItem?.onClick?.();
+    expect(data.showBotConfig).toHaveBeenCalledWith('assistant');
     expect(data.menuHandlers.some((item) => item.label === '群')).toBe(false);
   });
 
-  it('专属文件夹 Bot（hidden 工作区或尚无 workspaceId）副标题只显示角色名，不显示「专属文件夹」或私有目录名', () => {
+  it('专属文件夹 Bot（hidden 工作区或尚无 workspaceId）不显示角色名、「专属文件夹」或私有目录名；绑定了可见项目时副标题只显示项目名', () => {
     const htmlNoWs = render([custom]);
-    expect(htmlNoWs).toContain('>通用<');
+    expect(htmlNoWs).not.toContain('>通用<');
     expect(htmlNoWs).not.toContain('专属文件夹');
     data.workspaces = [
       { id: 'ws', name: 'repo' },
       { id: 'ws-private', name: 'secret-private-dir-name', hidden: true },
     ];
-    const html = render([{ ...custom, workspaceId: 'ws-private' }]);
-    expect(html).toContain('>通用<');
-    expect(html).not.toContain('专属文件夹');
-    expect(html).not.toContain('secret-private-dir-name');
+    const htmlHidden = render([{ ...custom, workspaceId: 'ws-private' }]);
+    expect(htmlHidden).not.toContain('>通用<');
+    expect(htmlHidden).not.toContain('专属文件夹');
+    expect(htmlHidden).not.toContain('secret-private-dir-name');
+    const htmlBound = render([{ ...custom, workspaceId: 'ws' }]);
+    expect(htmlBound).toContain('>repo<');
   });
 
   it('左栏 Bot 条目显示圆角头像与对应背景色', () => {
@@ -191,8 +200,9 @@ describe('Bot 分区：统一显示与菜单', () => {
       { ...assistant, workspaceId: 'ws', groups: true },
       { ...custom, groups: true },
     ]);
-    expect(enabledHtml).toContain('通用 · repo · 可用于群聊');
-    expect(enabledHtml).toContain('通用 · 可用于群聊');
+    expect(enabledHtml).toContain('repo · 可用于群聊');
+    expect(enabledHtml).toContain('>可用于群聊<');
+    expect(enabledHtml).not.toContain('通用');
   });
 });
 
