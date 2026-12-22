@@ -2213,9 +2213,7 @@ export const zhCN = {
       open: '打开',
       change: '更改…',
       resetDefault: '恢复默认',
-      model: '模型',
       modelDefaultOption: '默认（{model}）',
-      groupModelFallback: '群聊不能用本机 CLI 模型，群里会改用 {model}',
     },
   },
 };

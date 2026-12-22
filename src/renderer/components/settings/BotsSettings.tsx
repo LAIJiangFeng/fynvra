@@ -25,6 +25,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
@@ -33,7 +34,6 @@ import { useT } from '@/i18n/I18nProvider';
 import { confirmDialog } from '@/lib/appDialog';
 import { cn } from '@/lib/utils';
 import { callBots, confirmRemoveBot, useBotsStore } from '@/stores/bots';
-import { thinkingChoice } from '@/stores/sessions/modelChoice';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { BotConfigEditor } from './BotConfigEditor';
 import { EmptyState, InlineMessage, SettingsCard, SettingsRow } from './common';
@@ -59,7 +59,7 @@ function resolveBotMeta(
   return { workspace, visibleProjectName };
 }
 
-/** 设置 → Bots：左侧 Bot 列表（含设为默认菜单）与右侧「头部 + 分页签」 */
+/** 设置 → Bots：左侧 Bot 列表（含编辑、设为默认与删除菜单）与右侧分页签 */
 export function BotsSettings() {
   const view = useBotsStore((state) => state.view);
   const error = useBotsStore((state) => state.error);
@@ -87,7 +87,7 @@ export function BotsSettings() {
   const workDirInfo = selectedBot ? view?.workDirs?.[selectedBot.id] : undefined;
   const selectedBotId = selectedBot?.id;
   const modelRefreshKey = selectedBot
-    ? `${selectedBot.id}:${selectedBot.groups === true}:${selectedBot.config.model?.providerId ?? ''}:${selectedBot.config.model?.modelId ?? ''}:${selectedBot.config.model?.thinking ?? ''}`
+    ? `${selectedBot.id}:${selectedBot.config.model?.providerId ?? ''}:${selectedBot.config.model?.modelId ?? ''}:${selectedBot.config.model?.thinking ?? ''}`
     : '';
 
   // 消费「新建空白 Bot 后」或「侧栏配置…」传入的定位目标
@@ -105,9 +105,9 @@ export function BotsSettings() {
     if (tab === 'groups' && !hasGroupsTab) setTab('basic');
   }, [tab, hasGroupsTab]);
 
-  // 停在「基本」或「配置」页签时查询当前生效模型与默认模型信息
+  // 停在「配置」页签时查询当前默认模型，用于展示「默认（X）」
   useEffect(() => {
-    if (!selectedBotId || !modelRefreshKey || (activeTab !== 'basic' && activeTab !== 'config')) {
+    if (!selectedBotId || !modelRefreshKey || activeTab !== 'config') {
       return;
     }
     let active = true;
@@ -187,8 +187,10 @@ export function BotsSettings() {
   const resetWorkDir = (botId: string) => runWorkDirAction((api) => api.resetWorkDir(botId));
 
   const handleRemove = async (bot: Bot) => {
+    // 只有删的是当前选中的 Bot 时才清掉选中状态与未保存标记，删其他 Bot 不打断当前编辑
+    const isSelected = selectedBot?.id === bot.id;
     const removed = await confirmRemoveBot(bot);
-    if (removed) {
+    if (removed && isSelected) {
       if (selectedId === bot.id) setSelectedId(null);
       setConfigDirty(false);
     }
@@ -219,17 +221,14 @@ export function BotsSettings() {
     );
   }
 
-  const selectedMeta = selectedBot ? resolveBotMeta(selectedBot, workspaces) : null;
+  const selectedWorkspace = selectedBot
+    ? resolveBotMeta(selectedBot, workspaces).workspace
+    : undefined;
   const currentModelInfo = selectedBot && modelState?.botId === selectedBot.id ? modelState : null;
   const defaultModelName =
     currentModelInfo?.status === 'ready' && currentModelInfo.info.source === 'default'
       ? currentModelInfo.info.model.modelName?.trim() || currentModelInfo.info.model.modelId
       : undefined;
-  const isSelectedDefault =
-    selectedBot !== undefined &&
-    view.defaultBotId === selectedBot.id &&
-    selectedBot.groups === true;
-  const selectedWorkspace = selectedMeta?.workspace;
   const workDirPath = workDirInfo?.path ?? selectedWorkspace?.displayPath;
   const canResetWorkDir = workDirInfo
     ? workDirInfo.custom
@@ -269,7 +268,9 @@ export function BotsSettings() {
                       active={selectedBot?.id === bot.id}
                       isDefault={isDefault}
                       onSelect={() => selectBot(bot.id)}
+                      onEdit={() => setDialog({ bot })}
                       onToggleDefault={() => void toggleDefault(bot, isDefault)}
+                      onRemove={() => void handleRemove(bot)}
                     />
                   </li>
                 );
@@ -278,51 +279,8 @@ export function BotsSettings() {
             {error && <InlineMessage tone="error">{t('bots.loadFailed', { error })}</InlineMessage>}
           </aside>
 
-          {selectedBot && selectedMeta && (
+          {selectedBot && (
             <div className="grid min-w-0 content-start gap-5">
-              <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <BotAvatar bot={selectedBot} className="size-12 rounded-xl" />
-                  <div className="min-w-0">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <h3 className="truncate font-semibold text-base">{selectedBot.name}</h3>
-                      {isSelectedDefault && (
-                        <Badge
-                          variant="outline"
-                          className="shrink-0 px-1.5 py-0 font-normal text-[11px]"
-                        >
-                          {t('common.default')}
-                        </Badge>
-                      )}
-                    </div>
-                    {selectedMeta.visibleProjectName && (
-                      <p className="truncate text-muted-foreground text-xs">
-                        {selectedMeta.visibleProjectName}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setDialog({ bot: selectedBot })}
-                  >
-                    <Pencil />
-                    {t('bots.edit')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="hover:text-destructive"
-                    onClick={() => void handleRemove(selectedBot)}
-                  >
-                    <Trash2 />
-                    {t('bots.remove')}
-                  </Button>
-                </div>
-              </div>
-
               <Tabs
                 value={activeTab}
                 onValueChange={(value) => {
@@ -360,7 +318,6 @@ export function BotsSettings() {
 
                 <TabsContent value="basic">
                   <SettingsCard>
-                    <BotModelRow bot={selectedBot} modelState={currentModelInfo} />
                     <FolderSettingsRow
                       label={t('bots.form.workspace')}
                       path={workDirPath}
@@ -439,77 +396,6 @@ export function BotsSettings() {
 
       {dialog && <BotDialog bot={dialog.bot} onClose={() => setDialog(null)} />}
     </div>
-  );
-}
-
-/** 只读模型信息行：显示当前模型名、思考档位与「默认」标记，保留不可用警告与群回退提示 */
-function BotModelRow({ bot, modelState }: { bot: Bot; modelState: BotModelState | null }) {
-  const t = useT();
-  const current = modelState?.botId === bot.id ? modelState : null;
-
-  const warningText =
-    current?.status === 'error'
-      ? current.error
-      : current?.status === 'ready'
-        ? current.info.warning
-        : undefined;
-  const groupFallbackText =
-    bot.groups === true &&
-    current?.status === 'ready' &&
-    current.info.groupFallback &&
-    current.info.groupModel
-      ? t('bots.settings.groupModelFallback', {
-          model: current.info.groupModel.modelName?.trim() || current.info.groupModel.modelId,
-        })
-      : undefined;
-
-  const modelName =
-    current?.status === 'ready'
-      ? current.info.model.modelName?.trim() || current.info.model.modelId
-      : bot.config.model?.modelId;
-  const thinking =
-    current?.status === 'ready' ? current.info.model.thinking : bot.config.model?.thinking;
-  const thinkingLabel = thinking ? thinkingChoice(thinking, t).label : undefined;
-
-  return (
-    <SettingsRow
-      label={t('bots.settings.model')}
-      control={
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-sm">
-          {!current || current.status === 'loading' ? (
-            <span className="text-muted-foreground">{modelName ?? t('common.loading')}</span>
-          ) : current.status === 'error' ? (
-            <span className="text-muted-foreground">{modelName ?? '-'}</span>
-          ) : (
-            <>
-              <span>{modelName}</span>
-              {thinkingLabel && (
-                <span className="text-muted-foreground text-xs">{thinkingLabel}</span>
-              )}
-              {current.info.source === 'default' && (
-                <Badge variant="outline" className="px-1.5 py-0 font-normal text-[11px]">
-                  {t('common.default')}
-                </Badge>
-              )}
-            </>
-          )}
-        </div>
-      }
-    >
-      {(warningText || groupFallbackText) && (
-        <>
-          {warningText && (
-            <p className="flex items-center gap-1.5 text-amber-600 text-xs dark:text-amber-400">
-              <TriangleAlert className="size-3.5 shrink-0" />
-              <span>{warningText}</span>
-            </p>
-          )}
-          {groupFallbackText && (
-            <p className="text-muted-foreground text-xs">{groupFallbackText}</p>
-          )}
-        </>
-      )}
-    </SettingsRow>
   );
 }
 
@@ -609,14 +495,18 @@ function BotListItem({
   active,
   isDefault,
   onSelect,
+  onEdit,
   onToggleDefault,
+  onRemove,
 }: {
   bot: Bot;
   subtitle?: string;
   active: boolean;
   isDefault: boolean;
   onSelect: () => void;
+  onEdit: () => void;
   onToggleDefault: () => void;
+  onRemove: () => void;
 }) {
   const t = useT();
   const canSetDefault = bot.groups === true;
@@ -669,6 +559,10 @@ function BotListItem({
           <Ellipsis />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={onEdit}>
+            <Pencil />
+            {t('bots.edit')}
+          </DropdownMenuItem>
           <DropdownMenuItem disabled={!canSetDefault && !isDefault} onClick={onToggleDefault}>
             <Star />
             {t(isDefault ? 'bots.settings.unsetDefault' : 'bots.settings.setDefault')}
@@ -678,6 +572,11 @@ function BotListItem({
               {t('bots.settings.defaultRequiresGroupsHint')}
             </p>
           )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={onRemove}>
+            <Trash2 />
+            {t('bots.remove')}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

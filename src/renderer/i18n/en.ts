@@ -2297,9 +2297,7 @@ export const en: MessagesShape<typeof zhCN> = {
       open: 'Open',
       change: 'Change…',
       resetDefault: 'Restore default',
-      model: 'Model',
       modelDefaultOption: 'Default ({model})',
-      groupModelFallback: 'Group chats cannot use local CLI models and will fall back to {model}',
     },
   },
 };
