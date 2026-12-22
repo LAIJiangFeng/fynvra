@@ -52,4 +52,37 @@ describe('avatarImage', () => {
     expect(drawImage).toHaveBeenCalledWith(source, 200, 0, 400, 400, 0, 0, 256, 256);
     expect(toDataURL).toHaveBeenCalledWith('image/png');
   });
+
+  it('使用 createImageBitmap 解码并裁剪上传图片，结束后释放 bitmap', async () => {
+    const close = vi.fn();
+    const bitmap = { width: 400, height: 200, close };
+    const createImageBitmap = vi.fn(async () => bitmap);
+    const clearRect = vi.fn();
+    const drawImage = vi.fn();
+    const toDataURL = vi.fn(() => 'data:image/png;base64,CROPPED');
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ clearRect, drawImage }),
+      toDataURL,
+    } as unknown as HTMLCanvasElement;
+    const createElement = vi.fn(() => canvas);
+
+    vi.stubGlobal('createImageBitmap', createImageBitmap);
+    vi.stubGlobal('document', { createElement });
+
+    try {
+      const file = new File(['mock'], 'avatar.png', { type: 'image/png' });
+      await expect(readBotAvatarFile(file)).resolves.toEqual({
+        ok: true,
+        dataUrl: 'data:image/png;base64,CROPPED',
+      });
+      expect(createImageBitmap).toHaveBeenCalledWith(file);
+      expect(createElement).toHaveBeenCalledWith('canvas');
+      expect(drawImage).toHaveBeenCalledWith(bitmap, 100, 0, 200, 200, 0, 0, 256, 256);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
