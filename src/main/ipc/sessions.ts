@@ -302,7 +302,8 @@ export function registerSessionHandlers(
   archive: () => SessionArchive = getSessionArchive,
   sweeper: () => ArchiveSweeper = getArchiveSweeper,
   attachments: () => SessionAttachments = getSessionAttachments,
-  memoryUserPrompt: (sessionId: string, text: string) => void = noteMemoryUserPrompt
+  memoryUserPrompt: (sessionId: string, text: string) => void = noteMemoryUserPrompt,
+  store: () => Pick<SessionStore, 'update'> = getSessionStore
 ): void {
   ipcMain.handle(
     IPC_CHANNELS.SESSIONS_LIST,
@@ -365,8 +366,10 @@ export function registerSessionHandlers(
 
   // 只拦用户经 IPC 发的：send_to_worker / reject_work 走 launcher，不受影响
   const retryBlocked = (sessionId: string): string | undefined => {
-    // 小助理的群会话只接群消息，桌面端只读
-    if (host().get(sessionId)?.bot?.chat) return translate('bots.groupSessionReadOnly');
+    // 群会话正在处理群消息时拒绝桌面发送 / 插话，防止桌面回复并进群轮次发回群里
+    if (host().get(sessionId)?.bot?.chat && getBotService()?.isChatRoundActive(sessionId)) {
+      return translate('bots.chatRoundActive');
+    }
     const failed = getOrchestrationRegistry().retryRequired(sessionId);
     return failed && translate('sessions.workerRetryRequired', { title: failed.title });
   };
@@ -454,7 +457,13 @@ export function registerSessionHandlers(
     (_event, raw: unknown): Promise<IpcResult<{ session: SessionSummary }>> => {
       const input = parseSetModelInput(raw);
       return input
-        ? guard(() => host().setModel(input))
+        ? guard(async () => {
+            const result = await host().setModel(input);
+            if (result.ok && result.session?.bot?.chat !== undefined) {
+              store().update(input.sessionId, { modelPinned: true });
+            }
+            return result;
+          })
         : invalid(translate('sessions.invalidModel'));
     }
   );

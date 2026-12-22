@@ -1,10 +1,14 @@
 import type { ChatImage, SessionSummary } from '@shared/types/chat';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { translate } from '../i18n';
 import type { AgentHostService } from '../services/agentHost/agentHost';
+import { setBotService } from '../services/bots/instance';
+import type { BotService } from '../services/bots/service';
 import type { SessionArchive } from '../services/sessions/archive';
 import type { ArchiveSweeper } from '../services/sessions/archiveSweeper';
 import type { SessionAttachments } from '../services/sessions/attachments';
+import type { SessionStore } from '../services/sessions/sessionStore';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -83,6 +87,9 @@ const sweeper = {
 };
 
 const memoryUserPrompt = vi.fn();
+const sessionStore = {
+  update: vi.fn(),
+};
 const invoke = (channel: string, ...args: unknown[]) =>
   mocks.handlers.get(channel)?.({ sender: {} }, ...args);
 
@@ -95,13 +102,16 @@ beforeAll(async () => {
     () => archive as unknown as SessionArchive,
     () => sweeper as unknown as ArchiveSweeper,
     () => attachments as unknown as SessionAttachments,
-    memoryUserPrompt
+    memoryUserPrompt,
+    () => sessionStore as unknown as SessionStore
   );
 });
 
 beforeEach(() => {
   attachments.save.mockClear();
   memoryUserPrompt.mockClear();
+  sessionStore.update.mockClear();
+  setBotService(undefined);
   for (const fn of [...Object.values(host), ...Object.values(archive), sweeper.sweep]) {
     fn.mockClear();
   }
@@ -461,27 +471,78 @@ describe('sessions IPC', () => {
     }
   });
 
-  it('小助理的群会话在桌面端只读：prompt 与 steer 被拒绝；Bot 桌面会话照常', async () => {
+  it('Bot 群会话平时放行桌面 prompt 与 steer；群轮次进行中拒绝并提示；Bot 桌面会话不受影响', async () => {
     host.get.mockImplementation((sessionId: string) =>
       sessionId === 'group-1'
         ? summary(sessionId, { bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } } })
         : summary(sessionId, { bot: { id: 'assistant' } })
     );
+    const isChatRoundActive = vi.fn(() => false);
+    setBotService({ isChatRoundActive } as unknown as BotService);
     try {
+      // 1. 平时（没有群轮次在进行）放行 prompt 与 steer
+      expect(
+        await invoke(IPC_CHANNELS.SESSIONS_PROMPT, { sessionId: 'group-1', text: 'hi' })
+      ).toEqual({ ok: true });
+      expect(
+        await invoke(IPC_CHANNELS.SESSIONS_STEER, { sessionId: 'group-1', text: 'hey' })
+      ).toEqual({
+        ok: true,
+      });
+      expect(host.prompt).toHaveBeenCalledWith('group-1', 'hi', undefined);
+      expect(host.steer).toHaveBeenCalledWith('group-1', 'hey', undefined);
+
+      host.prompt.mockClear();
+      host.steer.mockClear();
+      memoryUserPrompt.mockClear();
+
+      // 2. 群轮次进行中拒绝 prompt 与 steer；Bot 桌面会话照常放行
+      isChatRoundActive.mockImplementation((sessionId?: string) => sessionId === 'group-1');
       for (const channel of [IPC_CHANNELS.SESSIONS_PROMPT, IPC_CHANNELS.SESSIONS_STEER]) {
-        expect(await invoke(channel, { sessionId: 'group-1', text: 'hi' })).toMatchObject({
+        expect(await invoke(channel, { sessionId: 'group-1', text: 'hi' })).toEqual({
           ok: false,
+          error: translate('bots.chatRoundActive'),
         });
       }
       expect(host.prompt).not.toHaveBeenCalled();
       expect(host.steer).not.toHaveBeenCalled();
+      expect(memoryUserPrompt).not.toHaveBeenCalled();
+
       await invoke(IPC_CHANNELS.SESSIONS_PROMPT, { sessionId: 'desk-1', text: 'hi' });
       expect(host.prompt).toHaveBeenCalledWith('desk-1', 'hi', undefined);
     } finally {
+      setBotService(undefined);
       host.get.mockImplementation((sessionId: string) =>
         sessionId === 's-1' ? summary(sessionId) : undefined
       );
     }
+  });
+
+  it('群会话 set-model 成功后写入 modelPinned，普通会话与桌面 Bot 会话不写', async () => {
+    const model = { providerId: 'openai', modelId: 'gpt-5.5' };
+    const groupSummary = summary('group-1', {
+      bot: { id: 'assistant', chat: { pluginId: 'p', chatId: 'g' } },
+      model,
+    });
+    const deskSummary = summary('desk-1', { bot: { id: 'assistant' }, model });
+    const plainSummary = summary('s-1', { model });
+
+    host.setModel.mockResolvedValueOnce({ ok: true, session: groupSummary } as never);
+    expect(await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 'group-1', model })).toEqual({
+      ok: true,
+      session: groupSummary,
+    });
+    expect(sessionStore.update).toHaveBeenCalledTimes(1);
+    expect(sessionStore.update).toHaveBeenCalledWith('group-1', { modelPinned: true });
+
+    sessionStore.update.mockClear();
+    host.setModel.mockResolvedValueOnce({ ok: true, session: deskSummary } as never);
+    await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 'desk-1', model });
+    host.setModel.mockResolvedValueOnce({ ok: true, session: plainSummary } as never);
+    await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 's-1', model });
+    host.setModel.mockResolvedValueOnce({ ok: false, error: 'busy' } as never);
+    await invoke(IPC_CHANNELS.SESSIONS_SET_MODEL, { sessionId: 'group-1', model });
+    expect(sessionStore.update).not.toHaveBeenCalled();
   });
 
   it('forwards model choices: create with a thinking level, set-model and model-options', async () => {

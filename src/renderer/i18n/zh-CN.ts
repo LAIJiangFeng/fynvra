@@ -580,7 +580,7 @@ export const zhCN = {
     statusHint: '审批档位（Shift+Tab 切换）',
     ruleGated: '自动执行（规则把关）',
     ruleGatedHint: '渠道会话不会弹审批：每个操作都由固定规则直接放行或拒绝，不会卡住等你',
-    profileBadge: { triage: '分诊', restricted: '受限', group: '群聊' },
+    profileBadge: { triage: '分诊', restricted: '受限' },
     kinds: {
       command: '执行命令',
       'file-edit': '编辑文件',
@@ -2077,7 +2077,7 @@ export const zhCN = {
     newSession: '新对话',
     noSessions: '还没有会话',
     group: '群',
-    groupReadOnly: '这是 Bot 的群会话，只能查看',
+    groupPlaceholder: '给 Bot 发消息，回复只显示在这里，不会发到群里',
     edit: '编辑',
     configure: '配置…',
     remove: '删除',

@@ -106,7 +106,7 @@ describe('会话按 Bot 分组与过滤', () => {
     ]);
   });
 
-  it('群会话只读，按群名显示；群已移除时没有群名', () => {
+  it('群会话认 bot.chat 并按群名显示；群已移除时没有群名', () => {
     expect(isGroupSession(group)).toBe(true);
     expect(isGroupSession(mine)).toBe(false);
     expect(isGroupSession(undefined)).toBe(false);
@@ -128,7 +128,7 @@ describe('会话按 Bot 分组与过滤', () => {
     expect(sessionsOfBot(lists, 'assistant').map((s) => s.id)).toEqual(['group']);
   });
 
-  it('只读只认 bot.chat：普通会话和自建 Bot 的会话照常输入；Bot 已删的群会话回到工作区列表后仍只读', () => {
+  it('群会话识别只认 bot.chat：普通会话和自建 Bot 的会话不是群会话；Bot 已删的群会话回到工作区列表后仍识别为群会话', () => {
     const orphanGroup = session('orphanGroup', {
       bot: { id: 'gone', chat: { pluginId: 'p', chatId: 'c2' } },
     });

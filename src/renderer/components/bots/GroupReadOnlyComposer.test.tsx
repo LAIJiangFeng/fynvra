@@ -21,17 +21,22 @@ vi.mock('@/components/ui/button', async () => {
 
 const t = translatorOf('zh-CN');
 
-function render(busy: boolean, stopping = false, onStop: () => void = () => {}, message?: string) {
+function render(
+  busy: boolean,
+  stopping = false,
+  onStop: () => void = () => {},
+  message = t('chat.legacyProfileReadOnly')
+) {
   data.buttons = [];
   return renderToStaticMarkup(
     <GroupReadOnlyComposer busy={busy} stopping={stopping} onStop={onStop} message={message} />
   );
 }
 
-describe('群会话只读输入区', () => {
+describe('旧档位只读输入区', () => {
   it('空闲时只有禁用的输入框和说明，没有「停止」', () => {
     const html = render(false);
-    expect(html).toContain(t('bots.groupReadOnly'));
+    expect(html).toContain(t('chat.legacyProfileReadOnly'));
     expect(html).toContain('disabled');
     expect(html).not.toContain(t('chat.stop'));
     expect(data.buttons).toHaveLength(0);
@@ -40,7 +45,7 @@ describe('群会话只读输入区', () => {
   it('会话忙时保留「停止」，说明文字仍在', () => {
     const html = render(true);
     expect(html).toContain(t('chat.stop'));
-    expect(html).toContain(t('bots.groupReadOnly'));
+    expect(html).toContain(t('chat.legacyProfileReadOnly'));
   });
 
   it('点「停止」调用 onStop（Composer 里接的是 abort）', () => {
@@ -52,10 +57,9 @@ describe('群会话只读输入区', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
-  it('旧的分诊 / 值班会话：显示传入的停用说明而不是群会话的，空闲时同样没有任何按钮', () => {
-    const html = render(false, false, () => {}, t('chat.legacyProfileReadOnly'));
-    expect(html).toContain(t('chat.legacyProfileReadOnly'));
-    expect(html).not.toContain(t('bots.groupReadOnly'));
+  it('显示传入的自定义说明，空闲时没有任何按钮', () => {
+    const html = render(false, false, () => {}, '自定义停用说明');
+    expect(html).toContain('自定义停用说明');
     expect(html).toContain('disabled');
     expect(data.buttons).toHaveLength(0);
   });

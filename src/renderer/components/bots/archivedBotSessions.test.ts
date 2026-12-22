@@ -156,7 +156,7 @@ describe('归档后的 Bot 会话仍能在侧栏找到', () => {
     ]);
   });
 
-  it('已归档的 Bot 会话取消归档后回到 Bot 分区，不在工作区列表里重复；群会话归档前后都只读', async () => {
+  it('已归档的 Bot 会话取消归档后回到 Bot 分区，不在工作区列表里重复；群会话归档前后均保留群标识', async () => {
     const chat = { pluginId: 'p', chatId: 'c' };
     const { store } = setup([
       session('mine', { bot: { id: custom.id }, archivedAt: 30 }),

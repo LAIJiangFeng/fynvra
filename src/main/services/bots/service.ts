@@ -43,6 +43,7 @@ import { loadAttachments } from '../channels/attachments';
 import { samePath } from '../gitRepository';
 import { type LocalInfoContext, REDACTED_SECRET, redactSecrets } from '../secrets';
 import type { SessionAttachments } from '../sessions/attachments';
+import type { StoredSession } from '../sessions/sessionStore';
 import { type BotFolderFs, botWorkDir, isExistingDirectory, validateBotFolder } from './folder';
 import { cleanLabel, formatChatMessage, truncateChatPrompt, withAttachmentBlocks } from './prompt';
 import { filterBotOutbound, runBotRound, waitBotSessionIdle } from './runtime';
@@ -56,7 +57,8 @@ const URL_CREDENTIALS = /(\/bot)\d{6,12}:[\w-]{35}|([?&][\w-]+=)[^&\s#]+/g;
 type SessionRecord = Pick<
   SessionSummary,
   'id' | 'workspaceId' | 'roleId' | 'cwd' | 'bot' | 'updatedAt' | 'archivedAt' | 'profile'
->;
+> &
+  Pick<StoredSession, 'modelPinned'>;
 
 export interface BotServiceDeps {
   store: BotStore;
@@ -72,7 +74,7 @@ export interface BotServiceDeps {
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<
     AgentHostService,
-    'create' | 'prompt' | 'get' | 'observe' | 'botModelFor' | 'setModel'
+    'create' | 'prompt' | 'get' | 'observe' | 'botModelFor' | 'setModel' | 'isSessionBusy'
   > & {
     refreshBot?(botId: string): Promise<void> | void;
   };
@@ -149,6 +151,8 @@ export interface BotService {
   ): Promise<IpcResult<{ session: SessionSummary }>>;
   /** 插件交来的群消息（已在 API 入口收窄）；接受后异步处理 */
   inbound(pluginId: string, message: BotInboundMessage, dataDir: string): Promise<BotInboundResult>;
+  /** 该会话当前是否正在跑群消息轮次（等待桌面轮次结束的期间不算） */
+  isChatRoundActive(sessionId: string): boolean;
   /** error 先用已知密钥与常见密钥格式脱敏再存 */
   setStatus(pluginId: string, status: { connected: boolean; error?: string }): Promise<void>;
   /** 插件进程启动（确保加载数据） */
@@ -266,6 +270,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
   const statusSeq = new Map<string, number>();
   const queue: Job[] = [];
   let pumping = false;
+  /** 正在跑群轮次的会话：用于拒绝群轮次期间桌面端并发插话或发消息 */
+  const activeChatRounds = new Set<string>();
   /** 候选群只在内存里更新的 lastSeenAt，随下一次写盘一起保存 */
   const seen = new Map<string, number>();
   const chatKey = (ref: BotChatRefInput) => `${ref.pluginId}\u0000${ref.chatId}`;
@@ -542,13 +548,16 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }
 
   /**
-   * 群会话投递前同步模型：按 Bot 当前配置重新计算目标模型，
-   * 与会话当前模型不一致时切换到新模型；计算或切换失败只记日志，继续用当前模型处理，不卡住队列。
-   * 只作用于带 bot.chat 的群会话。
+   * 群会话投递前同步模型：若用户已在桌面手动选过模型（modelPinned），直接保留不覆盖；
+   * 否则按 Bot 当前配置重新计算目标模型，与会话当前模型不一致时切换到新模型；
+   * 计算或切换失败只记日志，继续用当前模型处理，不卡住队列。只作用于带 bot.chat 的群会话。
    */
   async function syncGroupSessionModel(sessionId: string, bot: Bot): Promise<void> {
     const session = agentHost.get(sessionId);
     if (!session?.bot?.chat) return;
+    const isPinned = () =>
+      deps.sessions().find((item) => item.id === sessionId)?.modelPinned === true;
+    if (isPinned()) return;
     let targetInfo: IpcResult<BotModelInfo>;
     try {
       targetInfo = await agentHost.botModelFor({ botId: bot.id });
@@ -564,7 +573,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       log(`群会话 ${sessionId} 模型提示：${targetInfo.warning}`);
     }
     const next = toSessionModelRef(targetInfo.model);
-    if (sameSessionModel(session.model, next)) return;
+    if (isPinned() || sameSessionModel(agentHost.get(sessionId)?.model, next)) return;
     try {
       const switched = await agentHost.setModel({ sessionId, model: next });
       if (!switched.ok) {
@@ -583,9 +592,15 @@ export function createBotService(deps: BotServiceDeps): BotService {
     );
   }
 
-  /** 等会话空闲后投递，再等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
-  function runRound(sessionId: string, text: string, images: ChatImage[]) {
-    return runBotRound(agentHost, sessionId, text, images);
+  /** 等会话空闲后立即标记群轮次进行中，再投递并等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
+  async function runRound(sessionId: string, text: string, images: ChatImage[]): Promise<string> {
+    await waitBotSessionIdle(agentHost, sessionId);
+    activeChatRounds.add(sessionId);
+    try {
+      return await runBotRound(agentHost, sessionId, text, images);
+    } finally {
+      activeChatRounds.delete(sessionId);
+    }
   }
 
   /**
@@ -1175,6 +1190,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     },
     openSession: (botId) => desktopSession(botId, true),
     newSession: (botId, options) => desktopSession(botId, false, options?.title),
+    isChatRoundActive: (sessionId) => activeChatRounds.has(sessionId),
     async inbound(pluginId, message, dataDir) {
       await loadStore();
       const data = store.data();

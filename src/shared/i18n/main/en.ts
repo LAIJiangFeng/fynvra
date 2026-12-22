@@ -119,8 +119,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     invalidApproval: 'Invalid approval decision',
     invalidModel: 'Invalid model arguments',
     invalidApprovalMode: 'Invalid approval mode',
-    profileApprovalLocked:
-      'Approval for profile sessions (group chats) is fixed and cannot be changed',
+    profileApprovalLocked: 'Approval for old triage / duty sessions is fixed and cannot be changed',
     invalidPlanMode: 'Invalid plan mode arguments',
     archiveBusy: 'Session is running; archive it after it finishes',
     removeBusy: 'The session is running; delete it after it finishes',
@@ -516,8 +515,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     noWorkspace: 'Choose a workspace for this Bot first',
     deletedSessionReadOnly: 'This Bot has been deleted; the session is read-only',
     chatNotFound: 'Chat not found',
-    groupSessionReadOnly:
-      "This is a Bot group chat session; it only takes chat messages and can't be sent to from the desktop",
+    chatRoundActive: 'A chat message is being handled; send again when it finishes',
     saveFailed: 'Failed to save Bot data: {error}',
     invalidAvatar: 'Invalid avatar image or image dimensions exceed the limit',
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',

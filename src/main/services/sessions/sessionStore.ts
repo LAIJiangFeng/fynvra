@@ -23,6 +23,8 @@ export const SESSIONS_WRITE_DEBOUNCE_MS = 300;
 export interface StoredSession extends Omit<SessionSummary, 'branch'> {
   /** 标题仍是创建时的默认值：第一条 prompt 到达时换成它的摘要 */
   autoTitle?: boolean;
+  /** 群会话里用户手动选过模型：投递群消息前不再跟随 Bot 配置；保存 Bot 配置后清除 */
+  modelPinned?: boolean;
 }
 
 export interface SessionStore {
@@ -116,9 +118,13 @@ export function createSessionStore({
     update(id, patch) {
       const current = sessions.get(id);
       if (!current) return undefined;
-      const { archivedAt, planMode, ...others } = { ...current, ...patch, id };
-      // 计划模式只在开启时留在记录里（落盘也只在开启时带），关掉就去掉字段
-      const rest: StoredSession = planMode === true ? { ...others, planMode: true } : others;
+      const { archivedAt, planMode, modelPinned, ...others } = { ...current, ...patch, id };
+      // 计划模式只在开启时留在记录里（落盘也只在开启时带），关掉就去掉字段；modelPinned 同理
+      const rest: StoredSession = {
+        ...others,
+        ...(planMode === true ? { planMode: true } : {}),
+        ...(modelPinned === true ? { modelPinned: true } : {}),
+      };
       const next: StoredSession =
         archivedAt === undefined || patch.status === 'running' ? rest : { ...rest, archivedAt };
       sessions.set(id, next);
@@ -144,7 +150,11 @@ export function createSessionStore({
 }
 
 /** IPC 视图：去掉内部字段 */
-export function toSummary({ autoTitle: _autoTitle, ...summary }: StoredSession): SessionSummary {
+export function toSummary({
+  autoTitle: _autoTitle,
+  modelPinned: _modelPinned,
+  ...summary
+}: StoredSession): SessionSummary {
   return summary;
 }
 
@@ -227,6 +237,7 @@ function parseStoredSession(raw: unknown): StoredSession | null {
   // 归档时间读不懂只丢时间（回到会话列表），不丢会话
   if (Number.isFinite(record.archivedAt)) session.archivedAt = record.archivedAt as number;
   if (record.autoTitle === true) session.autoTitle = true;
+  if (record.modelPinned === true) session.modelPinned = true;
   return session;
 }
 

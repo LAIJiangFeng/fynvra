@@ -607,7 +607,7 @@ export const en: MessagesShape<typeof zhCN> = {
     ruleGated: 'Automatic (rule-gated)',
     ruleGatedHint:
       'Channel sessions never ask for approval: fixed rules allow or deny every action directly, so nothing waits on you',
-    profileBadge: { triage: 'Triage', restricted: 'Restricted', group: 'Group chat' },
+    profileBadge: { triage: 'Triage', restricted: 'Restricted' },
     kinds: {
       command: 'Command',
       'file-edit': 'Edit file',
@@ -2159,7 +2159,7 @@ export const en: MessagesShape<typeof zhCN> = {
     newSession: 'New chat',
     noSessions: 'No sessions yet',
     group: 'Group',
-    groupReadOnly: 'This is a bot group session and is read-only',
+    groupPlaceholder: 'Message the Bot; replies stay here and are not sent to the group',
     edit: 'Edit',
     configure: 'Configure…',
     remove: 'Delete',

@@ -152,6 +152,10 @@ function setupScheduler(
       return { ok: true as const };
     }),
     get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+    isSessionBusy: vi.fn((id: string) => {
+      const status = sessions.find((item) => item.id === id)?.status;
+      return status === 'running' || status === 'waiting-approval';
+    }),
     observe: vi.fn((observer: SessionObserver) => {
       observers.add(observer);
       return () => observers.delete(observer);

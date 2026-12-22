@@ -5660,4 +5660,55 @@ describe('Bot 独立配置、删除回退与 refreshBot', () => {
       'full'
     );
   });
+
+  it('group 会话可在输入框切换审批档位（旧档位仍拒绝），refreshBot 会同步审批档位并清除 modelPinned', async () => {
+    let config: ReturnType<typeof defaultBotConfig> = {
+      ...defaultBotConfig(),
+      systemPrompt: 'Prompt V1',
+      approvalMode: 'auto-edits',
+    };
+    const env = setup({
+      botRoles: {
+        get: async (id) =>
+          id === 'bot-1' ? botAsRole({ id: 'bot-1', name: '助手', config }) : undefined,
+      },
+    });
+    const grp = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'bot-1',
+      bot: { id: 'bot-1', chat: { pluginId: 'p', chatId: 'g1' } },
+      title: '群',
+    });
+    if (!grp.ok) throw new Error('create failed');
+    await env.host.prompt(grp.session.id, 'hi');
+
+    // group 会话可以在三档间切换审批档位并同步到已加载 worker
+    expect(
+      await env.host.setApprovalMode({ sessionId: grp.session.id, mode: 'full' })
+    ).toMatchObject({ ok: true, session: { approvalMode: 'full' } });
+    expect(env.sent('set-approval-mode').at(-1)).toMatchObject({
+      type: 'set-approval-mode',
+      identity: { sessionId: grp.session.id, generation: 1 },
+      mode: 'full',
+    });
+
+    // 模拟桌面切换模型写下的 modelPinned，再修改 Bot 配置（不改 approvalMode）并 refreshBot
+    env.store.update(grp.session.id, { modelPinned: true });
+    expect(env.store.get(grp.session.id)?.modelPinned).toBe(true);
+    config = {
+      ...defaultBotConfig(),
+      systemPrompt: 'Prompt V2',
+      approvalMode: 'auto-edits',
+    };
+    await env.host.refreshBot('bot-1');
+    // 审批档位恢复成 Bot 配置的值，且 modelPinned 被清掉
+    expect(env.host.get(grp.session.id)?.approvalMode).toBe('auto-edits');
+    expect(env.store.get(grp.session.id)).not.toHaveProperty('modelPinned');
+
+    // 仅改其他配置且审批档位本就一致时，modelPinned 同样被清掉
+    env.store.update(grp.session.id, { modelPinned: true });
+    config = { ...config, systemPrompt: 'Prompt V3' };
+    await env.host.refreshBot('bot-1');
+    expect(env.store.get(grp.session.id)).not.toHaveProperty('modelPinned');
+  });
 });

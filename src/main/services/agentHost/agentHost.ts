@@ -1255,7 +1255,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     return resolveBotModel(role);
   }
 
-  /** Bot 配置变更后：把已加载会话标为过期（下次空闲发消息时重新加载），并同步群会话审批档位 */
+  /** Bot 配置变更后：把已加载会话标为过期（下次空闲发消息时重新加载），并同步群会话审批档位、清除手动模型锁定 */
   async function refreshBot(botId: string): Promise<void> {
     let botRole: Role | undefined;
     try {
@@ -1268,14 +1268,15 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       if (stored.bot?.id !== botId) continue;
       const state = live.get(stored.id);
       if (state?.spawned) state.botConfigStale = true;
-      if (
-        stored.bot.chat !== undefined &&
-        botRole &&
-        stored.approvalMode !== botRole.approvalMode
-      ) {
-        deps.store.update(stored.id, { approvalMode: botRole.approvalMode });
-        touchedWorkspaces.add(stored.workspaceId);
-      }
+      if (stored.bot.chat === undefined) continue;
+      const approvalChanged = Boolean(botRole && stored.approvalMode !== botRole.approvalMode);
+      const modelWasPinned = stored.modelPinned === true;
+      if (!approvalChanged && !modelWasPinned) continue;
+      deps.store.update(stored.id, {
+        ...(approvalChanged && botRole ? { approvalMode: botRole.approvalMode } : {}),
+        ...(modelWasPinned ? { modelPinned: false } : {}),
+      });
+      if (approvalChanged) touchedWorkspaces.add(stored.workspaceId);
     }
     for (const workspaceId of touchedWorkspaces) changed(workspaceId);
   }
@@ -2319,8 +2320,10 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   }: SetApprovalModeInput): Promise<Result<{ session: SessionSummary }>> {
     const stored = deps.store.get(sessionId);
     if (!stored) return fail(translate('common.sessionNotFound'));
-    // 档位会话从不弹审批，记录里的 supervised 只作兜底，不许切换
-    if (stored.profile !== undefined) return fail(translate('sessions.profileApprovalLocked'));
+    // 已停用的旧分诊 / 值班会话固定 supervised 且不可操作，不允许切换；群会话与普通会话一样可在三档间切换
+    if (isLegacySessionProfile(stored.profile)) {
+      return fail(translate('sessions.profileApprovalLocked'));
+    }
     if (stored.approvalMode === mode) return { ok: true, session: summaryOf(stored) };
     const updated =
       deps.store.update(sessionId, { approvalMode: mode, updatedAt: now() }) ?? stored;

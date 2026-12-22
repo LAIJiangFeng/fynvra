@@ -108,14 +108,13 @@ export function watchBotRound(
   };
 }
 
-function isBusy(agentHost: Pick<AgentHostService, 'get'>, sessionId: string): boolean {
-  const status = agentHost.get(sessionId)?.status;
-  return status === 'running' || status === 'waiting-approval';
+function isBusy(agentHost: Pick<AgentHostService, 'isSessionBusy'>, sessionId: string): boolean {
+  return agentHost.isSessionBusy(sessionId);
 }
 
 /** 等会话不忙：agent_settled、activity idle/abort 任一到达后以实际状态为准重查 */
 export async function waitBotSessionIdle(
-  agentHost: Pick<AgentHostService, 'get' | 'observe'>,
+  agentHost: Pick<AgentHostService, 'observe' | 'isSessionBusy'>,
   sessionId: string
 ): Promise<void> {
   while (isBusy(agentHost, sessionId)) {
@@ -141,7 +140,7 @@ export async function waitBotSessionIdle(
 
 /** 等会话空闲后投递，再等这一轮结束，返回这一轮最后一段助手文字；失败抛错 */
 export async function runBotRound(
-  agentHost: Pick<AgentHostService, 'prompt' | 'get' | 'observe'> &
+  agentHost: Pick<AgentHostService, 'prompt' | 'get' | 'observe' | 'isSessionBusy'> &
     Partial<Pick<AgentHostService, 'abort'>>,
   sessionId: string,
   text: string,
