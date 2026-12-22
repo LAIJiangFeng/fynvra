@@ -109,28 +109,32 @@ export type BotAvatar =
   | { kind: 'preset'; id: BotAvatarPresetId; color: string }
   | { kind: 'image'; dataUrl: string; color: string };
 
-/** Bot 单独配置的模型；缺省表示跟随所属角色的模型。 */
-export interface BotModel {
-  providerId: string;
-  modelId: string;
-  thinking?: ThinkingLevel;
-  fastMode?: boolean;
-}
+/** Bot 自己的一份配置：新建时可从角色复制，之后与角色互不影响。各字段含义同 Role */
+export type BotConfig = Pick<
+  Role,
+  | 'systemPrompt'
+  | 'model'
+  | 'skillIds'
+  | 'instructionFileId'
+  | 'mcpServerIds'
+  | 'pluginIds'
+  | 'tools'
+  | 'approvalMode'
+>;
 
-/** Bot：名称 + 角色 + 工作区；能力全部来自角色。`groups` 表示允许在群聊里使用。 */
+/** Bot：拥有独立配置的智能体，可绑定工作区并允许在群聊里使用。 */
 export interface Bot {
   id: string;
   /** 显示名，1–40 字符（只在 Fynvra 里显示）。 */
   name: string;
-  roleId: string;
+  /** Bot 自己的独立配置。 */
+  config: BotConfig;
   /** 关联的工作区；缺省时在打开或新建会话前懒建私有工作区。 */
   workspaceId?: string;
   /** 头像；缺省时由 `defaultBotAvatar` 按 Bot 推导。 */
   avatar?: BotAvatar;
   /** 允许在飞书 / Telegram 群聊里使用（点名或作为默认 Bot）。 */
   groups?: true;
-  /** 单独指定的模型；缺省表示跟随所属角色。 */
-  model?: BotModel;
 }
 
 /** 群聊类型：群或私聊。 */

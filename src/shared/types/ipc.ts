@@ -387,9 +387,9 @@ export const IPC_CHANNELS = {
   // --- bots ---
   /** 无参 / `{}` → `{ view: BotsView }`（全部 Bot、默认 Bot id、群与候选、连接器状态） */
   BOTS_LIST: 'bots:list',
-  /** `{ name, roleId, workspaceId?, avatar?, groups? }` → `{ bot }` */
+  /** `{ name, copyFromRoleId?, workspaceId?, avatar?, groups? }` → `{ bot }` */
   BOTS_CREATE: 'bots:create',
-  /** `{ id, name?, roleId?, workspaceId?: string | null, avatar?, groups?, model?: BotModel | null }` → `{ bot }` */
+  /** `{ id, name?, config?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }` → `{ bot }` */
   BOTS_UPDATE: 'bots:update',
   /** `{ id }`；会话保留，若为默认 Bot 一并清除默认设置 */
   BOTS_REMOVE: 'bots:remove',

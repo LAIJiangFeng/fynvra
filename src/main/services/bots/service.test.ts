@@ -2,7 +2,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } from '@fynvra/core';
+import {
+  botConfigFromRole,
+  defaultBotConfig,
+  getBuiltinRole,
+  MAX_BOT_CANDIDATES,
+  type Role,
+  type SessionBotRef,
+} from '@fynvra/core';
 import type { ChatFileExtractors } from '@shared/chatFileText';
 import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
 import type { BotInboundMessage } from '@shared/types/appPluginApi';
@@ -128,7 +135,7 @@ function setup(
       }
     ),
     botModelFor: vi.fn(
-      async (_input: { roleId: string; model?: SessionModelRef; group?: boolean }) =>
+      async (_input: { botId: string; group?: boolean }) =>
         ({
           ok: true,
           model: {
@@ -153,10 +160,7 @@ function setup(
             }
           | { ok: false; error: string }
     ),
-    checkModel: vi.fn(
-      async (model: SessionModelRef) =>
-        ({ ok: true, model }) as { ok: true; model: SessionModelRef } | { ok: false; error: string }
-    ),
+    refreshBot: vi.fn(async (_botId: string) => undefined),
     setModel: vi.fn(async ({ sessionId, model }: { sessionId: string; model: SessionModelRef }) => {
       const session = sessions.find((item) => item.id === sessionId);
       if (!session) return { ok: false as const, error: 'session not found' };
@@ -281,7 +285,7 @@ type Setup = ReturnType<typeof setup>;
 async function ready(t: Setup, chats: string[] = ['g1']): Promise<string> {
   const created = await t.service.create({
     name: '小助理',
-    roleId: 'assistant',
+    copyFromRoleId: 'assistant',
     workspaceId: 'ws-1',
     groups: true,
   });
@@ -313,43 +317,68 @@ describe('Bot 管理与插件', () => {
     expect((await t.service.view()).bots).toEqual([]);
   });
 
-  it('所有 Bot 均可增删改、切换独立工作区；删除默认 Bot 或关闭其群聊开关时一并清除 defaultBotId', async () => {
+  it('所有 Bot 均可增删改、切换独立工作区；删除默认 Bot 或关闭其群聊开关时一并清除 defaultBotId；支持空白或从角色复制新建', async () => {
     const t = setup();
+    const workerRole = t.roles.get('worker');
+    const testerRole = t.roles.get('tester');
+    if (!workerRole || !testerRole) throw new Error('missing builtin roles');
     const created = await t.service.create({
       name: 'Docs',
-      roleId: 'worker',
+      copyFromRoleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     expect(created).toMatchObject({
       ok: true,
-      bot: { name: 'Docs', roleId: 'worker', workspaceId: 'ws-1', groups: true },
+      bot: {
+        name: 'Docs',
+        config: botConfigFromRole(workerRole),
+        workspaceId: 'ws-1',
+        groups: true,
+      },
     });
     if (!created.ok) return;
     const id = created.bot.id;
     expect(await t.service.setDefault(id)).toEqual({ ok: true });
     expect((await t.service.view()).defaultBotId).toBe(id);
 
-    // 关闭群聊开关：同时清除 defaultBotId；改名与切到独立工作区都允许
+    // 修改角色后已创建的 Bot 配置不受影响；关闭群聊开关清除 defaultBotId
+    t.roles.set('worker', {
+      ...workerRole,
+      systemPrompt: 'modified role prompt',
+    });
+    expect((await t.service.get(id))?.config.systemPrompt).not.toBe('modified role prompt');
+
+    const nextConfig = {
+      ...botConfigFromRole(testerRole),
+      systemPrompt: '值班系统提示词',
+    };
     expect(
       await t.service.update({
         id,
         name: '值班',
-        roleId: 'tester',
+        config: nextConfig,
         workspaceId: null,
         groups: false,
       })
     ).toMatchObject({
       ok: true,
-      bot: { id, name: '值班', roleId: 'tester', workspaceId: `ws-bot-${id}` },
+      bot: { id, name: '值班', config: nextConfig, workspaceId: `ws-bot-${id}` },
     });
+    expect(t.agentHost.refreshBot).toHaveBeenCalledWith(id);
     expect((await t.service.view()).defaultBotId).toBeUndefined();
+
+    // 仅更新未包含 config 或 config 相同时，不再重复触发 refreshBot
+    t.agentHost.refreshBot.mockClear();
+    expect(await t.service.update({ id, config: nextConfig })).toMatchObject({ ok: true });
+    expect(t.agentHost.refreshBot).not.toHaveBeenCalled();
 
     // 重新开启群聊开关并设为默认，然后删除：defaultBotId 一并清除
     expect(await t.service.update({ id, groups: true })).toMatchObject({
       ok: true,
       bot: { id, groups: true },
     });
+    expect(t.agentHost.refreshBot).not.toHaveBeenCalled();
     expect(await t.service.setDefault(id)).toEqual({ ok: true });
     expect((await t.service.view()).defaultBotId).toBe(id);
     expect(await t.service.remove(id)).toEqual({ ok: true });
@@ -357,10 +386,13 @@ describe('Bot 管理与插件', () => {
     expect(afterRemove.bots).toEqual([]);
     expect(afterRemove.defaultBotId).toBeUndefined();
 
-    expect(await t.service.create({ name: 'x', roleId: 'missing' })).toMatchObject({ ok: false });
-    expect(
-      await t.service.create({ name: 'x', roleId: 'worker', workspaceId: 'nope' })
-    ).toMatchObject({ ok: false });
+    // 空白新建（不传 copyFromRoleId）使用默认空白配置；复制不存在角色报错
+    const blank = await t.service.create({ name: 'Blank', workspaceId: 'ws-1' });
+    expect(blank).toMatchObject({ ok: true, bot: { name: 'Blank', config: defaultBotConfig() } });
+    expect(await t.service.create({ name: 'x', copyFromRoleId: 'missing' })).toMatchObject({
+      ok: false,
+    });
+    expect(await t.service.create({ name: 'x', workspaceId: 'nope' })).toMatchObject({ ok: false });
     expect(t.onChanged).toHaveBeenCalled();
   });
 
@@ -368,7 +400,7 @@ describe('Bot 管理与插件', () => {
     const t = setup();
     expect(await t.service.setDefault('missing')).toMatchObject({ ok: false });
 
-    const plain = await t.service.create({ name: 'Plain', roleId: 'worker', workspaceId: 'ws-1' });
+    const plain = await t.service.create({ name: 'Plain', workspaceId: 'ws-1' });
     if (!plain.ok) throw new Error('create failed');
     expect(await t.service.setDefault(plain.bot.id)).toEqual({
       ok: false,
@@ -516,13 +548,11 @@ describe('群管理', () => {
     const t = setup();
     const b1Res = await t.service.create({
       name: 'One',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     const b2Res = await t.service.create({
       name: 'Two',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
@@ -592,13 +622,11 @@ describe('群管理', () => {
     const t = setup({ autoReply: () => 'ok' });
     const b1Res = await t.service.create({
       name: 'Alpha',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     const b2Res = await t.service.create({
       name: 'Beta',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
@@ -720,7 +748,6 @@ describe('群消息', () => {
     const t = setup({ autoReply: () => '好了' });
     const bot = await t.service.create({
       name: '小助理',
-      roleId: 'assistant',
       groups: true,
     });
     expect(bot.ok).toBe(true);
@@ -746,7 +773,7 @@ describe('群消息', () => {
 
   it('未点名时路由到默认 Bot：建带 chat 的群会话并加【Bot 名】前缀，其它 Bot 收不到', async () => {
     const t = setup({ autoReply: () => '已修复' });
-    const custom = await t.service.create({ name: 'Docs', roleId: 'worker', workspaceId: 'ws-1' });
+    const custom = await t.service.create({ name: 'Docs', workspaceId: 'ws-1' });
     const defaultId = await ready(t);
     expect(await t.service.inbound(PLUGIN, message(), '/data')).toEqual({ accepted: true });
     await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
@@ -754,7 +781,7 @@ describe('群消息', () => {
     expect(t.sessions).toHaveLength(1);
     expect(t.sessions[0]).toMatchObject({
       workspaceId: 'ws-1',
-      roleId: 'assistant',
+      roleId: defaultId,
       title: '反馈群',
       bot: { id: defaultId, chat: { pluginId: PLUGIN, chatId: 'g1' } },
     });
@@ -1292,37 +1319,35 @@ describe('群消息', () => {
     });
     expect(replyText(t, 1)).toBe('【小助理】好了');
 
-    // 会话创建失败同样回通用提示
+    // 换工作区建新会话失败同样回通用提示
     t.agentHost.create.mockResolvedValueOnce({
       ok: false,
       error: 'model missing at /home/ann',
     } as never);
-    await t.service.update({ id: botId, roleId: 'tester' });
+    await t.service.update({ id: botId, workspaceId: 'ws-2' });
     await t.service.inbound(PLUGIN, message({ messageId: 'm3' }), '/data');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
     expect(replyText(t, 2)).toBe('【小助理】抱歉，这条消息处理失败了，请稍后再试。');
   });
 
-  it('换角色后下一条群消息开新会话，旧会话保留；角色被删时回复提示，不再回退到内置角色', async () => {
+  it('改配置后下一条群消息沿用原群会话不新建，触发 refreshBot，且删掉模板角色不影响 Bot', async () => {
     const t = setup({ autoReply: () => 'ok' });
     const botId = await ready(t);
     await t.service.inbound(PLUGIN, message(), '/data');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
-    await t.service.update({ id: botId, roleId: 'tester' });
+
+    await t.service.update({
+      id: botId,
+      config: { ...defaultBotConfig(), systemPrompt: '新群聊提示词' },
+    });
+    expect(t.agentHost.refreshBot).toHaveBeenCalledWith(botId);
+
+    // 删除曾作为模板的角色，Bot 照常收发并沿用原群会话
+    t.roles.delete('assistant');
     await t.service.inbound(PLUGIN, message({ messageId: 'm2' }), '/data');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
-    expect(t.sessions.map((session) => session.roleId)).toEqual(['assistant', 'tester']);
-    t.roles.delete('tester');
-    await t.service.inbound(PLUGIN, message({ messageId: 'm3' }), '/data');
-    await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
-    expect(replyText(t, 2)).toBe('【小助理】这个 Bot 的角色已被删除，请重新选择角色');
-    expect(t.sessions).toHaveLength(2);
-    // 重新选择原角色后复用最早那个 assistant 群会话
-    await t.service.update({ id: botId, roleId: 'assistant' });
-    await t.service.inbound(PLUGIN, message({ messageId: 'm4' }), '/data');
-    await vi.waitFor(() => expect(replies(t)).toHaveLength(4));
-    expect(t.sessions).toHaveLength(2);
-    expect(t.rounds[2]?.sessionId).toBe(t.sessions[0]?.id);
+    expect(t.sessions).toHaveLength(1);
+    expect(t.rounds[1]?.sessionId).toBe(t.sessions[0]?.id);
   });
 
   it('换工作区后下一条群消息开新会话，旧会话保留', async () => {
@@ -1499,19 +1524,19 @@ describe('桌面会话', () => {
     });
   });
 
-  it('任何 Bot 无 workspaceId 时都懒创建私有工作区并打开；绑定的真实工作区不存在或角色被删时报错', async () => {
+  it('任何 Bot 无 workspaceId 时都懒创建私有工作区并打开；删掉模板角色不受影响；绑定的工作区不存在时报错', async () => {
     const t = setup();
-    const created = await t.service.create({ name: 'Docs', roleId: 'tester' });
+    const created = await t.service.create({ name: 'Docs', copyFromRoleId: 'tester' });
     const id = created.ok ? created.bot.id : '';
     expect(await t.service.openSession(id)).toMatchObject({
       ok: true,
-      session: { workspaceId: `ws-bot-${id}`, roleId: 'tester', bot: { id } },
+      session: { workspaceId: `ws-bot-${id}`, roleId: id, bot: { id } },
     });
 
     await t.service.update({ id, workspaceId: 'ws-1' });
     expect(await t.service.openSession(id)).toMatchObject({
       ok: true,
-      session: { workspaceId: 'ws-1', roleId: 'tester', bot: { id } },
+      session: { workspaceId: 'ws-1', roleId: id, bot: { id } },
     });
     // 已绑定的真实工作区不存在时仍报错，让用户重新选择
     t.workspaces.delete('ws-1');
@@ -1520,17 +1545,18 @@ describe('桌面会话', () => {
       error: '请先为 Bot 选择工作区',
     });
     t.workspaces.set('ws-1', { id: 'ws-1', name: 'repo', repoPath: '/home/ann/repo', vcs: 'git' });
+    // 删除原模板角色也不影响打开会话
     t.roles.delete('tester');
-    expect(await t.service.openSession(id)).toEqual({
-      ok: false,
-      error: 'Bot 的角色已被删除，请重新选择角色',
+    expect(await t.service.openSession(id)).toMatchObject({
+      ok: true,
+      session: { workspaceId: 'ws-1', roleId: id, bot: { id } },
     });
     expect(await t.service.openSession('missing')).toMatchObject({ ok: false });
   });
 
   it('删除 Bot 不删会话', async () => {
     const t = setup();
-    const created = await t.service.create({ name: 'Docs', roleId: 'worker', workspaceId: 'ws-1' });
+    const created = await t.service.create({ name: 'Docs', workspaceId: 'ws-1' });
     const id = created.ok ? created.bot.id : '';
     await t.service.openSession(id);
     await t.service.remove(id);
@@ -1563,7 +1589,7 @@ describe('bots.json', () => {
     );
     const view = await t.service.view();
     expect(view.bots).toEqual([
-      { id: 'assistant', name: '助手', roleId: 'assistant', groups: true },
+      { id: 'assistant', name: '助手', config: defaultBotConfig(), groups: true },
     ]);
     expect(view.defaultBotId).toBe('assistant');
     expect(view.chats).toEqual([
@@ -1602,7 +1628,6 @@ describe('bots.json', () => {
 
     const created = await t.service.create({
       name: 'Pic',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       avatar: { kind: 'image', dataUrl: rawDataUrl, color: '#26262E' },
     });
@@ -1716,7 +1741,7 @@ describe('独立 Bot（私有工作区）', () => {
     // 1. 所有 Bot（包括使用 assistant 角色的 Bot）均支持 workspaceId: null
     const assistantRes = await botService.create({
       name: '小助理',
-      roleId: 'assistant',
+      copyFromRoleId: 'assistant',
       workspaceId: realWsId,
     });
     expect(assistantRes.ok).toBe(true);
@@ -1728,7 +1753,7 @@ describe('独立 Bot（私有工作区）', () => {
     removedIds.length = 0;
 
     // 2. 用 workspaceId: null 创建 Bot 时，生成私有目录和 hidden 工作区
-    const created = await botService.create({ name: 'Solo', roleId: 'worker', workspaceId: null });
+    const created = await botService.create({ name: 'Solo', workspaceId: null });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const bot = created.bot;
@@ -1823,8 +1848,8 @@ describe('独立 Bot（私有工作区）', () => {
 
   it('删除 Bot 时一并删除该 Bot 的定时任务，保留其他 Bot 的计划；newSession 支持固定标题', async () => {
     const t = setup();
-    const first = await t.service.create({ name: 'A', roleId: 'worker', workspaceId: 'ws-1' });
-    const second = await t.service.create({ name: 'B', roleId: 'worker', workspaceId: 'ws-1' });
+    const first = await t.service.create({ name: 'A', workspaceId: 'ws-1' });
+    const second = await t.service.create({ name: 'B', workspaceId: 'ws-1' });
     if (!first.ok || !second.ok) throw new Error('create bot failed');
 
     const titled = await t.service.newSession(first.bot.id, { title: '日报 · 06-15 09:00' });
@@ -1885,23 +1910,30 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     // create 时直接开启 groups
     const created = await t.service.create({
       name: '小助理',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     expect(created).toMatchObject({ ok: true, bot: { name: '小助理', groups: true } });
     const createdId = created.ok ? created.bot.id : '';
-    // 编辑自身（如改角色）照常通过
-    expect(await t.service.update({ id: createdId, roleId: 'tester' })).toMatchObject({
+    // 编辑自身照常通过
+    expect(
+      await t.service.update({
+        id: createdId,
+        config: { ...defaultBotConfig(), approvalMode: 'supervised' },
+      })
+    ).toMatchObject({
       ok: true,
-      bot: { name: '小助理', roleId: 'tester', groups: true },
+      bot: {
+        name: '小助理',
+        config: { ...defaultBotConfig(), approvalMode: 'supervised' },
+        groups: true,
+      },
     });
     expect(await t.service.remove(createdId)).toEqual({ ok: true });
 
     // 先未开启 groups 创建，再通过 update 开启 groups
     const plain = await t.service.create({
       name: '小助理',
-      roleId: 'worker',
       workspaceId: 'ws-1',
     });
     expect(plain).toMatchObject({ ok: true });
@@ -1916,7 +1948,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     const t = setup();
     const assistantNamed = await t.service.create({
       name: '小助理',
-      roleId: 'worker',
       workspaceId: 'ws-1',
     });
     expect(assistantNamed).toMatchObject({ ok: true });
@@ -1930,7 +1961,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     expect(
       await t.service.create({
         name: '  小助理 ',
-        roleId: 'worker',
         workspaceId: 'ws-1',
         groups: true,
       })
@@ -1942,7 +1972,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     // 创建两个不冲突的 Bot，其中一个开启 groups
     const docs = await t.service.create({
       name: 'Docs',
-      roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -1953,7 +1982,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     expect(
       await t.service.create({
         name: '  docs ',
-        roleId: 'worker',
         workspaceId: 'ws-1',
         groups: true,
       })
@@ -1965,7 +1993,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     // 不开启 groups 时允许叫 docs
     const docsOff = await t.service.create({
       name: 'docs',
-      roleId: 'worker',
       workspaceId: 'ws-1',
     });
     expect(docsOff).toMatchObject({ ok: true });
@@ -1993,8 +2020,8 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
   it('并发 create / update 开启 groups 同名时，save 复核拒绝后者并提示冲突名称', async () => {
     const t = setup();
     const [c1, c2] = await Promise.all([
-      t.service.create({ name: 'Race', roleId: 'worker', workspaceId: null, groups: true }),
-      t.service.create({ name: ' race ', roleId: 'worker', workspaceId: null, groups: true }),
+      t.service.create({ name: 'Race', workspaceId: null, groups: true }),
+      t.service.create({ name: ' race ', workspaceId: null, groups: true }),
     ]);
     expect([c1.ok, c2.ok].sort()).toEqual([false, true]);
     const failedCreate = c1.ok ? c2 : c1;
@@ -2003,8 +2030,8 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
       error: expect.stringContaining('另一个允许在群聊里使用的 Bot 也叫「'),
     });
 
-    const b1 = await t.service.create({ name: 'B1', roleId: 'worker', workspaceId: 'ws-1' });
-    const b2 = await t.service.create({ name: 'B2', roleId: 'worker', workspaceId: 'ws-1' });
+    const b1 = await t.service.create({ name: 'B1', workspaceId: 'ws-1' });
+    const b2 = await t.service.create({ name: 'B2', workspaceId: 'ws-1' });
     if (!b1.ok || !b2.ok) throw new Error('create failed');
     const [u1, u2] = await Promise.all([
       t.service.update({ id: b1.bot.id, name: 'Twin', workspaceId: null, groups: true }),
@@ -2023,7 +2050,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     const defaultId = await ready(t);
     const docsRes = await t.service.create({
       name: 'Docs',
-      roleId: 'tester',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -2034,7 +2060,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     // 未开启 groups 的 Bot 不会被路由到
     const hiddenRes = await t.service.create({
       name: 'Hidden',
-      roleId: 'worker',
       workspaceId: 'ws-1',
     });
     if (hiddenRes.ok) {
@@ -2064,12 +2089,12 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
       expect(replyText(t, i)).toBe(`【Docs】收到:${expectedBody}`);
     }
 
-    // 同一 (Docs, g1) 群复用了同一个 group 会话，且用的是 Docs 自己的角色和工作区
+    // 同一 (Docs, g1) 群复用了同一个 group 会话，且用的是 Docs 自己的工作区
     const docsSessions = t.sessions.filter((s) => s.bot?.id === docsId);
     expect(docsSessions).toHaveLength(1);
     expect(docsSessions[0]).toMatchObject({
       workspaceId: 'ws-2',
-      roleId: 'tester',
+      roleId: docsId,
       profile: 'group',
       bot: { id: docsId, chat: { pluginId: PLUGIN, chatId: 'g1' } },
     });
@@ -2092,18 +2117,15 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     const t = setup({ autoReply: (prompt) => `收到:${prompt.split('\n')[1] ?? ''}` });
     const otherRes = await t.service.create({
       name: 'Outsider',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     const privRes = await t.service.create({
       name: 'Private',
-      roleId: 'worker',
       workspaceId: 'ws-1',
     });
     const b1Res = await t.service.create({
       name: 'B1',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
@@ -2139,7 +2161,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     for (let i = 2; i <= 12; i++) {
       const created = await t.service.create({
         name: `B${i}`,
-        roleId: 'worker',
         workspaceId: 'ws-1',
         groups: true,
       });
@@ -2180,13 +2201,11 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     await ready(t);
     const shortRes = await t.service.create({
       name: 'Code',
-      roleId: 'worker',
       workspaceId: 'ws-1',
       groups: true,
     });
     const longRes = await t.service.create({
       name: 'Code Reviewer',
-      roleId: 'tester',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -2212,7 +2231,7 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     await ready(t);
     const docsRes = await t.service.create({
       name: 'Docs',
-      roleId: 'worker',
+      copyFromRoleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -2262,7 +2281,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
 
     const soloRes = await t.service.create({
       name: 'Solo',
-      roleId: 'tester',
       workspaceId: null,
       groups: true,
     });
@@ -2278,7 +2296,7 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     expect(t.sessions[0]).toMatchObject({
       workspaceId: soloRes.bot.workspaceId,
       cwd: join(dir, 'bots', soloRes.bot.id),
-      roleId: 'tester',
+      roleId: soloRes.bot.id,
       profile: 'group',
       bot: { id: soloRes.bot.id, chat: { pluginId: PLUGIN, chatId: 'g1' } },
     });
@@ -2289,7 +2307,6 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     await ready(t);
     const docsRes = await t.service.create({
       name: 'Docs',
-      roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -2322,19 +2339,16 @@ describe('群聊重名与路由（所有 Bot 一视同仁）', () => {
     await ready(t);
     const botA = await t.service.create({
       name: 'Alpha',
-      roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
     const botB = await t.service.create({
       name: 'Beta',
-      roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
     const botC = await t.service.create({
       name: 'Gamma',
-      roleId: 'worker',
       workspaceId: 'ws-2',
       groups: true,
     });
@@ -2525,7 +2539,6 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
 
     const created = await service.create({
       name: 'Solo',
-      roleId: 'worker',
       workspaceId: null,
       groups: true,
     });
@@ -2662,7 +2675,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     t.agentHost.botModelFor.mockResolvedValueOnce({
       ok: true,
       model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
-      source: 'role',
+      source: 'bot',
       groupModel: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
       groupFallback: true,
     });
@@ -2688,7 +2701,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     t.agentHost.botModelFor.mockResolvedValueOnce({
       ok: true,
       model: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
-      source: 'role',
+      source: 'bot',
       groupModel: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
     });
     await t.service.inbound(PLUGIN, message({ messageId: 'm-same-2' }), '/data');
@@ -2710,9 +2723,13 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
   });
 
-  it('modelInfo 校验 Bot 与角色存在后返回 agentHost.botModelFor 的结果', async () => {
+  it('modelInfo 直接转发 agentHost.botModelFor 的结果，不受模板角色是否删除影响', async () => {
     const t = setup();
-    const created = await t.service.create({ name: 'Docs', roleId: 'tester', workspaceId: 'ws-1' });
+    const created = await t.service.create({
+      name: 'Docs',
+      copyFromRoleId: 'tester',
+      workspaceId: 'ws-1',
+    });
     if (!created.ok) throw new Error(created.error);
 
     t.agentHost.botModelFor.mockResolvedValueOnce({
@@ -2723,7 +2740,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         modelName: 'GPT-5.5',
         thinking: 'high',
       },
-      source: 'role',
+      source: 'bot',
       groupModel: {
         providerId: 'openai',
         modelId: 'gpt-5.5',
@@ -2739,7 +2756,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         modelName: 'GPT-5.5',
         thinking: 'high',
       },
-      source: 'role',
+      source: 'bot',
       groupModel: {
         providerId: 'openai',
         modelId: 'gpt-5.5',
@@ -2747,7 +2764,10 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         thinking: 'high',
       },
     });
-    expect(t.agentHost.botModelFor).toHaveBeenCalledWith({ roleId: 'tester', group: false });
+    expect(t.agentHost.botModelFor).toHaveBeenCalledWith({
+      botId: created.bot.id,
+      group: false,
+    });
 
     expect(await t.service.modelInfo('missing-bot')).toEqual({
       ok: false,
@@ -2755,68 +2775,59 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     });
 
     t.roles.delete('tester');
-    expect(await t.service.modelInfo(created.bot.id)).toEqual({
-      ok: false,
-      error: 'Bot 的角色已被删除，请重新选择角色',
-    });
+    expect(await t.service.modelInfo(created.bot.id)).toMatchObject({ ok: true });
   });
 
-  it('update 设置与清除 Bot 模型时会先用 checkModel 校验，桌面会话优先使用 bot.model', async () => {
+  it('update 更新 Bot 配置（含 model）后落盘并通知 refreshBot，openSession 由 agentHost 按 Bot 配置解析模型', async () => {
     const t = setup();
-    const created = await t.service.create({ name: 'Docs', roleId: 'tester', workspaceId: 'ws-1' });
+    const created = await t.service.create({ name: 'Docs', workspaceId: 'ws-1' });
     if (!created.ok) throw new Error(created.error);
 
-    // 1. 不存在的模型：checkModel 拒绝且不写盘
-    t.agentHost.checkModel.mockResolvedValueOnce({ ok: false, error: '模型不存在' });
-    expect(
-      await t.service.update({
-        id: created.bot.id,
-        model: { providerId: 'missing', modelId: 'nope' },
-      })
-    ).toEqual({ ok: false, error: '模型不存在' });
-    expect(
-      JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].model
-    ).toBeUndefined();
-
-    // 2. 单独设置模型：校验通过后落盘；openSession 与 modelInfo 都把 bot.model 交给 botModelFor
     const customModel: SessionModelRef = {
       providerId: 'openai',
       modelId: 'gpt-5.5',
       thinking: 'high',
     };
-    const updated = await t.service.update({ id: created.bot.id, model: customModel });
-    expect(updated).toMatchObject({ ok: true, bot: { id: created.bot.id, model: customModel } });
-
-    t.agentHost.botModelFor.mockResolvedValueOnce({
+    const nextConfig = {
+      ...created.bot.config,
+      systemPrompt: '专注代码评审',
+      model: customModel,
+    };
+    const updated = await t.service.update({ id: created.bot.id, config: nextConfig });
+    expect(updated).toMatchObject({
       ok: true,
-      model: { ...customModel, modelName: 'GPT-5.5' },
-      source: 'bot',
-      groupModel: { ...customModel, modelName: 'GPT-5.5' },
+      bot: { id: created.bot.id, config: nextConfig },
     });
+    expect(t.agentHost.refreshBot).toHaveBeenCalledWith(created.bot.id);
+    expect(JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].config).toEqual(
+      nextConfig
+    );
+
+    // openSession 只传 roleId: bot.id 和 bot 引用，不再提前计算或透传 model
     const opened = await t.service.openSession(created.bot.id);
     expect(opened.ok).toBe(true);
-    expect(t.agentHost.botModelFor).toHaveBeenCalledWith({
-      roleId: 'tester',
-      model: customModel,
-      group: false,
+    expect(t.agentHost.create).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      roleId: created.bot.id,
+      bot: { id: created.bot.id },
     });
-    expect(t.agentHost.create).toHaveBeenCalledWith(
-      expect.objectContaining({ model: customModel })
-    );
 
     await t.service.modelInfo(created.bot.id);
     expect(t.agentHost.botModelFor).toHaveBeenLastCalledWith({
-      roleId: 'tester',
-      model: customModel,
+      botId: created.bot.id,
       group: false,
     });
 
-    // 3. 传 null 清空，恢复跟随角色
-    const cleared = await t.service.update({ id: created.bot.id, model: null });
+    // 清空 model 写回磁盘并再次通知 refreshBot
+    const clearedConfig = {
+      ...defaultBotConfig(),
+      systemPrompt: '专注代码评审',
+    };
+    const cleared = await t.service.update({ id: created.bot.id, config: clearedConfig });
     expect(cleared).toMatchObject({ ok: true });
-    if (cleared.ok) expect(cleared.bot.model).toBeUndefined();
+    if (cleared.ok) expect(cleared.bot.config.model).toBeUndefined();
     expect(
-      JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].model
+      JSON.parse(await readFile(join(dir, 'bots.json'), 'utf8')).bots[0].config.model
     ).toBeUndefined();
   });
 });

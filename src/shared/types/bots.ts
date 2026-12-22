@@ -4,7 +4,7 @@ import {
   type BotAvatar,
   type BotCandidate,
   type BotChat,
-  type BotModel,
+  type BotConfig,
   type BotScheduleDeliver,
   type BotScheduleWhen,
   isBotRef,
@@ -13,7 +13,7 @@ import {
   normalizeBotName,
   normalizeBotSchedulePrompt,
   parseBotAvatar,
-  parseBotModel,
+  parseBotConfig,
   parseBotScheduleDeliver,
   parseBotScheduleWhen,
   type ThinkingLevel,
@@ -21,8 +21,8 @@ import {
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
 
-/** Bot 解析到的模型来源：bot 为 Bot 单独配置，role 为角色配置，default 为模型服务里排第一的可用模型 */
-export type BotModelSource = 'bot' | 'role' | 'default';
+/** Bot 解析到的模型来源：bot 为 Bot 配置指定，default 为默认可用模型 */
+export type BotModelSource = 'bot' | 'default';
 
 /** Bot 解析到的单个模型描述（不含密钥） */
 export interface BotResolvedModel {
@@ -90,7 +90,8 @@ export interface BotsView {
 
 export interface BotCreateInput {
   name: string;
-  roleId: string;
+  /** 从哪个角色复制初始配置；缺省则用空白配置 */
+  copyFromRoleId?: string;
   /** null 表示独立 Bot（由 Main 创建私有目录工作区） */
   workspaceId?: string | null;
   avatar?: BotAvatar;
@@ -98,17 +99,15 @@ export interface BotCreateInput {
   groups?: boolean;
 }
 
-/** workspaceId 为 null 时切回独立模式；avatar 为 null 时恢复默认头像；model 为 null 时改回跟随角色；不带的字段不改 */
+/** workspaceId 为 null 时切回独立模式；avatar 为 null 时恢复默认头像；不带的字段不改 */
 export interface BotUpdateInput {
   id: string;
   name?: string;
-  roleId?: string;
+  config?: BotConfig;
   workspaceId?: string | null;
   avatar?: BotAvatar | null;
   /** 允许或关闭在群聊里使用 */
   groups?: boolean;
-  /** 单独指定的模型；为 null 时清除并改回跟随角色 */
-  model?: BotModel | null;
 }
 
 export interface BotChatRefInput {
@@ -164,12 +163,16 @@ function parseStrictBotAvatar(raw: unknown): BotAvatar | null {
   return parseBotAvatar(record);
 }
 
-/** `{ name, roleId, workspaceId?: string | null, avatar?, groups? }` */
+/** `{ name, copyFromRoleId?, workspaceId?: string | null, avatar?, groups? }` */
 export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
-  const record = strict(raw, ['name', 'roleId', 'workspaceId', 'avatar', 'groups']);
+  const record = strict(raw, ['name', 'copyFromRoleId', 'workspaceId', 'avatar', 'groups']);
   const name = normalizeBotName(record?.name);
-  if (!record || !name || !isValidRoleId(record.roleId)) return null;
-  const input: BotCreateInput = { name, roleId: record.roleId };
+  if (!record || !name) return null;
+  const input: BotCreateInput = { name };
+  if (record.copyFromRoleId !== undefined) {
+    if (!isValidRoleId(record.copyFromRoleId)) return null;
+    input.copyFromRoleId = record.copyFromRoleId;
+  }
   if (record.workspaceId !== undefined) {
     if (record.workspaceId === null) input.workspaceId = null;
     else {
@@ -190,9 +193,9 @@ export function parseBotCreateInput(raw: unknown): BotCreateInput | null {
   return input;
 }
 
-/** `{ id, name?, roleId?, workspaceId?: string | null, avatar?: BotAvatar | null, groups?, model?: BotModel | null }`，至少改一项 */
+/** `{ id, name?, config?, workspaceId?: string | null, avatar?: BotAvatar | null, groups? }`，至少改一项 */
 export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
-  const record = strict(raw, ['id', 'name', 'roleId', 'workspaceId', 'avatar', 'groups', 'model']);
+  const record = strict(raw, ['id', 'name', 'config', 'workspaceId', 'avatar', 'groups']);
   if (!record || !isValidBotId(record.id)) return null;
   const input: BotUpdateInput = { id: record.id };
   if (record.name !== undefined) {
@@ -200,9 +203,10 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
     if (!name) return null;
     input.name = name;
   }
-  if (record.roleId !== undefined) {
-    if (!isValidRoleId(record.roleId)) return null;
-    input.roleId = record.roleId;
+  if (record.config !== undefined) {
+    const parsed = parseBotConfig(record.config, true);
+    if (!parsed.ok) return null;
+    input.config = parsed.config;
   }
   if (record.workspaceId !== undefined) {
     if (record.workspaceId === null) input.workspaceId = null;
@@ -223,14 +227,6 @@ export function parseBotUpdateInput(raw: unknown): BotUpdateInput | null {
   if (record.groups !== undefined) {
     if (typeof record.groups !== 'boolean') return null;
     input.groups = record.groups;
-  }
-  if (record.model !== undefined) {
-    if (record.model === null) input.model = null;
-    else {
-      const model = parseBotModel(record.model, true);
-      if (!model) return null;
-      input.model = model;
-    }
   }
   return Object.keys(input).length > 1 ? input : null;
 }

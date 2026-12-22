@@ -30,6 +30,7 @@ function fakeService() {
     setChatBot: vi.fn(async () => ({ ok: true })),
     removeChat: vi.fn(async () => ({ ok: true })),
     openSession: vi.fn(async () => ({ ok: true })),
+    roleOf: vi.fn(async () => undefined),
     modelInfo: vi.fn(
       async (): Promise<IpcResult<BotModelInfo>> => ({
         ok: true,
@@ -92,14 +93,14 @@ describe('bots IPC', () => {
     expect(await invoke(IPC_CHANNELS.BOTS_LIST)).toMatchObject({ ok: true, view: { bots: [] } });
     await invoke(IPC_CHANNELS.BOTS_CREATE, {
       name: ' Docs ',
-      roleId: 'worker',
+      copyFromRoleId: 'worker',
       workspaceId: 'ws-1',
       avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
       groups: true,
     });
     expect(service.create).toHaveBeenCalledWith({
       name: 'Docs',
-      roleId: 'worker',
+      copyFromRoleId: 'worker',
       workspaceId: 'ws-1',
       avatar: { kind: 'preset', id: 'reviewer', color: '#26262E' },
       groups: true,
@@ -107,13 +108,11 @@ describe('bots IPC', () => {
     expect(
       await invoke(IPC_CHANNELS.BOTS_CREATE, {
         name: 'Standalone',
-        roleId: 'worker',
         workspaceId: null,
       })
     ).toEqual({ ok: true });
     expect(service.create).toHaveBeenLastCalledWith({
       name: 'Standalone',
-      roleId: 'worker',
       workspaceId: null,
     });
     await invoke(IPC_CHANNELS.BOTS_UPDATE, {
@@ -136,27 +135,35 @@ describe('bots IPC', () => {
     });
     await invoke(IPC_CHANNELS.BOTS_UPDATE, {
       id: 'bot-1',
-      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+      config: {
+        systemPrompt: '你是助手',
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+        skillIds: ['s1'],
+        mcpServerIds: [],
+        pluginIds: [],
+        tools: 'all',
+        approvalMode: 'auto-edits',
+      },
     });
     expect(service.update).toHaveBeenCalledWith({
       id: 'bot-1',
-      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+      config: {
+        systemPrompt: '你是助手',
+        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+        skillIds: ['s1'],
+        mcpServerIds: [],
+        pluginIds: [],
+        tools: 'all',
+        approvalMode: 'auto-edits',
+      },
     });
-    await invoke(IPC_CHANNELS.BOTS_UPDATE, {
-      id: 'bot-1',
-      model: null,
-    });
-    expect(service.update).toHaveBeenCalledWith({
-      id: 'bot-1',
-      model: null,
-    });
-    service.update.mockResolvedValueOnce({ ok: false, error: '模型不存在' } as never);
+    service.update.mockResolvedValueOnce({ ok: false, error: '名称冲突' } as never);
     expect(
       await invoke(IPC_CHANNELS.BOTS_UPDATE, {
         id: 'bot-1',
-        model: { providerId: 'missing', modelId: 'nope' },
+        name: '已占用',
       })
-    ).toEqual({ ok: false, error: '模型不存在' });
+    ).toEqual({ ok: false, error: '名称冲突' });
     await invoke(IPC_CHANNELS.BOTS_REMOVE, { id: 'bot-1' });
     expect(service.remove).toHaveBeenCalledWith('bot-1');
     await invoke(IPC_CHANNELS.BOTS_SET_DEFAULT, { id: 'bot-1' });
@@ -196,7 +203,7 @@ describe('bots IPC', () => {
         modelName: 'Claude Sonnet 5.5',
         thinking: 'medium',
       },
-      source: 'role',
+      source: 'bot',
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'assistant' })).toEqual({
       ok: true,
@@ -206,7 +213,7 @@ describe('bots IPC', () => {
         modelName: 'Claude Sonnet 5.5',
         thinking: 'medium',
       },
-      source: 'role',
+      source: 'bot',
     });
     expect(service.modelInfo).toHaveBeenLastCalledWith('assistant');
 
@@ -341,26 +348,25 @@ describe('bots IPC', () => {
     const { service, scheduler, invoke } = setup();
     const bad: [string, unknown][] = [
       [IPC_CHANNELS.BOTS_LIST, { x: 1 }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', builtin: true }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: '  ', roleId: 'worker' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41), roleId: 'worker' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: '../x' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', workspaceId: '/repo' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', groups: 'yes' }],
-      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', roleId: 'worker', avatar: null }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', copyFromRoleId: 'worker', builtin: true }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: '  ' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'x'.repeat(41) }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', copyFromRoleId: '../x' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', workspaceId: '/repo' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', groups: 'yes' }],
+      [IPC_CHANNELS.BOTS_CREATE, { name: 'a', avatar: null }],
       [
         IPC_CHANNELS.BOTS_CREATE,
-        { name: 'a', roleId: 'worker', avatar: { kind: 'preset', id: 'bad', color: '#26262E' } },
+        { name: 'a', avatar: { kind: 'preset', id: 'bad', color: '#26262E' } },
       ],
       [
         IPC_CHANNELS.BOTS_CREATE,
-        { name: 'a', roleId: 'worker', avatar: { kind: 'preset', id: 'assistant', color: 'red' } },
+        { name: 'a', avatar: { kind: 'preset', id: 'assistant', color: 'red' } },
       ],
       [
         IPC_CHANNELS.BOTS_CREATE,
         {
           name: 'a',
-          roleId: 'worker',
           avatar: { kind: 'preset', id: 'assistant', color: '#26262E', extra: 1 },
         },
       ],
@@ -368,7 +374,6 @@ describe('bots IPC', () => {
         IPC_CHANNELS.BOTS_CREATE,
         {
           name: 'a',
-          roleId: 'worker',
           avatar: { kind: 'image', dataUrl: 'data:image/jpeg;base64,AAAA', color: '#26262E' },
         },
       ],
@@ -376,7 +381,6 @@ describe('bots IPC', () => {
         IPC_CHANNELS.BOTS_CREATE,
         {
           name: 'a',
-          roleId: 'worker',
           avatar: {
             kind: 'image',
             dataUrl: `data:image/png;base64,${'a'.repeat(MAX_BOT_AVATAR_DATA_URL_CHARS)}`,
@@ -388,15 +392,39 @@ describe('bots IPC', () => {
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', chats: [] }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'assistant', workspaceId: 1 }],
       [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', groups: null }],
-      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: 'openai/gpt-5.5' }],
-      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', model: { providerId: '', modelId: 'gpt-5.5' } }],
+      [IPC_CHANNELS.BOTS_UPDATE, { id: 'bot-1', roleId: 'worker' }],
       [
         IPC_CHANNELS.BOTS_UPDATE,
-        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'ultra' } },
+        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5' } },
       ],
       [
         IPC_CHANNELS.BOTS_UPDATE,
-        { id: 'bot-1', model: { providerId: 'openai', modelId: 'gpt-5.5', extra: 1 } },
+        {
+          id: 'bot-1',
+          config: { tools: 'all', approvalMode: 'auto-edits', extra: 1 },
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        {
+          id: 'bot-1',
+          config: {
+            tools: 'all',
+            approvalMode: 'auto-edits',
+            model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'ultra' },
+          },
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_UPDATE,
+        {
+          id: 'bot-1',
+          config: {
+            tools: 'all',
+            approvalMode: 'auto-edits',
+            model: { providerId: 'openai', modelId: 'gpt-5.5', extra: 1 },
+          },
+        },
       ],
       [
         IPC_CHANNELS.BOTS_UPDATE,

@@ -1,15 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Role } from '../types';
 import {
   ASSISTANT_BOT_ID,
   BOT_AVATAR_COLORS,
   BOT_AVATAR_PRESETS,
+  botAsRole,
+  botConfigFromRole,
   defaultBotAvatar,
+  defaultBotConfig,
+  type LegacyBotMigration,
   MAX_BOT_AVATAR_DATA_URL_CHARS,
   MAX_BOT_CANDIDATES,
   MAX_BOT_REF_CHARS,
   normalizeBotName,
+  parseBotConfig,
   parseBotsData,
 } from './bots';
+
+const baseConfig = defaultBotConfig();
 
 describe('parseBotsData', () => {
   it('顶层形状不对时返回 null（调用方按损坏处理）', () => {
@@ -29,12 +37,12 @@ describe('parseBotsData', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'b0', name: ' 助手 ', roleId: 'assistant', groups: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1', builtin: false },
-        { id: 'b1', name: 'dup', roleId: 'worker' },
-        { id: 'bad id', name: 'x', roleId: 'worker' },
-        { id: 'b2', name: '', roleId: 'worker' },
-        { id: 'b3', name: 'x'.repeat(41), roleId: 'worker' },
+        { id: 'b0', name: ' 助手 ', config: baseConfig, groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, workspaceId: 'ws-1', builtin: false },
+        { id: 'b1', name: 'dup', config: baseConfig },
+        { id: 'bad id', name: 'x', config: baseConfig },
+        { id: 'b2', name: '', config: baseConfig },
+        { id: 'b3', name: 'x'.repeat(41), config: baseConfig },
         { id: 'b4', name: 'x', roleId: '../evil' },
         'junk',
       ],
@@ -53,8 +61,8 @@ describe('parseBotsData', () => {
     expect(parsed).toEqual({
       version: 1,
       bots: [
-        { id: 'b0', name: '助手', roleId: 'assistant', groups: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', workspaceId: 'ws-1' },
+        { id: 'b0', name: '助手', config: baseConfig, groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, workspaceId: 'ws-1' },
       ],
       chats: [{ pluginId: 'p', chatId: 'c1', type: 'group', title: 'G', botIds: ['b0'] }],
       candidates: [{ pluginId: 'p', chatId: 'c9', type: 'p2p', title: 'Ann', lastSeenAt: 2 }],
@@ -65,9 +73,9 @@ describe('parseBotsData', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'b0', name: '助手', roleId: 'assistant', groups: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
-        { id: 'b2', name: 'Private', roleId: 'worker' },
+        { id: 'b0', name: '助手', config: baseConfig, groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
+        { id: 'b2', name: 'Private', config: baseConfig },
       ],
       chats: [
         // 旧数据 active: true 且无 botIds → 设为当时所有开了 groups 的 Bot
@@ -118,11 +126,11 @@ describe('parseBotsData', () => {
         {
           id: 'assistant',
           name: '小助理',
-          roleId: 'assistant',
+          config: baseConfig,
           workspaceId: 'ws-1',
           builtin: true,
         },
-        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
       ],
       chats: [],
       candidates: [],
@@ -130,8 +138,8 @@ describe('parseBotsData', () => {
     expect(migrated).toEqual({
       version: 1,
       bots: [
-        { id: 'assistant', name: '小助理', roleId: 'assistant', workspaceId: 'ws-1', groups: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'assistant', name: '小助理', config: baseConfig, workspaceId: 'ws-1', groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
       ],
       chats: [],
       candidates: [],
@@ -141,13 +149,13 @@ describe('parseBotsData', () => {
     // 没有 builtin、没有 groups、也没有 defaultBotId 时保持原样，既不开 groups 也不设默认
     const plainAssistant = parseBotsData({
       version: 1,
-      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant' }],
+      bots: [{ id: 'assistant', name: '小助理', config: baseConfig }],
       chats: [],
       candidates: [],
     });
     expect(plainAssistant).toEqual({
       version: 1,
-      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant' }],
+      bots: [{ id: 'assistant', name: '小助理', config: baseConfig }],
       chats: [],
       candidates: [],
     });
@@ -155,7 +163,7 @@ describe('parseBotsData', () => {
     // 非 assistant id 但带 builtin: true 的旧记录同样迁移，并忽略 builtin 字段
     const legacyByFlag = parseBotsData({
       version: 1,
-      bots: [{ id: 'duty-1', name: '值班员', roleId: 'assistant', builtin: true }],
+      bots: [{ id: 'duty-1', name: '值班员', config: baseConfig, builtin: true }],
       chats: [],
       candidates: [],
     });
@@ -163,14 +171,14 @@ describe('parseBotsData', () => {
     expect(legacyByFlag?.bots[0]).toEqual({
       id: 'duty-1',
       name: '值班员',
-      roleId: 'assistant',
+      config: baseConfig,
       groups: true,
     });
 
     // 迁移后用户清空 defaultBotId 重新读盘时，不会再次自动设为默认
     const cleared = parseBotsData({
       version: 1,
-      bots: [{ id: 'assistant', name: '小助理', roleId: 'assistant', groups: true }],
+      bots: [{ id: 'assistant', name: '小助理', config: baseConfig, groups: true }],
       chats: [],
       candidates: [],
     });
@@ -181,8 +189,8 @@ describe('parseBotsData', () => {
       version: 1,
       defaultBotId: 'b1',
       bots: [
-        { id: 'assistant', name: '小助理', roleId: 'assistant', builtin: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
+        { id: 'assistant', name: '小助理', config: baseConfig, builtin: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
       ],
       chats: [],
       candidates: [],
@@ -191,7 +199,7 @@ describe('parseBotsData', () => {
     expect(presetDefault?.bots[0]).toEqual({
       id: 'assistant',
       name: '小助理',
-      roleId: 'assistant',
+      config: baseConfig,
     });
 
     // 开启 groups 会与已有开启群聊的 Bot 重名（忽略首尾空白与大小写）：不开也不设默认，记日志
@@ -203,11 +211,11 @@ describe('parseBotsData', () => {
           {
             id: 'assistant',
             name: 'Docs',
-            roleId: 'assistant',
+            config: baseConfig,
             workspaceId: 'ws-1',
             builtin: true,
           },
-          { id: 'b1', name: ' docs ', roleId: 'worker', groups: true },
+          { id: 'b1', name: ' docs ', config: baseConfig, groups: true },
         ],
         chats: [],
         candidates: [],
@@ -218,7 +226,7 @@ describe('parseBotsData', () => {
     expect(conflicted?.bots[0]).toEqual({
       id: 'assistant',
       name: 'Docs',
-      roleId: 'assistant',
+      config: baseConfig,
       workspaceId: 'ws-1',
     });
     expect(onLog).toHaveBeenCalledTimes(1);
@@ -227,7 +235,7 @@ describe('parseBotsData', () => {
     const badDefault = parseBotsData({
       version: 1,
       defaultBotId: 'b1',
-      bots: [{ id: 'b1', name: 'Docs', roleId: 'worker' }],
+      bots: [{ id: 'b1', name: 'Docs', config: baseConfig }],
       chats: [],
       candidates: [],
     });
@@ -262,37 +270,37 @@ describe('parseBotsData', () => {
         {
           id: 'b1',
           name: 'Preset',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: { kind: 'preset', id: 'builder', color: '#26262E' },
         },
         {
           id: 'b2',
           name: 'Image',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: { kind: 'image', dataUrl: validPng, color: '#e0f0ff' },
         },
         {
           id: 'b3',
           name: 'BadPreset',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: { kind: 'preset', id: 'nope', color: '#26262E' },
         },
         {
           id: 'b4',
           name: 'BadColor',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: { kind: 'preset', id: 'builder', color: '#FFF' },
         },
         {
           id: 'b5',
           name: 'BadPrefix',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: { kind: 'image', dataUrl: 'data:image/jpeg;base64,AAAA', color: '#26262E' },
         },
         {
           id: 'b6',
           name: 'TooLong',
-          roleId: 'worker',
+          config: baseConfig,
           avatar: {
             kind: 'image',
             dataUrl: `data:image/png;base64,${'a'.repeat(MAX_BOT_AVATAR_DATA_URL_CHARS)}`,
@@ -308,92 +316,166 @@ describe('parseBotsData', () => {
       {
         id: 'b1',
         name: 'Preset',
-        roleId: 'worker',
+        config: baseConfig,
         avatar: { kind: 'preset', id: 'builder', color: '#26262E' },
       },
       {
         id: 'b2',
         name: 'Image',
-        roleId: 'worker',
+        config: baseConfig,
         avatar: { kind: 'image', dataUrl: validPng, color: '#e0f0ff' },
       },
-      { id: 'b3', name: 'BadPreset', roleId: 'worker' },
-      { id: 'b4', name: 'BadColor', roleId: 'worker' },
-      { id: 'b5', name: 'BadPrefix', roleId: 'worker' },
-      { id: 'b6', name: 'TooLong', roleId: 'worker' },
+      { id: 'b3', name: 'BadPreset', config: baseConfig },
+      { id: 'b4', name: 'BadColor', config: baseConfig },
+      { id: 'b5', name: 'BadPrefix', config: baseConfig },
+      { id: 'b6', name: 'TooLong', config: baseConfig },
     ]);
   });
 
-  it('model 合法时保留，格式不对时只丢掉该字段而保留 Bot 本身', () => {
-    const parsed = parseBotsData({
-      version: 1,
-      bots: [
-        {
-          id: 'b1',
-          name: 'Full',
-          roleId: 'worker',
-          model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
-        },
-        {
-          id: 'b2',
-          name: 'Minimal',
-          roleId: 'worker',
-          model: { providerId: 'openai', modelId: 'gpt-5' },
-        },
-        {
-          id: 'b3',
-          name: 'EmptyProvider',
-          roleId: 'worker',
-          model: { providerId: '  ', modelId: 'gpt-5' },
-        },
-        {
-          id: 'b4',
-          name: 'LongModelId',
-          roleId: 'worker',
-          model: { providerId: 'openai', modelId: 'm'.repeat(MAX_BOT_REF_CHARS + 1) },
-        },
-        {
-          id: 'b5',
-          name: 'BadThinking',
-          roleId: 'worker',
-          model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'extreme' },
-        },
-        {
-          id: 'b6',
-          name: 'BadFastMode',
-          roleId: 'worker',
-          model: { providerId: 'openai', modelId: 'gpt-5', fastMode: 'yes' },
-        },
-        {
-          id: 'b7',
-          name: 'WrongShape',
-          roleId: 'worker',
-          model: 'openai/gpt-5',
-        },
-      ],
-      chats: [],
-      candidates: [],
-    });
+  it('config 合法时保留，损坏时回退为空白配置并记日志而不丢 Bot；旧数据保留并触发迁移回调', () => {
+    const onLog = vi.fn();
+    const legacy: LegacyBotMigration[] = [];
+    const parsed = parseBotsData(
+      {
+        version: 1,
+        bots: [
+          {
+            id: 'b1',
+            name: 'Custom',
+            config: {
+              systemPrompt: '你是助手',
+              model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high' },
+              skillIds: ['s1'],
+              instructionFileId: 'inst-1',
+              mcpServerIds: ['m1'],
+              pluginIds: ['p1'],
+              tools: 'orchestrator',
+              approvalMode: 'supervised',
+            },
+          },
+          {
+            id: 'b2',
+            name: 'BadConfig',
+            config: { tools: 'invalid-tools', approvalMode: 'auto-edits' },
+          },
+          {
+            id: 'b3',
+            name: 'LegacyWithModel',
+            roleId: 'worker',
+            model: {
+              providerId: 'anthropic',
+              modelId: 'claude-4',
+              thinking: 'high',
+              fastMode: true,
+            },
+          },
+          {
+            id: 'b4',
+            name: 'LegacyBadModel',
+            roleId: 'assistant',
+            model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'extreme' },
+          },
+          {
+            id: 'b5',
+            name: 'LegacyLongModelId',
+            roleId: 'assistant',
+            model: { providerId: 'openai', modelId: 'm'.repeat(MAX_BOT_REF_CHARS + 1) },
+          },
+        ],
+        chats: [],
+        candidates: [],
+      },
+      {
+        onLog,
+        onLegacyBot: (entry) => legacy.push(entry),
+      }
+    );
 
     expect(parsed?.bots).toEqual([
       {
         id: 'b1',
-        name: 'Full',
-        roleId: 'worker',
-        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high', fastMode: true },
+        name: 'Custom',
+        config: {
+          systemPrompt: '你是助手',
+          model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high' },
+          skillIds: ['s1'],
+          instructionFileId: 'inst-1',
+          mcpServerIds: ['m1'],
+          pluginIds: ['p1'],
+          tools: 'orchestrator',
+          approvalMode: 'supervised',
+        },
       },
-      {
-        id: 'b2',
-        name: 'Minimal',
-        roleId: 'worker',
-        model: { providerId: 'openai', modelId: 'gpt-5' },
-      },
-      { id: 'b3', name: 'EmptyProvider', roleId: 'worker' },
-      { id: 'b4', name: 'LongModelId', roleId: 'worker' },
-      { id: 'b5', name: 'BadThinking', roleId: 'worker' },
-      { id: 'b6', name: 'BadFastMode', roleId: 'worker' },
-      { id: 'b7', name: 'WrongShape', roleId: 'worker' },
+      { id: 'b2', name: 'BadConfig', config: baseConfig },
+      { id: 'b3', name: 'LegacyWithModel', config: baseConfig },
+      { id: 'b4', name: 'LegacyBadModel', config: baseConfig },
+      { id: 'b5', name: 'LegacyLongModelId', config: baseConfig },
     ]);
+    expect(onLog).toHaveBeenCalledTimes(1);
+    expect(onLog.mock.calls[0]?.[0]).toContain('BadConfig');
+    expect(legacy).toEqual([
+      {
+        botId: 'b3',
+        roleId: 'worker',
+        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'high' },
+      },
+      { botId: 'b4', roleId: 'assistant' },
+      { botId: 'b5', roleId: 'assistant' },
+    ]);
+  });
+
+  it('botConfigFromRole 深拷贝且不带 id / name / market，parseBotConfig 校验严格键与非法字段', () => {
+    const role: Role = {
+      id: 'dev',
+      name: '开发',
+      description: 'desc',
+      builtin: true,
+      systemPrompt: 'Write code',
+      model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'medium' },
+      skillIds: ['sk-1'],
+      instructionFileId: 'ins-1',
+      mcpServerIds: ['mcp-1'],
+      pluginIds: ['pl-1'],
+      tools: 'all',
+      approvalMode: 'auto-edits',
+      market: { id: 'dev-1', version: '1.0.0' },
+    };
+    const copied = botConfigFromRole(role);
+    expect(copied).toEqual({
+      systemPrompt: 'Write code',
+      model: { providerId: 'openai', modelId: 'gpt-5', thinking: 'medium' },
+      skillIds: ['sk-1'],
+      instructionFileId: 'ins-1',
+      mcpServerIds: ['mcp-1'],
+      pluginIds: ['pl-1'],
+      tools: 'all',
+      approvalMode: 'auto-edits',
+    });
+    expect('id' in copied || 'name' in copied || 'market' in copied || 'builtin' in copied).toBe(
+      false
+    );
+    copied.skillIds?.push('sk-2');
+    if (copied.model) copied.model.thinking = 'high';
+    expect(role.skillIds).toEqual(['sk-1']);
+    expect(role.model?.thinking).toBe('medium');
+
+    expect(botAsRole({ id: 'bot-1', name: '我的 Bot', config: baseConfig })).toEqual({
+      id: 'bot-1',
+      name: '我的 Bot',
+      ...baseConfig,
+    });
+
+    expect(parseBotConfig(copied, true)).toEqual({ ok: true, config: copied });
+    expect(parseBotConfig({ ...baseConfig, extra: 1 }, true).ok).toBe(false);
+    expect(parseBotConfig({ ...baseConfig, id: 'x' }, true).ok).toBe(false);
+    expect(
+      parseBotConfig(
+        { ...baseConfig, model: { providerId: 'openai', modelId: 'gpt-5', fastMode: true } },
+        true
+      ).ok
+    ).toBe(false);
+    expect(parseBotConfig({ tools: 'bad', approvalMode: 'auto-edits' }).ok).toBe(false);
+    expect(parseBotConfig(null).ok).toBe(false);
   });
 
   it('defaultBotAvatar：id 为 assistant 固定为 assistant 配默认色，其余按 id 哈希结果固定', () => {
@@ -421,7 +503,7 @@ describe('parseBotsData', () => {
   it('schedules 逐条校验：合法条目保留（weekdays 去重排序/空视为每天），不合法只丢弃自己', () => {
     const parsed = parseBotsData({
       version: 1,
-      bots: [{ id: 'b1', name: 'Bot', roleId: 'worker' }],
+      bots: [{ id: 'b1', name: 'Bot', config: baseConfig }],
       chats: [],
       candidates: [],
       schedules: [
@@ -632,19 +714,19 @@ describe('parseBotsData', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'assistant', name: '小助理', roleId: 'assistant', groups: true },
-        { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
-        { id: 'b2', name: 'Off', roleId: 'worker', groups: false },
-        { id: 'b3', name: 'Bad', roleId: 'worker', groups: 'yes' },
+        { id: 'assistant', name: '小助理', config: baseConfig, groups: true },
+        { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
+        { id: 'b2', name: 'Off', config: baseConfig, groups: false },
+        { id: 'b3', name: 'Bad', config: baseConfig, groups: 'yes' },
       ],
       chats: [],
       candidates: [],
     });
     expect(parsed?.bots).toEqual([
-      { id: 'assistant', name: '小助理', roleId: 'assistant', groups: true },
-      { id: 'b1', name: 'Docs', roleId: 'worker', groups: true },
-      { id: 'b2', name: 'Off', roleId: 'worker' },
-      { id: 'b3', name: 'Bad', roleId: 'worker' },
+      { id: 'assistant', name: '小助理', config: baseConfig, groups: true },
+      { id: 'b1', name: 'Docs', config: baseConfig, groups: true },
+      { id: 'b2', name: 'Off', config: baseConfig },
+      { id: 'b3', name: 'Bad', config: baseConfig },
     ]);
   });
 
@@ -652,18 +734,18 @@ describe('parseBotsData', () => {
     const parsed = parseBotsData({
       version: 1,
       bots: [
-        { id: 'b1', name: 'Unix', roleId: 'worker', knowledgeDir: '/projects/docs/old' },
-        { id: 'b2', name: 'Win', roleId: 'worker', knowledgeDir: 'D:\\Projects\\Docs\\Bot' },
-        { id: 'b3', name: 'Invalid', roleId: 'worker', knowledgeDir: 123 },
+        { id: 'b1', name: 'Unix', config: baseConfig, knowledgeDir: '/projects/docs/old' },
+        { id: 'b2', name: 'Win', config: baseConfig, knowledgeDir: 'D:\\Projects\\Docs\\Bot' },
+        { id: 'b3', name: 'Invalid', config: baseConfig, knowledgeDir: 123 },
       ],
       chats: [],
       candidates: [],
     });
 
     expect(parsed?.bots).toEqual([
-      { id: 'b1', name: 'Unix', roleId: 'worker' },
-      { id: 'b2', name: 'Win', roleId: 'worker' },
-      { id: 'b3', name: 'Invalid', roleId: 'worker' },
+      { id: 'b1', name: 'Unix', config: baseConfig },
+      { id: 'b2', name: 'Win', config: baseConfig },
+      { id: 'b3', name: 'Invalid', config: baseConfig },
     ]);
     for (const bot of parsed?.bots ?? []) {
       expect('knowledgeDir' in bot).toBe(false);

@@ -518,7 +518,7 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     notFound: 'Bot not found',
     defaultRequiresGroups: 'Only a Bot allowed in group chats can be set as default',
     noWorkspace: 'Choose a workspace for this Bot first',
-    roleMissing: "This Bot's role was deleted; choose a role again",
+    deletedSessionReadOnly: 'This Bot has been deleted; the session is read-only',
     chatNotFound: 'Chat not found',
     groupSessionReadOnly:
       "This is a Bot group chat session; it only takes chat messages and can't be sent to from the desktop",
@@ -547,7 +547,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyBotGroupsDisabled:
       'Group chats are turned off for this Bot, so it cannot handle this message',
     replyBotNoWorkspace: 'This Bot currently has no available workspace; choose one for it first',
-    replyBotRoleMissing: "This Bot's role was deleted; choose a role again",
     replySelectBot: 'Please put a Bot name after @bot. Available: {names}',
     nameListSeparator: ', ',
     modelUnavailableFallback:

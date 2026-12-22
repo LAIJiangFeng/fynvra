@@ -4,7 +4,7 @@ import type { Role } from '../types';
 export const ORCHESTRATOR_ROLE_ID = 'orchestrator';
 /** 内置默认 worker 角色 id；派发时未指定角色就用它。 */
 export const WORKER_ROLE_ID = 'worker';
-/** 内置「小助理」角色 id；内置小助理 Bot 默认用它，引用的角色被删时也回退到它。 */
+/** 内置「小助理」角色 id；可作为新建 Bot 时的模板角色。 */
 export const ASSISTANT_ROLE_ID = 'assistant';
 
 /**

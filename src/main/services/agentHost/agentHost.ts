@@ -4,7 +4,6 @@ import { dirname, join } from 'node:path';
 import type { OrchestrationHost, WorkerHost } from '@fynvra/agent-runtime';
 import type {
   ApprovalMode,
-  BotModel,
   ContextRuntimeSnapshot,
   FynvraSessionEvent,
   FynvraSessionEventBody,
@@ -164,6 +163,8 @@ export interface AgentHostDeps {
     ensureForBot?(botId: string, name: string): Promise<Workspace>;
   };
   roles: RoleSource;
+  /** 按 Bot id 读取 Bot 自身独立配置对应的 Role 视图；缺省时不加载 */
+  botRoles?: { get(botId: string): Role | undefined | Promise<Role | undefined> };
   models: ModelResolver;
   /** 「设置 → 模型服务」的脱敏视图（不带 key）：model-options 的列表。缺省为空列表 */
   providers?: { list(): Promise<readonly ModelProviderView[]> };
@@ -362,14 +363,10 @@ export interface AgentHostService extends AgentHost {
     sessionId: string;
     roundId: number;
   }): Promise<IpcResult<{ suggestion: ReplySuggestion | null }>>;
-  /** 计算指定角色与可选 Bot 覆盖配置作为 Bot 运行时应使用的桌面模型、群模型与来源 */
-  botModelFor(input: {
-    roleId: string;
-    model?: BotModel;
-    group?: boolean;
-  }): Promise<IpcResult<BotModelInfo>>;
-  /** 用与建会话相同的解析器校验模型与思考档位是否可用（供 Bot 单独配置模型保存前确认） */
-  checkModel(model: BotModel): Promise<IpcResult<{ model: BotModel }>>;
+  /** 计算指定 Bot 运行时应使用的桌面模型、群模型与来源 */
+  botModelFor(input: { botId: string; group?: boolean }): Promise<IpcResult<BotModelInfo>>;
+  /** 标记指定 Bot 已加载的会话需要按最新配置重新加载（不打断运行中会话），并同步群会话审批档位 */
+  refreshBot(botId: string): Promise<void>;
   /**
    * 换会话的模型 / 思考档位：解析成功后更新记录（落 sessions.json），会话在 worker 里时发 set-model，
    * 下一次 prompt 起生效。运行中拒绝；解析失败返回可读错误，记录不变。
@@ -424,6 +421,8 @@ interface LiveSession {
   generation: number;
   /** spawn-session 已交给当前 worker 进程，且没有关闭 / 失败 */
   spawned: boolean;
+  /** 所属 Bot 配置已变更：下次空闲发起新回合时按最新配置重新 spawn */
+  botConfigStale?: boolean;
   /** worker 崩溃时它在 worker 里：重启后重新 spawn */
   respawn: boolean;
   /** 最近一次 spawn 的参数（含 API key，只在 Main 内存里），崩溃重启时原样重发 */
@@ -790,6 +789,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 会话不再在 worker 里：中止它进行中的 host 调用，作废待审批请求，丢弃建议 */
   function detach(sessionId: string, state: LiveSession): void {
     state.spawned = false;
+    state.botConfigStale = false;
     state.workerRelease = undefined;
     state.contextRuntime = undefined;
     state.contextRuntimeSeq = undefined;
@@ -859,8 +859,48 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     state.lastSettledSeq = 0;
     state.suggestedRound = 0;
     state.spec = spec;
+    state.botConfigStale = false;
     state.spawned = send({ type: 'spawn-session', identity: identityOf(sessionId, state), spec });
     return state.spawned;
+  }
+
+  /**
+   * 按会话解析对应的 Role：
+   * - Bot 会话优先读取 Bot 自己的独立配置（使历史会话自动切换为 Bot 独立配置）；
+   * - 已加载旧会话且 Bot 已被删除时，按 `stored.roleId` 回退角色表以继续旧会话，仍取不到则返回只读错误；
+   * - 新建会话或非 Bot 会话按对应来源校验，不跨源误用。
+   */
+  async function roleForSession(
+    target: Pick<StoredSession, 'roleId' | 'bot'>,
+    fallbackRoleOnDeletedBot: boolean
+  ): Promise<Result<{ role: Role }>> {
+    if (target.bot) {
+      let botRole: Role | undefined;
+      try {
+        botRole = await deps.botRoles?.get(target.bot.id);
+      } catch (error) {
+        return fail(errorMessage(error));
+      }
+      if (botRole) return { ok: true, role: botRole };
+      if (fallbackRoleOnDeletedBot) {
+        try {
+          const fallback = await deps.roles.get(target.roleId);
+          if (fallback) return { ok: true, role: fallback };
+        } catch (error) {
+          return fail(errorMessage(error));
+        }
+        return fail(translate('bots.deletedSessionReadOnly'));
+      }
+      return fail(translate('bots.notFound'));
+    }
+    let role: Role | undefined;
+    try {
+      role = await deps.roles.get(target.roleId);
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+    if (!role) return fail(translate('agent.roleNotFound', { id: target.roleId }));
+    return { ok: true, role };
   }
 
   async function buildSpec(
@@ -869,8 +909,9 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     try {
       const { profile } = stored;
       if (isLegacySessionProfile(profile)) return fail(translate('agent.legacyProfileReadOnly'));
-      const role = await deps.roles.get(stored.roleId);
-      if (!role) return fail(translate('agent.roleNotFound', { id: stored.roleId }));
+      const roleResult = await roleForSession(stored, true);
+      if (!roleResult.ok) return roleResult;
+      const { role } = roleResult;
       const resolved = await deps.models.resolve(stored.model ?? modelRefOf(role));
       if (!resolved.ok) return resolved;
       if (profile !== undefined && resolved.model.api === AGY_API_ID) {
@@ -1160,31 +1201,25 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   ): Promise<
     Result<{
       model: SessionModelRef;
-      source: BotModelSource;
       resolved: Extract<Awaited<ReturnType<ModelResolver['resolve']>>, { ok: true }>;
     }>
   > {
     const requested = explicit ?? modelRefOf(role);
-    const source: BotModelSource = requested ? 'role' : 'default';
     const resolved = await resolveChoice(requested);
     if (!resolved.ok) return resolved;
     return {
       ok: true,
       model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
-      source,
       resolved,
     };
   }
 
   /**
-   * 解析 Bot 的基础桌面模型：顺序 `bot.model` → `role.model` → 默认模型（`resolveDefault`）。
-   * 若 `bot.model` 解析失败（服务停用/删除或模型不可用），退回角色 → 默认，并附带 `warning` 说明，
+   * 解析 Bot 的基础桌面模型：顺序 `config.model`（即 Bot 配置里选择的模型）→ 默认模型（`resolveDefault`）。
+   * 若 `config.model` 解析失败（服务停用/删除或模型不可用），退回默认并附带 `warning` 说明，
    * 避免 Bot 因旧选择失效而建不出会话。
    */
-  async function resolveBotBaseModel(
-    role: Role,
-    botModel?: BotModel
-  ): Promise<
+  async function resolveBotBaseModel(role: Role): Promise<
     Result<{
       model: SessionModelRef;
       source: BotModelSource;
@@ -1192,49 +1227,54 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       warning?: string;
     }>
   > {
-    if (!botModel) return resolveRoleModel(role);
-    const botAttempt = await resolveChoice(botModel);
-    if (botAttempt.ok) {
+    const configured = modelRefOf(role);
+    if (!configured) {
+      const resolved = await resolveChoice(undefined);
+      if (!resolved.ok) return resolved;
       return {
         ok: true,
-        model: sessionModelOf(botAttempt.ref, botModel.thinking, botAttempt.model.fastMode),
-        source: 'bot',
-        resolved: botAttempt,
+        model: sessionModelOf(resolved.ref, undefined, resolved.model.fastMode),
+        source: 'default',
+        resolved,
       };
     }
-    const selected = (await findModelDisplayName(botModel)) ?? qualifiedModelId(botModel);
-    const roleAttempt = role.model ? await resolveRoleModel(role) : null;
-    const fallback = roleAttempt?.ok
-      ? roleAttempt
-      : await resolveChoice(undefined).then((resolved) =>
-          resolved.ok
-            ? {
-                ok: true as const,
-                model: sessionModelOf(resolved.ref, undefined, resolved.model.fastMode),
-                source: 'default' as const,
-                resolved,
-              }
-            : resolved
-        );
-    if (!fallback.ok) return fallback;
-    const actual = (await findModelDisplayName(fallback.model)) ?? qualifiedModelId(fallback.model);
+    const attempt = await resolveChoice(configured);
+    if (attempt.ok) {
+      return {
+        ok: true,
+        model: sessionModelOf(attempt.ref, configured.thinking, attempt.model.fastMode),
+        source: 'bot',
+        resolved: attempt,
+      };
+    }
+    const selected = (await findModelDisplayName(configured)) ?? qualifiedModelId(configured);
+    const fallbackResolved = await resolveChoice(undefined);
+    if (!fallbackResolved.ok) return fallbackResolved;
+    const fallbackModel = sessionModelOf(
+      fallbackResolved.ref,
+      undefined,
+      fallbackResolved.model.fastMode
+    );
+    const actual = (await findModelDisplayName(fallbackModel)) ?? qualifiedModelId(fallbackModel);
     return {
-      ...fallback,
+      ok: true,
+      model: fallbackModel,
+      source: 'default',
+      resolved: fallbackResolved,
       warning: translate('bots.modelUnavailableFallback', { selected, actual }),
     };
   }
 
   /**
    * 计算 Bot 应使用的桌面模型与群模型（规则唯一入口）：
-   * 桌面模型顺序为 `bot.model` → `role.model` → 默认；若为本机 CLI（agy / pi-ultra），
+   * 桌面模型顺序为 `config.model` → 默认；若为本机 CLI（agy / pi-ultra），
    * 群模型改为首个可用 API 模型并标记 groupFallback；group 为 true 且没有可用 API 模型时返回错误。
    */
   async function resolveBotModel(options: {
     role: Role;
-    botModel?: BotModel;
     group?: boolean;
   }): Promise<IpcResult<BotModelInfo>> {
-    const base = await resolveBotBaseModel(options.role, options.botModel);
+    const base = await resolveBotBaseModel(options.role);
     if (!base.ok) return base;
     const model = await toBotResolvedModel(base.model, base.model.thinking, base.model.fastMode);
     const warningPatch = base.warning ? { warning: base.warning } : {};
@@ -1272,34 +1312,47 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     };
   }
 
-  /** 计算指定角色与可选 Bot 覆盖模型作为 Bot 运行时应使用的模型、显示名、来源与回退信息 */
+  /** 计算指定 Bot 作为运行时应使用的桌面模型、群模型、来源与回退信息 */
   async function botModelFor(input: {
-    roleId: string;
-    model?: BotModel;
+    botId: string;
     group?: boolean;
   }): Promise<IpcResult<BotModelInfo>> {
     let role: Role | undefined;
     try {
-      role = await deps.roles.get(input.roleId);
+      role = await deps.botRoles?.get(input.botId);
     } catch (error) {
       return fail(errorMessage(error));
     }
-    if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
+    if (!role) return fail(translate('bots.notFound'));
     return resolveBotModel({
       role,
-      ...(input.model ? { botModel: input.model } : {}),
       group: input.group,
     });
   }
 
-  /** 校验 Bot 单独配置的模型与思考档位是否真实可用（复用 resolveChoice 口径） */
-  async function checkModel(model: BotModel): Promise<IpcResult<{ model: BotModel }>> {
-    const resolved = await resolveChoice(model);
-    if (!resolved.ok) return resolved;
-    return {
-      ok: true,
-      model: sessionModelOf(resolved.ref, model.thinking, resolved.model.fastMode),
-    };
+  /** Bot 配置变更后：把已加载会话标为过期（下次空闲发消息时重新加载），并同步群会话审批档位 */
+  async function refreshBot(botId: string): Promise<void> {
+    let botRole: Role | undefined;
+    try {
+      botRole = await deps.botRoles?.get(botId);
+    } catch {
+      botRole = undefined;
+    }
+    const touchedWorkspaces = new Set<string>();
+    for (const stored of deps.store.all()) {
+      if (stored.bot?.id !== botId) continue;
+      const state = live.get(stored.id);
+      if (state?.spawned) state.botConfigStale = true;
+      if (
+        stored.bot.chat !== undefined &&
+        botRole &&
+        stored.approvalMode !== botRole.approvalMode
+      ) {
+        deps.store.update(stored.id, { approvalMode: botRole.approvalMode });
+        touchedWorkspaces.add(stored.workspaceId);
+      }
+    }
+    for (const workspaceId of touchedWorkspaces) changed(workspaceId);
   }
 
   async function checkQuery(
@@ -1523,7 +1576,16 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     reload = false
   ): Promise<Result> {
     const state = liveOf(stored.id);
-    if (state.spawned && !reload) {
+    // 已加载但配置过期的 Bot 会话在空闲后发起新消息时按新配置重新 spawn；正在运行中则不打断
+    const botReload =
+      !reload &&
+      state.spawned &&
+      state.botConfigStale === true &&
+      !state.running &&
+      stored.status !== 'running' &&
+      stored.status !== 'waiting-approval' &&
+      state.recovery === undefined;
+    if (state.spawned && !reload && !botReload) {
       const generation = state.generation;
       const checked = await checkLiveChoice(state);
       if (!state.spawned || state.generation !== generation || !wanted()) {
@@ -1540,7 +1602,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     const current = deps.store.get(stored.id);
     if (!current) return fail(translate('common.sessionNotFound'));
     if (!wanted()) return fail('The session operation was cancelled.');
-    if (state.spawned && !reload) return { ok: true };
+    if (state.spawned && !reload && !state.botConfigStale) return { ok: true };
     // 构建 spec 的这段等待里用户可能切过计划模式：以记录的当前值为准
     // 先记引用：spawn 后的第一个 context_runtime 快照就要用它判断是否探测
     state.modelRef = built.ref;
@@ -2725,19 +2787,17 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     async create(input) {
       const workspace = deps.workspaces.get(input.workspaceId);
       if (!workspace) return fail(translate('common.workspaceNotFound'));
-      let role: Role | undefined;
-      try {
-        role = await deps.roles.get(input.roleId);
-      } catch (error) {
-        return fail(errorMessage(error));
-      }
-      if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
+      const roleResult = await roleForSession(
+        { roleId: input.roleId, ...(input.bot ? { bot: input.bot } : {}) },
+        false
+      );
+      if (!roleResult.ok) return roleResult;
+      const { role } = roleResult;
       // Bot 会话走与 botModelFor 相同的规则；带 bot.chat 的群会话固定用 groupModel，禁止建出本机 CLI 模型会话
       let model: SessionModelRef;
       if (input.bot) {
         const resolved = await resolveBotModel({
           role,
-          ...(input.model ? { botModel: input.model } : {}),
           group: input.bot.chat !== undefined,
         });
         if (!resolved.ok) return resolved;
@@ -2763,7 +2823,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         approvalMode: role.approvalMode,
         ...(input.title === undefined ? { autoTitle: true } : {}),
         ...(input.bot ? { bot: input.bot } : {}),
-        // 小助理的群会话：加护栏，审批档位仍取角色的
+        // Bot 的群会话：加护栏，审批档位取 Bot 配置的值
         ...(input.bot?.chat ? { profile: 'group' as const } : {}),
       };
       deps.store.put(stored);
@@ -2945,7 +3005,7 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         : fail(translate('agent.workerUnavailable'));
     },
     botModelFor,
-    checkModel,
+    refreshBot,
     setModel,
     modelOptions,
     checkThinking,

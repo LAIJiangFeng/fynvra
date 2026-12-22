@@ -31,7 +31,12 @@ import { getWorkspaceUiService, prepareWorkspaceWindowClose } from './ipc/worksp
 import { connectOrchestration } from './services/agentHost/connectOrchestration';
 import { installCoordinatorWake } from './services/agentHost/coordinatorWake';
 import { installSessionWatchdog } from './services/agentHost/watchdog';
-import { getBotScheduler, setBotScheduler, setBotService } from './services/bots/instance';
+import {
+  getBotScheduler,
+  getBotService,
+  setBotScheduler,
+  setBotService,
+} from './services/bots/instance';
 import { createBotScheduler } from './services/bots/scheduler';
 import { createBotService } from './services/bots/service';
 import { createBotStore } from './services/bots/store';
@@ -239,7 +244,10 @@ if (!app.requestSingleInstanceLock()) {
           worktreesRoot,
         });
       // Bot：桌面会话，以及连接器插件交来的群消息（按点名或默认 Bot 路由）
-      const botStore = createBotStore({ filePath: join(app.getPath('userData'), 'bots.json') });
+      const botStore = createBotStore({
+        filePath: join(app.getPath('userData'), 'bots.json'),
+        roles: getRoleStore(),
+      });
       const workspaceService = getWorkspaceService();
       const emitToPlugin = (pluginId: string, event: string, payload: unknown) =>
         getAppPluginRuntime().emit(pluginId, event, payload);
@@ -291,9 +299,16 @@ if (!app.requestSingleInstanceLock()) {
       installSessionWatchdog({
         agentHost,
         preferences: () => watchdogPreferencesOf(getSettingsFile().read().preferences),
-        isOrchestrator: async (session) =>
-          session.roleId === ORCHESTRATOR_ROLE_ID ||
-          (await getRoleStore().get(session.roleId))?.tools === 'orchestrator',
+        isOrchestrator: async (session) => {
+          if (session.bot) {
+            const botRole = await getBotService()?.roleOf(session.bot.id);
+            if (botRole) return botRole.tools === 'orchestrator';
+          }
+          return (
+            session.roleId === ORCHESTRATOR_ROLE_ID ||
+            (await getRoleStore().get(session.roleId))?.tools === 'orchestrator'
+          );
+        },
       });
       await systemProxyReady;
       await botService
