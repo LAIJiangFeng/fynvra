@@ -24,6 +24,7 @@ import {
   type ApprovalRequestFn,
   approvalKindOf,
   describeToolCall,
+  GROUP_SAFETY_PROMPT,
 } from '@fynvra/agent-runtime';
 import type { ApprovalMode } from '@fynvra/core';
 import { AGY_API_ID, AGY_MCP_SERVER_NAME } from '@shared/agy/constants';
@@ -57,6 +58,7 @@ import type {
 } from '@shared/agy/types';
 import { errorMessage } from '@shared/guards';
 import type { SpawnSessionSpec } from '@shared/types/agent';
+import { ensureAgyGroupEnvironment } from './groupConfig';
 import { type HostMcpCallResult, type HostMcpRegistration, registerHostMcpRoute } from './hostMcp';
 import { resolveAgyContextTokens } from './protocol';
 import { closeAgySession, getOrOpenAgySession } from './registry';
@@ -172,9 +174,11 @@ function appendSkillsList(skills: readonly Skill[]): AgyAppendSkill[] {
  */
 export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBridgeAttachment {
   const { session, sessionId, agentDir, spec } = options;
+  const isGroup = spec.profile === 'group';
   const sessionStore = createAgySessionStore(agentDir);
   const appendSkills = appendSkillsList(options.skills);
-  const allowedReadRoots = agySkillReadRoots(appendSkills);
+  // 群会话禁止 `fs/read_text_file` 越过空工作目录读取工作区、技能或附件，一律走 Fynvra `mcp_fynvra_read`。
+  const allowedReadRoots = isGroup ? [] : agySkillReadRoots(appendSkills);
   const specCompactionEnabled = spec.compactionStrategy === 'native';
 
   let mcpRoute: HostMcpRegistration | undefined;
@@ -256,7 +260,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   }
 
   const exposableTools = (): SessionAgentTool[] =>
-    session.agent.state.tools.filter((tool) => isExposedToAgy(tool.name));
+    session.agent.state.tools.filter((tool) => isExposedToAgy(tool.name, { group: isGroup }));
 
   const currentHostToolSet = () => {
     const tools: ExposableTool[] = exposableTools().map((tool) => ({
@@ -264,7 +268,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
       description: tool.description,
       parameters: tool.parameters,
     }));
-    return agyHostTools(tools);
+    return agyHostTools(tools, undefined, { group: isGroup });
   };
 
   const recordTrackerOrder = (id: string) => {
@@ -297,7 +301,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
       targetArgs = parsed.arguments;
     }
 
-    if (!isExposedToAgy(targetName)) {
+    if (!isExposedToAgy(targetName, { group: isGroup })) {
       return {
         content: [
           { type: 'text', text: `Tool "${targetName}" is not exposed through Fynvra MCP.` },
@@ -462,6 +466,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
       request,
       roleTools: spec.role.tools,
       isWorker: spec.worker,
+      isGroup,
       approvalMode: options.getApprovalMode(),
       planMode: options.getPlanMode(),
       confirmDangerousActions: options.getConfirmDangerousActions(),
@@ -472,6 +477,9 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
     });
     if (decision.kind === 'selected') {
       return { outcome: 'selected', optionId: decision.optionId };
+    }
+    if (decision.kind === 'cancelled') {
+      return { outcome: 'cancelled' };
     }
 
     const rawName = request.toolCall.name ?? request.toolCall.title ?? 'tool';
@@ -514,11 +522,14 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
   const getAgySession = async (systemAppendText: string): Promise<AgySession> => {
     const route = await ensureHostMcpRoute();
     const { binaryPath } = getAgyWorkerConfig();
-    const agySession = await getOrOpenAgySession(sessionId, spec.cwd, () =>
+    const groupEnv = isGroup ? ensureAgyGroupEnvironment(agentDir, sessionId) : undefined;
+    const agyCwd = groupEnv ? groupEnv.workspaceDir : spec.cwd;
+    const agySession = await getOrOpenAgySession(sessionId, agyCwd, () =>
       openAgySession({
         fynvraSessionId: sessionId,
-        cwd: spec.cwd,
+        cwd: agyCwd,
         binaryPath,
+        ...(groupEnv ? { geminiDir: groupEnv.geminiDir, appDataDir: groupEnv.appDataDir } : {}),
         networkProxy: spec.networkProxy,
         mcpServers: [
           {
@@ -648,8 +659,21 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
           .map(getSystemMessageText)
           .filter(Boolean);
         const rawSystemPrompt =
-          systemTexts.length > 0 ? systemTexts.join('\n\n') : session.systemPrompt;
-        const systemAppend = fynvraSystemAppend(rawSystemPrompt, appendSkills);
+          systemTexts.length > 0 ? systemTexts.join('\n\n') : (session.systemPrompt ?? '');
+        const eagerToolNames = currentHostToolSet().eager.map((t) => t.name);
+        const systemAppend = fynvraSystemAppend(
+          rawSystemPrompt,
+          appendSkills,
+          isGroup
+            ? {
+                group: {
+                  cwd: spec.cwd,
+                  exposedTools: eagerToolNames,
+                  safetyPrompt: GROUP_SAFETY_PROMPT,
+                },
+              }
+            : undefined
+        );
 
         const agySession = await getAgySession(systemAppend);
         await agySession.alignSession({
@@ -675,7 +699,8 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
           modelLabel: model.name || model.id,
           roleTools: spec.role.tools,
           isWorker: spec.worker,
-          fynvraTools: currentHostToolSet().eager.map((t) => t.name),
+          isGroup,
+          fynvraTools: eagerToolNames,
           ...(inlineSystemAppend ? { systemAppend } : {}),
         });
 
@@ -787,6 +812,7 @@ export function attachAgyBridgeToSession(options: AttachAgyBridgeOptions): AgyBr
             modelLabel: model.name || model.id,
             roleTools: spec.role.tools,
             isWorker: spec.worker,
+            isGroup,
             fynvraTools: currentHostToolSet().eager.map((t) => t.name),
             ...(resetFlags.inlineSystemAppend ? { systemAppend } : {}),
           });

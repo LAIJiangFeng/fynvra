@@ -6,6 +6,7 @@ import type { AgyPermissionOption, AgyPermissionRequest } from './types';
 
 export type AgyPermissionDecision =
   | { kind: 'selected'; optionId: string }
+  | { kind: 'cancelled' }
   | { kind: 'ask'; protectedAction?: string };
 
 export type AgyUserPermissionChoice = 'allow' | 'allowSession' | 'deny' | 'cancel';
@@ -537,6 +538,7 @@ export function decideAgyPermission(input: {
   request: AgyPermissionRequest;
   roleTools: ToolPolicy;
   isWorker: boolean;
+  isGroup?: boolean;
   approvalMode: ApprovalMode;
   planMode: boolean;
   confirmDangerousActions: boolean;
@@ -548,6 +550,15 @@ export function decideAgyPermission(input: {
   if (own && input.ownMcpTools?.includes(own)) {
     const allow = selectAllow(request.options, false);
     if (allow) return { kind: 'selected', optionId: allow };
+    if (input.isGroup) return { kind: 'cancelled' };
+  }
+
+  // 群会话除 Fynvra 自有 Host MCP 工具外，所有原生工具请求一律自动拒绝（无 reject 选项时回 cancelled，绝不弹窗询问）
+  if (input.isGroup) {
+    const response = selectReject(request.options);
+    return response.outcome === 'selected'
+      ? { kind: 'selected', optionId: response.optionId }
+      : { kind: 'cancelled' };
   }
 
   // 一律拒绝 agy 原生 ask_question：Fynvra 无原生交互控件，且调用后会话会被锁定并拒收后续图片附件

@@ -25,8 +25,9 @@ function fynvraToolsInstructions(input: {
   tools: readonly string[];
   roleTools: ToolPolicy;
   isWorker: boolean;
+  isGroup?: boolean;
 }): string | undefined {
-  const { tools, roleTools, isWorker } = input;
+  const { tools, roleTools, isWorker, isGroup } = input;
   if (tools.length === 0 && roleTools === 'all' && !isWorker) return undefined;
   const has = (name: string) => tools.includes(name);
   const listed = tools.filter((name) => name !== FYNVRA_TOOL_SEARCH && name !== FYNVRA_TOOL_CALL);
@@ -42,9 +43,13 @@ function fynvraToolsInstructions(input: {
     );
   }
   if (roleTools === 'orchestrator') {
-    const gitAccess = has('git')
-      ? `${mcpName('git')} or native \`git\` shell commands`
-      : 'native `git` shell commands';
+    const gitAccess = isGroup
+      ? has('git')
+        ? `${mcpName('git')} (native shell commands are disabled in group sessions)`
+        : 'none (native shell commands are disabled in group sessions)'
+      : has('git')
+        ? `${mcpName('git')} or native \`git\` shell commands`
+        : 'native `git` shell commands';
     lines.push(
       `- CRITICAL: You are a Fynvra Orchestrator (${mcpName('dispatch_task')}). Do NOT edit workspace code files directly, run non-git build/dev shell commands, or call your native \`invoke_subagent\`, \`manage_subagents\`, or \`swarm\` tools. Always delegate code implementation and checks through ${mcpName('dispatch_task')} so Fynvra creates isolated git worktrees. However, you MAY run \`git\` commands directly in the main workspace (via ${gitAccess}, e.g. \`git status\`, \`git add\`, \`git commit\`, \`git mv\`, \`git stash\`, \`git push\`) to inspect status, perform git operations requested by the user, or, when the user asks, commit or stash uncommitted main-workspace changes so ${mcpName('merge_worktree')} can merge (do not make unrequested commits, and never force-push).`
     );
@@ -223,6 +228,7 @@ function buildPrefixSections(input: {
   includePriorHistory?: boolean;
   roleTools: ToolPolicy;
   isWorker: boolean;
+  isGroup?: boolean;
   fynvraTools?: readonly string[];
   systemAppend?: string;
 }): string[] {
@@ -234,6 +240,7 @@ function buildPrefixSections(input: {
         tools: input.fynvraTools ?? [],
         roleTools: input.roleTools,
         isWorker: input.isWorker,
+        isGroup: input.isGroup,
       }),
       input.systemAppend?.trim(),
     ]
@@ -257,6 +264,7 @@ export function buildAgyPrompt(input: {
   modelLabel: string;
   roleTools: ToolPolicy;
   isWorker: boolean;
+  isGroup?: boolean;
   fynvraTools?: readonly string[];
   systemAppend?: string;
 }): AgyPromptContentBlock[] {

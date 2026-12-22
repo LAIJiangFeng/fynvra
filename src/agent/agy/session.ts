@@ -34,7 +34,7 @@ import type {
 import { asRecord, errorMessage } from '@shared/guards';
 import type { ResolvedNetworkProxy } from '@shared/networkProxy';
 import { AgyRpcError, createAgyRpcConnection } from './connection';
-import { agyChildEnv, resolveAgyBinary } from './launch';
+import { agyChildEnv, agyCommandArgs, resolveAgyBinary } from './launch';
 import { startAgyProcess } from './process';
 import {
   agyTurnUsage,
@@ -57,6 +57,10 @@ export interface OpenAgySessionOptions {
   fynvraSessionId: string;
   cwd: string;
   binaryPath?: string;
+  /** 群会话隔离的 `--gemini-dir` 根目录 */
+  geminiDir?: string;
+  /** 群会话隔离的 `--app-data-dir` 子目录名 */
+  appDataDir?: string;
   networkProxy?: ResolvedNetworkProxy;
   mcpServers: AgyMcpServerSpec[];
   systemAppend?: string;
@@ -154,6 +158,10 @@ export async function openAgySession(options: OpenAgySessionOptions): Promise<Ag
     binaryPath: binary.path,
     cwd: options.cwd,
     env: agyChildEnv(options.networkProxy),
+    args: agyCommandArgs({
+      ...(options.geminiDir ? { geminiDir: options.geminiDir } : {}),
+      ...(options.appDataDir ? { appDataDir: options.appDataDir } : {}),
+    }),
   });
   const conn = createAgyRpcConnection(proc.stdout, proc.stdin);
 

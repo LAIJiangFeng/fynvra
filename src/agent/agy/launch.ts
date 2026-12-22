@@ -45,8 +45,15 @@ export function resolveAgyBinary(
   return { source: 'none' };
 }
 
-export function agyCommandArgs(): string[] {
-  return ['acp', '--disable-telemetry', '--include-default-customizations=false'];
+export function agyCommandArgs(options?: { geminiDir?: string; appDataDir?: string }): string[] {
+  const args = ['acp', '--disable-telemetry', '--include-default-customizations=false'];
+  if (options?.geminiDir) {
+    args.push('--gemini-dir', options.geminiDir);
+  }
+  if (options?.appDataDir) {
+    args.push('--app-data-dir', options.appDataDir);
+  }
+  return args;
 }
 
 export function agyChildEnv(
