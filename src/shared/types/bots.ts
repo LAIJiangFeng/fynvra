@@ -36,15 +36,11 @@ export interface BotResolvedModel {
 
 /** `bots:model-info` 返回的模型信息（不含密钥） */
 export interface BotModelInfo {
-  /** 桌面会话使用的模型 */
+  /** Bot 当前使用的模型（桌面与群会话一致） */
   model: BotResolvedModel;
   source: BotModelSource;
-  /** Bot 单独选的模型不可用、已退回角色或默认模型时的提示 */
+  /** Bot 单独选的模型不可用、已退回默认模型时的提示 */
   warning?: string;
-  /** 群会话使用的模型（普通 API 模型时与 model 相同；本机 CLI 时回退到第一个可用 API 模型） */
-  groupModel?: BotResolvedModel;
-  /** 群会话因禁用本机 CLI 而改用 API 模型时为 true */
-  groupFallback?: boolean;
 }
 
 /** 连接器经 bots.status 上报的错误文本上限 */

@@ -1,5 +1,6 @@
+import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
-import { cleanLabel, formatChatMessage } from './prompt';
+import { cleanLabel, formatChatMessage, truncateChatPrompt } from './prompt';
 
 /** 任务书点名的控制字符与双向控制符，外加换行类字符 */
 const UNSAFE = [
@@ -50,5 +51,12 @@ describe('群名与发送者标签', () => {
     expect(
       text.split(/\r\n|[\n\r\u0085\u2028\u2029]/).filter((line) => line.startsWith('['))
     ).toEqual([expect.stringMatching(/^\["反馈群 /)]);
+  });
+
+  it('超长群消息截断到上限内并标明已截断；短的原样保留', () => {
+    expect(truncateChatPrompt('hi')).toBe('hi');
+    const long = truncateChatPrompt('x'.repeat(COMPLETE_TEXT_PROMPT_MAX + 10));
+    expect(long.length).toBeLessThanOrEqual(COMPLETE_TEXT_PROMPT_MAX);
+    expect(long).toContain('truncated');
   });
 });

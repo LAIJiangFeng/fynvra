@@ -478,8 +478,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     signedOut: 'agy is not signed in; run agy in a terminal to log in, then detect again',
     modelsEmpty: 'No agy models detected yet; run Detect in Settings → Providers',
     modelMissing: 'agy does not provide model {model}',
-    profileForbidden:
-      'Group chat sessions cannot use local agy CLI; select an API provider instead',
     pickBinary: 'Choose agy executable',
     executableFilter: 'Executable',
     invalidBinary: 'The selected file is not a valid regular executable file',
@@ -500,8 +498,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     modelsEmpty:
       'Google AI Ultra (Pi CLI) is not signed in yet; check status in Settings → Providers',
     modelMissing: 'Google AI Ultra (Pi CLI) does not provide model {model}',
-    profileForbidden:
-      'Group chat sessions cannot use local Google AI Ultra (Pi CLI); select an API provider instead',
     pickBinary: 'Choose pi executable',
     executableFilter: 'Executable',
     invalidBinary: 'The selected file is not a valid regular executable file',
@@ -527,8 +523,6 @@ export const mainEn: MessagesShape<typeof mainZhCN> = {
     replyFailed: 'Sorry, this message could not be handled. Please try again later.',
     replyBlocked: 'The reply may contain a secret and was blocked.',
     replyNoContent: 'Sorry, this message has no readable content.',
-    replyViolation: "Sorry, I can't help with that request here.",
-    replyUnavailable: 'Unable to handle this right now. Please try again later.',
     statusErrorHidden: 'Connection error (details hidden because secrets could not be checked)',
     workDirChangeFailed: 'Failed to change working folder: {error}',
     workDirInvalidPath: 'Invalid working folder path',
