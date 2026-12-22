@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { type OrchestrationHost, piModelSelection, type WorkerHost } from '@fynvra/agent-runtime';
 import {
   BUILTIN_ROLES,
+  botAsRole,
+  botConfigFromRole,
+  defaultBotConfig,
   getBuiltinRole,
   JsonFileRoleStore,
   type Role,
@@ -485,6 +488,27 @@ function setup(overrides: Partial<AgentHostDeps> = {}) {
   const broadcasts: unknown[][] = [];
   const store = createSessionStore({ filePath: join(dir, 'sessions.json') });
   let ids = 0;
+  const fallbackBotRoles = new Map<string, Role>([
+    [
+      'assistant',
+      botAsRole({
+        id: 'assistant',
+        name: 'Assistant',
+        config: botConfigFromRole(getBuiltinRole('assistant') ?? tester),
+      }),
+    ],
+    [
+      'b1',
+      botAsRole({
+        id: 'b1',
+        name: 'b1',
+        config: botConfigFromRole(getBuiltinRole('worker') ?? tester),
+      }),
+    ],
+  ]);
+  let dynamicBotRoles: AgentHostDeps['botRoles'] = {
+    get: (id) => fallbackBotRoles.get(id),
+  };
   const host = createAgentHost({
     fork: () => {
       const child = new FakeProcess();
@@ -497,6 +521,9 @@ function setup(overrides: Partial<AgentHostDeps> = {}) {
     roles: {
       get: async (id) => getBuiltinRole(id) ?? (id === tester.id ? tester : undefined),
       list: async () => [...BUILTIN_ROLES, tester],
+    },
+    botRoles: {
+      get: (id) => dynamicBotRoles?.get(id),
     },
     models: modelsOf([anthropic]),
     broadcast: (...args) => broadcasts.push(args),
@@ -518,7 +545,22 @@ function setup(overrides: Partial<AgentHostDeps> = {}) {
       .map(([envelope]) => envelope as SessionEventEnvelope)
       .filter((envelope) => envelope.sessionId === sessionId)
       .map((envelope) => envelope.event);
-  return { host, dir, store, workspace, processes, worker, sent, pushed, events, broadcasts };
+  const setBotRoles = (resolver: AgentHostDeps['botRoles']) => {
+    dynamicBotRoles = resolver;
+  };
+  return {
+    host,
+    dir,
+    store,
+    workspace,
+    processes,
+    worker,
+    sent,
+    pushed,
+    events,
+    broadcasts,
+    setBotRoles,
+  };
 }
 
 async function createSession(env: ReturnType<typeof setup>, roleId = 'worker') {
@@ -3339,11 +3381,31 @@ describe('createAgentHost model choice', () => {
   });
 
   it('botModelFor 与 create 选用一致的模型并带显示名与来源；Bot 会话创建和切模型都不写 lastModels，普通会话照旧写', async () => {
-    const env = modelEnv();
+    const botMap = new Map<string, Role>([
+      [
+        'bot-arch',
+        botAsRole({
+          id: 'bot-arch',
+          name: 'Bot Arch',
+          config: botConfigFromRole(architect),
+        }),
+      ],
+      [
+        'bot-group',
+        botAsRole({
+          id: 'bot-group',
+          name: 'Bot Group',
+          config: defaultBotConfig(),
+        }),
+      ],
+    ]);
+    const env = modelEnv({
+      botRoles: { get: async (id) => botMap.get(id) },
+    });
 
-    // 1. 角色配了模型（architect: anthropic/claude-haiku-5-5, thinking: off）→ source 为 'role'
-    const roleModel = await env.host.botModelFor({ roleId: 'architect' });
-    expect(roleModel).toEqual({
+    // 1. Bot 配了模型（anthropic/claude-haiku-5-5, thinking: off）→ source 为 'bot'
+    const botConfiguredModel = await env.host.botModelFor({ botId: 'bot-arch' });
+    expect(botConfiguredModel).toEqual({
       ok: true,
       model: {
         providerId: 'anthropic',
@@ -3351,7 +3413,7 @@ describe('createAgentHost model choice', () => {
         modelName: 'Claude Haiku 5.5',
         thinking: 'off',
       },
-      source: 'role',
+      source: 'bot',
       groupModel: {
         providerId: 'anthropic',
         modelId: 'claude-haiku-5-5',
@@ -3359,22 +3421,23 @@ describe('createAgentHost model choice', () => {
         thinking: 'off',
       },
     });
-    const botFromRole = await env.host.create({
+    const botFromConfig = await env.host.create({
       workspaceId: 'ws-1',
-      roleId: 'architect',
+      roleId: 'bot-arch',
       bot: { id: 'bot-arch' },
     });
-    if (!botFromRole.ok) throw new Error(botFromRole.error);
-    expect(botFromRole.session.model).toEqual({
+    if (!botFromConfig.ok) throw new Error(botFromConfig.error);
+    expect(botFromConfig.session.model).toEqual({
       providerId: 'anthropic',
       modelId: 'claude-haiku-5-5',
       thinking: 'off',
     });
+    expect(botFromConfig.session.roleId).toBe('bot-arch');
     // Bot 会话创建不写 lastModels
     expect(env.remembered).toEqual([]);
 
-    // 2. 角色没配模型（worker）→ 回落到第一个可用服务模型，source 为 'default'
-    const defaultModel = await env.host.botModelFor({ roleId: 'worker' });
+    // 2. Bot 没配模型 → 回落到第一个可用服务模型，source 为 'default'
+    const defaultModel = await env.host.botModelFor({ botId: 'bot-group' });
     expect(defaultModel).toEqual({
       ok: true,
       model: {
@@ -3391,7 +3454,7 @@ describe('createAgentHost model choice', () => {
     });
     const botFromDefault = await env.host.create({
       workspaceId: 'ws-1',
-      roleId: 'worker',
+      roleId: 'bot-group',
       bot: { id: 'bot-group', chat: { pluginId: 'p', chatId: 'g1' } },
     });
     if (!botFromDefault.ok) throw new Error(botFromDefault.error);
@@ -3404,7 +3467,7 @@ describe('createAgentHost model choice', () => {
     // 3. Bot 会话切模型（桌面与群会话）也不写 lastModels
     expect(
       await env.host.setModel({
-        sessionId: botFromRole.session.id,
+        sessionId: botFromConfig.session.id,
         model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
       })
     ).toMatchObject({ ok: true });
@@ -3433,25 +3496,18 @@ describe('createAgentHost model choice', () => {
       ['ws-1', { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' }],
     ]);
 
-    // 5. 角色配置的模型服务不可用时返回可读错误
-    const brokenRole: Role = {
-      ...tester,
-      id: 'broken-role',
-      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
-    };
-    const brokenEnv = modelEnv({
-      roles: {
-        get: async (id) => (id === brokenRole.id ? brokenRole : getBuiltinRole(id)),
-        list: async () => [...BUILTIN_ROLES, brokenRole],
-      },
+    // 5. 连默认模型都没有时返回可读错误
+    const noModelsEnv = modelEnv({
+      models: modelsOf([]),
+      botRoles: { get: async (id) => botMap.get(id) },
     });
-    expect(await brokenEnv.host.botModelFor({ roleId: 'broken-role' })).toEqual({
+    expect(await noModelsEnv.host.botModelFor({ botId: 'bot-arch' })).toMatchObject({
       ok: false,
-      error: expect.stringContaining('Old'),
+      error: expect.any(String),
     });
   });
 
-  it('角色配本机 CLI（agy / Pi Ultra）时：groupModel 改用首个可用 API 模型且带 groupFallback，带 bot.chat 的 create 绝不建出 CLI 群会话', async () => {
+  it('Bot 配本机 CLI（agy / Pi Ultra）时：groupModel 改用首个可用 API 模型且带 groupFallback，带 bot.chat 的 create 绝不建出 CLI 群会话', async () => {
     const agyModels: AgyModelEntry[] = [
       {
         id: 'gemini-4-neon',
@@ -3468,16 +3524,22 @@ describe('createAgentHost model choice', () => {
         defaultThinking: 'medium',
       },
     ];
-    const agyRole: Role = {
-      ...tester,
-      id: 'agy-role',
-      model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
-    };
-    const piRole: Role = {
-      ...tester,
-      id: 'pi-role',
-      model: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon', thinking: 'medium' },
-    };
+    const agyBot: Role = botAsRole({
+      id: 'agy-bot',
+      name: 'AGY Bot',
+      config: {
+        ...defaultBotConfig(),
+        model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
+      },
+    });
+    const piBot: Role = botAsRole({
+      id: 'pi-bot',
+      name: 'Pi Bot',
+      config: {
+        ...defaultBotConfig(),
+        model: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon', thinking: 'medium' },
+      },
+    });
     let providers: StoredProvider[] = [disabled, anthropic, openai];
     const agySource = { enabled: () => true, offeredModels: () => agyModels };
     const piSource = { enabled: () => true, offeredModels: () => piUltraModels };
@@ -3491,14 +3553,13 @@ describe('createAgentHost model choice', () => {
       providers: { list: async () => providers.map(toProviderView) },
       agy: { ...agySource, binaryPath: () => 'agy' },
       piUltra: { ...piSource, binaryPath: () => 'pi' },
-      roles: {
-        get: async (id) => [agyRole, piRole].find((role) => role.id === id) ?? getBuiltinRole(id),
-        list: async () => [...BUILTIN_ROLES, agyRole, piRole],
+      botRoles: {
+        get: async (id) => [agyBot, piBot].find((bot) => bot.id === id),
       },
     });
 
-    // 1. agy 角色：桌面 model 仍为 agy-cli，groupModel 回退到第一个可用 API 模型（anthropic）
-    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: true })).toEqual({
+    // 1. agy Bot：桌面 model 仍为 agy-cli，groupModel 回退到第一个可用 API 模型（anthropic）
+    expect(await cliEnv.host.botModelFor({ botId: 'agy-bot', group: true })).toEqual({
       ok: true,
       model: {
         providerId: 'agy-cli',
@@ -3506,7 +3567,7 @@ describe('createAgentHost model choice', () => {
         modelName: 'Gemini 4 Neon',
         thinking: 'high',
       },
-      source: 'role',
+      source: 'bot',
       groupModel: {
         providerId: 'anthropic',
         modelId: 'claude-sonnet-5-5',
@@ -3515,8 +3576,8 @@ describe('createAgentHost model choice', () => {
       groupFallback: true,
     });
 
-    // 2. Pi Ultra 角色同样回退到 API 模型
-    expect(await cliEnv.host.botModelFor({ roleId: 'pi-role', group: true })).toEqual({
+    // 2. Pi Ultra Bot 同样回退到 API 模型
+    expect(await cliEnv.host.botModelFor({ botId: 'pi-bot', group: true })).toEqual({
       ok: true,
       model: {
         providerId: 'pi-google-ai-ultra',
@@ -3524,7 +3585,7 @@ describe('createAgentHost model choice', () => {
         modelName: 'Gemini 4 Carbon',
         thinking: 'medium',
       },
-      source: 'role',
+      source: 'bot',
       groupModel: {
         providerId: 'anthropic',
         modelId: 'claude-sonnet-5-5',
@@ -3536,8 +3597,8 @@ describe('createAgentHost model choice', () => {
     // 3. 桌面 Bot 会话照常使用 agy；带 bot.chat 的群会话必须使用 API 模型，绝不会建出 CLI 会话
     const desk = await cliEnv.host.create({
       workspaceId: 'ws-1',
-      roleId: 'agy-role',
-      bot: { id: 'b-desk' },
+      roleId: 'agy-bot',
+      bot: { id: 'agy-bot' },
     });
     expect(desk.ok && desk.session.model).toEqual({
       providerId: 'agy-cli',
@@ -3547,89 +3608,81 @@ describe('createAgentHost model choice', () => {
 
     const grpFromAgy = await cliEnv.host.create({
       workspaceId: 'ws-1',
-      roleId: 'agy-role',
-      bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g1' } },
+      roleId: 'agy-bot',
+      bot: { id: 'agy-bot', chat: { pluginId: 'p', chatId: 'g1' } },
     });
     expect(grpFromAgy.ok && grpFromAgy.session.model).toEqual({
       providerId: 'anthropic',
       modelId: 'claude-sonnet-5-5',
     });
 
-    const grpFromExplicitPi = await cliEnv.host.create({
+    const grpFromPi = await cliEnv.host.create({
       workspaceId: 'ws-1',
-      roleId: 'worker',
-      model: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon', thinking: 'low' },
-      bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g2' } },
+      roleId: 'pi-bot',
+      bot: { id: 'pi-bot', chat: { pluginId: 'p', chatId: 'g2' } },
     });
-    expect(grpFromExplicitPi.ok && grpFromExplicitPi.session.model).toEqual({
+    expect(grpFromPi.ok && grpFromPi.session.model).toEqual({
       providerId: 'anthropic',
       modelId: 'claude-sonnet-5-5',
     });
 
     // 4. 一个 API 模型都没有时：group: true 与带 bot.chat 的 create 返回错误，非群聊桌面仍可用
     providers = [disabled, keyless];
-    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: true })).toMatchObject({
+    expect(await cliEnv.host.botModelFor({ botId: 'agy-bot', group: true })).toMatchObject({
       ok: false,
     });
     expect(
       await cliEnv.host.create({
         workspaceId: 'ws-1',
-        roleId: 'agy-role',
-        bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g3' } },
+        roleId: 'agy-bot',
+        bot: { id: 'agy-bot', chat: { pluginId: 'p', chatId: 'g3' } },
       })
     ).toMatchObject({ ok: false });
-    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: false })).toMatchObject({
+    expect(await cliEnv.host.botModelFor({ botId: 'agy-bot', group: false })).toMatchObject({
       ok: true,
       model: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
     });
-
-    // 5. Bot 单独选本机 CLI 时，即使角色本身不是 CLI，groupModel 仍改用 API 模型并带 groupFallback
-    providers = [disabled, anthropic, openai];
-    expect(
-      await cliEnv.host.botModelFor({
-        roleId: 'worker',
-        model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
-        group: true,
-      })
-    ).toEqual({
-      ok: true,
-      model: {
-        providerId: 'agy-cli',
-        modelId: 'gemini-4-neon',
-        modelName: 'Gemini 4 Neon',
-        thinking: 'high',
-      },
-      source: 'bot',
-      groupModel: {
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet-5-5',
-        modelName: 'Claude Sonnet 5.5',
-      },
-      groupFallback: true,
-    });
   });
 
-  it('botModelFor 优先级为 bot.model > 角色 > 默认；bot.model 不可用时退回并带 warning；checkModel 按相同口径校验', async () => {
-    const brokenRole: Role = {
-      ...tester,
-      id: 'broken-role',
-      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
-    };
+  it('botModelFor 两级规则（config.model → 默认）：所选模型不可用时退回默认并带 warning', async () => {
+    const bots = new Map<string, Role>([
+      [
+        'bot-custom',
+        botAsRole({
+          id: 'bot-custom',
+          name: 'Custom Model Bot',
+          config: {
+            ...defaultBotConfig(),
+            model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
+          },
+        }),
+      ],
+      [
+        'bot-broken',
+        botAsRole({
+          id: 'bot-broken',
+          name: 'Broken Model Bot',
+          config: {
+            ...defaultBotConfig(),
+            model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
+          },
+        }),
+      ],
+      [
+        'bot-blank',
+        botAsRole({
+          id: 'bot-blank',
+          name: 'Blank Bot',
+          config: defaultBotConfig(),
+        }),
+      ],
+    ]);
     const env = modelEnv({
-      roles: {
-        get: async (id) =>
-          getBuiltinRole(id) ?? [tester, architect, brokenRole].find((role) => role.id === id),
-        list: async () => [...BUILTIN_ROLES, tester, architect, brokenRole],
-      },
+      botRoles: { get: async (id) => bots.get(id) },
     });
 
-    // 1. bot.model 覆盖角色模型，source 为 'bot'
-    expect(
-      await env.host.botModelFor({
-        roleId: 'architect',
-        model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'low' },
-      })
-    ).toEqual({
+    // 1. config.model 有效，source 为 'bot'
+    expect(await env.host.botModelFor({ botId: 'bot-custom' })).toEqual({
       ok: true,
       model: {
         providerId: 'openai',
@@ -3646,28 +3699,8 @@ describe('createAgentHost model choice', () => {
       },
     });
 
-    // 2. bot.model 停用/不存在时：退回角色模型并带 warning
-    const fallbackToRole = await env.host.botModelFor({
-      roleId: 'architect',
-      model: { providerId: 'old-openai', modelId: 'gpt-5.5' },
-    });
-    expect(fallbackToRole).toMatchObject({
-      ok: true,
-      model: {
-        providerId: 'anthropic',
-        modelId: 'claude-haiku-5-5',
-        modelName: 'Claude Haiku 5.5',
-        thinking: 'off',
-      },
-      source: 'role',
-    });
-    expect(fallbackToRole.ok && fallbackToRole.warning).toContain('Claude Haiku 5.5');
-
-    // 3. 角色也没模型或角色模型也坏了：继续退回默认模型并带 warning，不阻断 Bot 建会话
-    const fallbackToDefault = await env.host.botModelFor({
-      roleId: 'broken-role',
-      model: { providerId: 'missing', modelId: 'deleted-model' },
-    });
+    // 2. config.model 停用/不存在时：退回默认模型（source: 'default'）并带 warning，不阻断建会话
+    const fallbackToDefault = await env.host.botModelFor({ botId: 'bot-broken' });
     expect(fallbackToDefault).toMatchObject({
       ok: true,
       model: {
@@ -3677,22 +3710,28 @@ describe('createAgentHost model choice', () => {
       },
       source: 'default',
     });
-    expect(fallbackToDefault.ok && fallbackToDefault.warning).toContain('missing/deleted-model');
+    expect(fallbackToDefault.ok && fallbackToDefault.warning).toContain('GPT-5.5');
     expect(fallbackToDefault.ok && fallbackToDefault.warning).toContain('Claude Sonnet 5.5');
 
-    // 4. checkModel：真实可用模型放行，不存在或思考档位不支持时拒绝
-    expect(
-      await env.host.checkModel({ providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' })
-    ).toEqual({
+    // 3. config.model 缺省时直接使用默认模型且无 warning
+    const blankInfo = await env.host.botModelFor({ botId: 'bot-blank' });
+    expect(blankInfo).toEqual({
       ok: true,
-      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high' },
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      source: 'default',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
     });
-    expect(
-      await env.host.checkModel({ providerId: 'old-openai', modelId: 'gpt-5.5' })
-    ).toMatchObject({ ok: false });
-    expect(
-      await env.host.checkModel({ providerId: 'openai', modelId: 'gpt-5.5', thinking: 'max' })
-    ).toMatchObject({ ok: false });
+
+    // 4. Bot 不存在时返回可读错误
+    expect(await env.host.botModelFor({ botId: 'missing-bot' })).toMatchObject({ ok: false });
   });
 });
 
@@ -4152,9 +4191,29 @@ describe('createAgentHost profile sessions', () => {
   } as unknown as Awaited<ReturnType<NonNullable<AgentHostDeps['resolveResources']>>>;
 
   function profileEnv(overrides: Partial<AgentHostDeps> = {}) {
+    const orchestrator = getBuiltinRole('orchestrator')!;
     const env = setup({
       resolveResources: async () => structuredClone(personal),
       resolvePluginProviders: async () => [],
+      botRoles: {
+        get: async (id) => {
+          if (id === 'assistant') {
+            return botAsRole({
+              id: 'assistant',
+              name: 'Assistant',
+              config: botConfigFromRole(orchestrator),
+            });
+          }
+          if (id === 'bot-custom-1') {
+            return botAsRole({
+              id: 'bot-custom-1',
+              name: 'CustomBot',
+              config: defaultBotConfig(),
+            });
+          }
+          return undefined;
+        },
+      },
       ...overrides,
     });
     mkdirSync(env.workspace.repoPath, { recursive: true });
@@ -4324,7 +4383,7 @@ describe('createAgentHost profile sessions', () => {
     expect(env.store.get(created.sessionId)?.approvalMode).toBe(tester.approvalMode);
   });
 
-  it('group 会话：用角色的资源与审批档位，带敏感路径；worker 继承 group；配置拒绝、合并不拦', async () => {
+  it('group 会话：用 Bot 的资源与审批档位，带敏感路径；worker 继承 group；配置拒绝、合并不拦', async () => {
     const env = profileEnv();
     const created = await env.host.create({
       workspaceId: 'ws-1',
@@ -4430,8 +4489,28 @@ describe('createAgentHost profile sessions', () => {
 
 describe('group coordinator workers through registry wiring', () => {
   it('dispatch_task、工作流节点与 reject_work 之后的新尝试，一律带 group 档位与护栏参数；桌面与自建 Bot 会话不带', async () => {
+    const orchestrator = getBuiltinRole('orchestrator')!;
     const env = setup({
       resolveResources: async () => ({ skills: ['/skills/a'], mcpServers: [], warnings: [] }),
+      botRoles: {
+        get: async (id) => {
+          if (id === 'assistant') {
+            return botAsRole({
+              id: 'assistant',
+              name: 'Assistant',
+              config: botConfigFromRole(orchestrator),
+            });
+          }
+          if (id === 'bot-custom-1') {
+            return botAsRole({
+              id: 'bot-custom-1',
+              name: 'CustomBot',
+              config: defaultBotConfig(),
+            });
+          }
+          return undefined;
+        },
+      },
     });
     mkdirSync(env.workspace.repoPath, { recursive: true });
     const workflow: Workflow = {
@@ -4892,9 +4971,10 @@ describe('Bot 群消息经真实 agentHost', () => {
       onChanged: () => {},
       log: () => {},
     });
+    env.setBotRoles({ get: (id) => bots.roleOf(id) });
     const created = await bots.create({
       name: '小助理',
-      roleId: 'assistant',
+      copyFromRoleId: 'assistant',
       workspaceId: 'ws-1',
       groups: true,
     });
@@ -5262,21 +5342,18 @@ describe('Bot 专属记忆与系统提示词', () => {
     expect(groupSpawn?.type === 'spawn-session' && groupSpawn.spec.memory).toBeUndefined();
   });
 
-  it('桌面与群 Bot 会话直接沿用角色系统提示词，不追加文件清单且群会话不带 groupReadableRoots', async () => {
-    const customRole: Role = {
-      id: 'custom-bot-role',
+  it('桌面与群 Bot 会话直接沿用 Bot 独立配置的系统提示词，不追加文件清单且群会话不带 groupReadableRoots', async () => {
+    const customBot = botAsRole({
+      id: 'b1',
       name: 'DocsBot',
-      description: 'Docs helper',
-      skillIds: [],
-      mcpServerIds: [],
-      tools: 'all',
-      approvalMode: 'auto-edits',
-      systemPrompt: 'Base bot instructions.',
-    };
+      config: {
+        ...defaultBotConfig(),
+        systemPrompt: 'Base bot instructions.',
+      },
+    });
     const env = setup({
-      roles: {
-        get: async (id) => (id === customRole.id ? customRole : getBuiltinRole(id)),
-        list: async () => [...BUILTIN_ROLES, customRole],
+      botRoles: {
+        get: async (id) => (id === 'b1' ? customBot : undefined),
       },
     });
 
@@ -5287,7 +5364,7 @@ describe('Bot 专属记忆与系统提示词', () => {
 
     const desk = await env.host.create({
       workspaceId: 'ws-1',
-      roleId: customRole.id,
+      roleId: 'b1',
       bot: { id: 'b1' },
     });
     if (!desk.ok) throw new Error(desk.error);
@@ -5299,7 +5376,7 @@ describe('Bot 专属记忆与系统提示词', () => {
 
     const groupSession = await env.host.create({
       workspaceId: 'ws-1',
-      roleId: customRole.id,
+      roleId: 'b1',
       bot: { id: 'b1', chat: { pluginId: 'p', chatId: 'g1' } },
     });
     if (!groupSession.ok) throw new Error(groupSession.error);
@@ -5309,6 +5386,201 @@ describe('Bot 专属记忆与系统提示词', () => {
       'Base bot instructions.'
     );
     expect(spawn?.type === 'spawn-session' && spawn.spec.groupReadableRoots).toBeUndefined();
-    expect(customRole.systemPrompt).toBe('Base bot instructions.');
+  });
+});
+
+describe('Bot 独立配置、删除回退与 refreshBot', () => {
+  it('Bot 会话（含 roleId 还是旧角色的历史会话）优先用 Bot 独立配置，不受同名/原角色改动影响', async () => {
+    let rolePrompt = 'Role v1';
+    const botRole: Role = botAsRole({
+      id: 'bot-1',
+      name: '研发助手',
+      config: {
+        ...defaultBotConfig(),
+        systemPrompt: 'Bot v1',
+        approvalMode: 'auto-edits',
+      },
+    });
+    const env = setup({
+      roles: {
+        get: async (id) =>
+          id === 'worker'
+            ? { ...(getBuiltinRole('worker') ?? tester), systemPrompt: rolePrompt }
+            : getBuiltinRole(id),
+        list: async () => [...BUILTIN_ROLES],
+      },
+      botRoles: { get: async (id) => (id === 'bot-1' ? botRole : undefined) },
+    });
+
+    // 历史会话记录里 roleId 仍是旧格式 'worker'，但带 bot 归属
+    env.store.put({
+      id: 'legacy-bot-sess',
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      title: '老对话',
+      cwd: env.workspace.repoPath,
+      status: 'idle',
+      createdAt: 100,
+      updatedAt: 100,
+      model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      approvalMode: 'auto-edits',
+      bot: { id: 'bot-1' },
+    });
+
+    rolePrompt = 'Role v2 changed';
+    await env.host.prompt('legacy-bot-sess', 'hello');
+    const spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.systemPrompt).toBe('Bot v1');
+  });
+
+  it('Bot 已删时：旧会话回退 stored.roleId 照常继续，roleId 也取不到时只读；新建会话直接报可读错误', async () => {
+    const env = setup({
+      botRoles: { get: async () => undefined },
+    });
+
+    // 1. 新建会话：Bot 已删 -> 报错
+    expect(
+      await env.host.create({ workspaceId: 'ws-1', roleId: 'bot-1', bot: { id: 'bot-1' } })
+    ).toMatchObject({ ok: false, error: translate('bots.notFound') });
+
+    // 2. 老会话 stored.roleId='worker' 且 Bot 已删 -> 退回角色 'worker' 继续运行
+    env.store.put({
+      id: 'old-role-session',
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      title: '历史',
+      cwd: env.workspace.repoPath,
+      status: 'idle',
+      createdAt: 100,
+      updatedAt: 100,
+      model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      approvalMode: 'supervised',
+      bot: { id: 'bot-1' },
+    });
+    expect(await env.host.prompt('old-role-session', 'hi')).toMatchObject({ ok: true });
+    const spawn = env.sent('spawn-session').at(-1);
+    expect(spawn?.type === 'spawn-session' && spawn.spec.role.id).toBe('worker');
+
+    // 3. 新版 Bot 会话（stored.roleId='bot-1'）且 Bot 已删 -> 报错「这个 Bot 已删除，会话只能查看」
+    env.store.put({
+      id: 'new-bot-session',
+      workspaceId: 'ws-1',
+      roleId: 'bot-1',
+      title: '新版',
+      cwd: env.workspace.repoPath,
+      status: 'idle',
+      createdAt: 100,
+      updatedAt: 100,
+      model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      approvalMode: 'auto-edits',
+      bot: { id: 'bot-1' },
+    });
+    expect(await env.host.prompt('new-bot-session', 'hi')).toEqual({
+      ok: false,
+      error: translate('bots.deletedSessionReadOnly'),
+    });
+  });
+
+  it('refreshBot 标记已加载会话：空闲下条消息按新配置 reload，运行中与 steer 不打断，群会话审批档位同步而桌面保留', async () => {
+    let config: ReturnType<typeof defaultBotConfig> = {
+      ...defaultBotConfig(),
+      systemPrompt: 'Prompt V1',
+      approvalMode: 'auto-edits',
+    };
+    const env = setup({
+      botRoles: {
+        get: async (id) =>
+          id === 'bot-1' ? botAsRole({ id: 'bot-1', name: '助手', config }) : undefined,
+      },
+    });
+
+    const desk = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'bot-1',
+      bot: { id: 'bot-1' },
+    });
+    const grp = await env.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'bot-1',
+      bot: { id: 'bot-1', chat: { pluginId: 'p', chatId: 'g1' } },
+      title: '群',
+    });
+    if (!desk.ok || !grp.ok) throw new Error('create failed');
+
+    // 桌面会话用户自己改过审批档位，后续 refreshBot 不应覆盖它
+    await env.host.setApprovalMode({ sessionId: desk.session.id, mode: 'full' });
+
+    // 先把桌面和群会话都在 worker 里 spawn 出来
+    await env.host.prompt(desk.session.id, 'first desk');
+    env.worker().emit({
+      type: 'session-status',
+      identity: { sessionId: desk.session.id, generation: 1 },
+      status: 'running',
+    });
+    await env.host.prompt(grp.session.id, 'first group');
+    env.worker().emit({
+      type: 'session-status',
+      identity: { sessionId: grp.session.id, generation: 1 },
+      status: 'idle',
+    });
+
+    // 修改 Bot 配置并触发 refreshBot：此时 desk 仍在 running，grp 已 idle
+    config = {
+      ...defaultBotConfig(),
+      systemPrompt: 'Prompt V2',
+      approvalMode: 'supervised',
+    };
+    await env.host.refreshBot('bot-1');
+
+    // 群会话的审批档位同步成新值，桌面会话的保留用户切过的 'full'
+    expect(env.host.get(grp.session.id)?.approvalMode).toBe('supervised');
+    expect(env.host.get(desk.session.id)?.approvalMode).toBe('full');
+
+    // 群会话已空闲：下一条消息立刻用新配置重新 spawn（generation=2）
+    await env.host.prompt(grp.session.id, 'next group');
+    const grpRespawn = env
+      .sent('spawn-session')
+      .filter((c) => c.type === 'spawn-session' && c.identity.sessionId === grp.session.id)
+      .at(-1);
+    expect(grpRespawn?.type === 'spawn-session' && grpRespawn.identity.generation).toBe(2);
+    expect(grpRespawn?.type === 'spawn-session' && grpRespawn.spec.role.systemPrompt).toBe(
+      'Prompt V2'
+    );
+    expect(grpRespawn?.type === 'spawn-session' && grpRespawn.spec.role.approvalMode).toBe(
+      'supervised'
+    );
+
+    // 桌面会话正在 running：steer 不打断（不重新 spawn）
+    const deskSpawnsBeforeSteer = env
+      .sent('spawn-session')
+      .filter((c) => c.type === 'spawn-session' && c.identity.sessionId === desk.session.id).length;
+    expect(await env.host.steer(desk.session.id, '插话')).toMatchObject({
+      ok: true,
+    });
+    expect(
+      env
+        .sent('spawn-session')
+        .filter((c) => c.type === 'spawn-session' && c.identity.sessionId === desk.session.id)
+        .length
+    ).toBe(deskSpawnsBeforeSteer);
+
+    // 桌面会话结束回到 idle 后再发消息：此时才用 V2 配置重新 spawn，同时保留桌面审批档位 'full'
+    env.worker().emit({
+      type: 'session-status',
+      identity: { sessionId: desk.session.id, generation: 1 },
+      status: 'idle',
+    });
+    await env.host.prompt(desk.session.id, 'next idle desk');
+    const deskRespawn = env
+      .sent('spawn-session')
+      .filter((c) => c.type === 'spawn-session' && c.identity.sessionId === desk.session.id)
+      .at(-1);
+    expect(deskRespawn?.type === 'spawn-session' && deskRespawn.identity.generation).toBe(2);
+    expect(deskRespawn?.type === 'spawn-session' && deskRespawn.spec.role.systemPrompt).toBe(
+      'Prompt V2'
+    );
+    expect(deskRespawn?.type === 'spawn-session' && deskRespawn.spec.role.approvalMode).toBe(
+      'full'
+    );
   });
 });

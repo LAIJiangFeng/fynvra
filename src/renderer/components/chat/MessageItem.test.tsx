@@ -21,7 +21,11 @@ vi.mock('@/stores/sessions', () => ({
 }));
 vi.mock('./roles', () => ({
   isOrchestratorRole: () => false,
+  isOrchestratorSession: () => false,
   useRoles: () => [],
+}));
+vi.mock('@/stores/bots', () => ({
+  useBotsStore: (select: (state: { view: null }) => unknown) => select({ view: null }),
 }));
 vi.mock('./MentionMenu', () => ({
   MentionText: ({ text }: { text: string }) => <>{text}</>,

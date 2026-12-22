@@ -4,6 +4,7 @@ import { Archive, CircleAlert } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
+import { useBotsStore } from '@/stores/bots';
 import {
   selectCompactingOf,
   selectSessionOf,
@@ -17,7 +18,7 @@ import { CopyButton } from './CopyButton';
 import { ImagePreview } from './ImagePreview';
 import { MentionText, useMentionOptions } from './MentionMenu';
 import { OrchestrationNoticeCard } from './OrchestrationNoticeCard';
-import { isOrchestratorRole, useRoles } from './roles';
+import { isOrchestratorSession, useRoles } from './roles';
 import { ThinkingBlock } from './ThinkingBlock';
 import { ReadonlyTools, ToolCallCard } from './ToolCallCard';
 
@@ -53,10 +54,11 @@ function UserMessage({ message }: { message: TimelineMessage }) {
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const sending = message.optimistic && !message.failed;
   // 编排会话里的 `/工作流`、`@角色` 显示成标签；只改显示，原文不变
-  const roleId = useSessionsStore((state) => selectSessionOf(message.sessionId)(state)?.roleId);
+  const session = useSessionsStore(selectSessionOf(message.sessionId));
   const roles = useRoles();
+  const bots = useBotsStore((state) => state.view?.bots);
   const { options: mentionTargets } = useMentionOptions(
-    roleId !== undefined && isOrchestratorRole(roleId, roles)
+    isOrchestratorSession(session, roles, bots)
   );
   // 正文开头的附件块显示成文件标签，气泡里只放用户写的话
   const { text, files } = useMemo(() => splitChatFiles(message.text), [message.text]);

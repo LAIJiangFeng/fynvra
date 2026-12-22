@@ -1,4 +1,4 @@
-import type { Bot } from '@fynvra/core';
+import { type Bot, defaultBotConfig } from '@fynvra/core';
 import type { SessionSummary } from '@shared/types/chat';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -113,7 +113,7 @@ function session(id: string, bot?: { id: string }): SessionSummary {
 beforeEach(() => {
   data.selectedWorkspaceId = 'ws-1';
   data.activeSessionId = null;
-  data.bots = [{ id: 'b1', name: 'Reviewer', roleId: 'worker', workspaceId: 'ws-1' }];
+  data.bots = [{ id: 'b1', name: 'Reviewer', config: defaultBotConfig(), workspaceId: 'ws-1' }];
   data.sessionsByWorkspace = {
     'ws-1': [session('s-normal'), session('s-bot', { id: 'b1' })],
   };

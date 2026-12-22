@@ -474,11 +474,13 @@ export const SessionRow = memo(function SessionRow({
                 {t(isGroupSession(session) ? 'bots.group' : 'bots.title')}
               </Badge>
             )}
-            <RoleBadge
-              roleId={session.roleId}
-              profile={session.profile}
-              className="min-w-0 max-w-[60%] shrink truncate"
-            />
+            {!session.bot && (
+              <RoleBadge
+                roleId={session.roleId}
+                profile={session.profile}
+                className="min-w-0 max-w-[60%] shrink truncate"
+              />
+            )}
             <span className="min-w-0 flex-1 truncate text-right">
               {formatRelativeTime(session.updatedAt, now, t)}
             </span>

@@ -1,4 +1,4 @@
-import type { Bot } from '@fynvra/core';
+import { type Bot, defaultBotConfig } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
 import type { SessionSummary } from '@shared/types/chat';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -29,7 +29,7 @@ function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummar
   };
 }
 
-const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'reviewer', workspaceId: 'ws' };
+const custom: Bot = { id: 'b1', name: 'Reviewer', config: defaultBotConfig(), workspaceId: 'ws' };
 const view = (bots: Bot[]): BotsView => ({ bots, chats: [], candidates: [], connectors: [] });
 const list = [
   session('plain'),

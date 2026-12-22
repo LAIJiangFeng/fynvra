@@ -126,11 +126,17 @@ describe('bots schedules IPC parsers', () => {
 });
 
 describe('bots create/update IPC parsers', () => {
-  it('parseBotCreateInput / parseBotUpdateInput 拒绝多余键', () => {
+  it('parseBotCreateInput / parseBotUpdateInput 收窄合法字段并拒绝多余键', () => {
+    expect(parseBotCreateInput({ name: 'Docs' })).toEqual({ name: 'Docs' });
+    expect(parseBotCreateInput({ name: 'Docs', copyFromRoleId: 'worker' })).toEqual({
+      name: 'Docs',
+      copyFromRoleId: 'worker',
+    });
+    expect(parseBotCreateInput({ name: 'Docs', copyFromRoleId: '../bad' })).toBeNull();
     expect(
       parseBotCreateInput({
         name: 'Docs',
-        roleId: 'worker',
+        copyFromRoleId: 'worker',
         extraDir: '/tmp/docs',
       })
     ).toBeNull();
@@ -149,36 +155,67 @@ describe('bots create/update IPC parsers', () => {
     ).toBeNull();
   });
 
-  it('parseBotUpdateInput 收窄合法 model 或 null，并拒绝非法字段或多余键', () => {
+  it('parseBotUpdateInput 收窄合法 config，并拒绝非法字段或多余键', () => {
     expect(
       parseBotUpdateInput({
         id: 'bot-1',
-        model: {
-          providerId: 'anthropic',
-          modelId: 'claude-4',
-          thinking: 'medium',
-          fastMode: false,
+        config: {
+          systemPrompt: '你是助手',
+          model: {
+            providerId: 'anthropic',
+            modelId: 'claude-4',
+            thinking: 'medium',
+          },
+          skillIds: ['sk-1'],
+          instructionFileId: null,
+          mcpServerIds: [],
+          pluginIds: ['pl-1'],
+          tools: 'all',
+          approvalMode: 'auto-edits',
         },
       })
     ).toEqual({
       id: 'bot-1',
-      model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'medium', fastMode: false },
+      config: {
+        systemPrompt: '你是助手',
+        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'medium' },
+        skillIds: ['sk-1'],
+        instructionFileId: null,
+        mcpServerIds: [],
+        pluginIds: ['pl-1'],
+        tools: 'all',
+        approvalMode: 'auto-edits',
+      },
     });
-    expect(parseBotUpdateInput({ id: 'bot-1', model: null })).toEqual({
-      id: 'bot-1',
-      model: null,
-    });
-    for (const model of [
-      'anthropic/claude-4',
+    for (const config of [
+      null,
+      'invalid',
       {},
-      { providerId: '', modelId: 'claude-4' },
-      { providerId: 'anthropic', modelId: '   ' },
-      { providerId: 'anthropic', modelId: 'm'.repeat(201) },
-      { providerId: 'anthropic', modelId: 'claude-4', thinking: 'ultra' },
-      { providerId: 'anthropic', modelId: 'claude-4', fastMode: 1 },
-      { providerId: 'anthropic', modelId: 'claude-4', extra: true },
+      { tools: 'all', approvalMode: 'auto-edits', extra: 1 },
+      { tools: 'all', approvalMode: 'auto-edits', roleId: 'worker' },
+      { tools: 'invalid', approvalMode: 'auto-edits' },
+      {
+        tools: 'all',
+        approvalMode: 'auto-edits',
+        model: { providerId: '', modelId: 'claude-4' },
+      },
+      {
+        tools: 'all',
+        approvalMode: 'auto-edits',
+        model: { providerId: 'anthropic', modelId: 'claude-4', thinking: 'ultra' },
+      },
+      {
+        tools: 'all',
+        approvalMode: 'auto-edits',
+        model: { providerId: 'anthropic', modelId: 'claude-4', fastMode: false },
+      },
+      {
+        tools: 'all',
+        approvalMode: 'auto-edits',
+        model: { providerId: 'anthropic', modelId: 'claude-4', extra: true },
+      },
     ]) {
-      expect(parseBotUpdateInput({ id: 'bot-1', model })).toBeNull();
+      expect(parseBotUpdateInput({ id: 'bot-1', config })).toBeNull();
     }
   });
 

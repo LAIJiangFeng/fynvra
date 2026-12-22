@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto';
+import { defaultBotConfig } from '@fynvra/core';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, raw?: unknown) => Promise<unknown>>(),
   http: vi.fn(),
+  botsView: vi.fn(async () => ({ bots: [] as unknown[] })),
+  botsUpdate: vi.fn(async () => ({ ok: true })),
 }));
 
 vi.mock('electron', () => ({
@@ -33,6 +37,15 @@ vi.mock('../services/plugins/marketConfig', async (importOriginal) => ({
 }));
 
 vi.mock('../windows/createAppWindow', () => ({ sendToAllWindows: vi.fn() }));
+vi.mock('../services/bots/instance', () => ({
+  getBotService: () => ({
+    view: mocks.botsView,
+    update: mocks.botsUpdate,
+  }),
+}));
+vi.mock('./roles', () => ({
+  getRoleStore: () => ({ list: async () => [], save: async () => ({ ok: true }) }),
+}));
 
 const call = (channel: string, raw?: unknown) => {
   const handler = mocks.handlers.get(channel);
@@ -40,9 +53,12 @@ const call = (channel: string, raw?: unknown) => {
   return handler({}, raw);
 };
 
+let getPluginRegistry!: typeof import('./plugins').getPluginRegistry;
+
 beforeAll(async () => {
-  const { registerPluginHandlers } = await import('./plugins');
-  registerPluginHandlers();
+  const mod = await import('./plugins');
+  getPluginRegistry = mod.getPluginRegistry;
+  mod.registerPluginHandlers();
 });
 
 describe('plugins:readme', () => {
@@ -129,5 +145,61 @@ describe('plugins 市场 IPC', () => {
     expect(
       await call(IPC_CHANNELS.PLUGINS_MARKET_INSTALL, { pluginId: 'fynvra.demo', version: '1.0.0' })
     ).toEqual(expect.objectContaining({ ok: false, code: 'invalid' }));
+  });
+});
+
+describe('plugins:remove', () => {
+  it('删除插件时从关联 Bot 的 config.pluginIds 中去掉；个别 Bot 更新失败只记 warning 不阻塞删除', async () => {
+    const source = `/tmp/fynvra-test-remove-plugin-${randomUUID()}`;
+    const added = await getPluginRegistry().add({
+      name: 'Remove Target',
+      source,
+      kind: 'local',
+      path: source,
+      mode: 'link',
+    });
+    if (!added.ok) throw new Error(added.error);
+    const pluginId = added.plugin.id;
+
+    mocks.botsView.mockResolvedValueOnce({
+      bots: [
+        {
+          id: 'bot-a',
+          name: 'A',
+          config: { ...defaultBotConfig(), pluginIds: [pluginId, 'keep-me'] },
+        },
+        {
+          id: 'bot-fail',
+          name: 'Fail',
+          config: { ...defaultBotConfig(), pluginIds: [pluginId] },
+        },
+        {
+          id: 'bot-clean',
+          name: 'Clean',
+          config: { ...defaultBotConfig(), pluginIds: ['other'] },
+        },
+      ],
+    });
+    mocks.botsUpdate
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false } as never);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const result = await call(IPC_CHANNELS.PLUGINS_REMOVE, pluginId);
+      expect(result).toEqual({ ok: true });
+      expect(mocks.botsUpdate).toHaveBeenCalledTimes(2);
+      expect(mocks.botsUpdate).toHaveBeenNthCalledWith(1, {
+        id: 'bot-a',
+        config: { ...defaultBotConfig(), pluginIds: ['keep-me'] },
+      });
+      expect(mocks.botsUpdate).toHaveBeenNthCalledWith(2, {
+        id: 'bot-fail',
+        config: { ...defaultBotConfig(), pluginIds: [] },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('bot-fail'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

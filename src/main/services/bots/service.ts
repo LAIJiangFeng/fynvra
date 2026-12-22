@@ -7,7 +7,11 @@ import {
   type Bot,
   type BotAvatar,
   type BotChat,
+  type BotConfig,
   type BotsData,
+  botAsRole,
+  botConfigFromRole,
+  defaultBotConfig,
   isBotAvatarDataUrl,
   MAX_BOT_CANDIDATES,
   parseBotAvatar,
@@ -75,15 +79,10 @@ export interface BotServiceDeps {
   pickWorkDir?: (defaultPath: string) => Promise<string | null>;
   agentHost: Pick<
     AgentHostService,
-    | 'create'
-    | 'prompt'
-    | 'get'
-    | 'observe'
-    | 'completeText'
-    | 'botModelFor'
-    | 'checkModel'
-    | 'setModel'
-  >;
+    'create' | 'prompt' | 'get' | 'observe' | 'completeText' | 'botModelFor' | 'setModel'
+  > & {
+    refreshBot?(botId: string): Promise<void> | void;
+  };
   /** 全部会话记录（生产为 sessionStore.all） */
   sessions(): readonly SessionRecord[];
   workspaces: {
@@ -124,7 +123,9 @@ export interface BotService {
   load(): Promise<void>;
   get(id: string): Promise<Bot | undefined>;
   view(): Promise<BotsView>;
-  /** 查询指定 Bot 当前解析到的模型与来源（跟随角色或服务默认） */
+  /** 返回 Bot 自身独立配置转换成的 Role 视图，供 agentHost 加载会话 */
+  roleOf(id: string): Promise<Role | undefined>;
+  /** 查询指定 Bot 当前解析到的模型与来源（Bot 配置或服务默认） */
   modelInfo(id: string): Promise<IpcResult<BotModelInfo>>;
   /** 选目录并校验后更换 Bot 工作文件夹：命中可见项目则改绑，否则就地迁移唯一私有工作区路径 */
   chooseWorkDir(
@@ -319,14 +320,36 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return { ok: true };
   }
 
-  async function checkRefs(roleId?: string, workspaceId?: string | null): Promise<string | null> {
-    if (roleId !== undefined && !(await deps.roles.get(roleId))) {
-      return translate('agent.roleNotFound', { id: roleId });
-    }
+  async function checkWorkspace(workspaceId?: string | null): Promise<string | null> {
     if (workspaceId && !deps.workspaces.get(workspaceId)) {
       return translate('common.workspaceNotFound');
     }
     return null;
+  }
+
+  function cloneBotConfig(config: BotConfig): BotConfig {
+    return botConfigFromRole(config);
+  }
+
+  function sameStringList(a?: readonly string[], b?: readonly string[]): boolean {
+    const left = a ?? [];
+    const right = b ?? [];
+    return left.length === right.length && left.every((item, index) => item === right[index]);
+  }
+
+  function sameBotConfig(a: BotConfig, b: BotConfig): boolean {
+    return (
+      (a.systemPrompt ?? undefined) === (b.systemPrompt ?? undefined) &&
+      a.instructionFileId === b.instructionFileId &&
+      a.tools === b.tools &&
+      a.approvalMode === b.approvalMode &&
+      a.model?.providerId === b.model?.providerId &&
+      a.model?.modelId === b.model?.modelId &&
+      a.model?.thinking === b.model?.thinking &&
+      sameStringList(a.skillIds, b.skillIds) &&
+      sameStringList(a.mcpServerIds, b.mcpServerIds) &&
+      sameStringList(a.pluginIds, b.pluginIds)
+    );
   }
 
   /** 收窄并重编码头像：预设直接保留，上传图必须经注入的图像处理函数重编码 */
@@ -408,12 +431,8 @@ export function createBotService(deps: BotServiceDeps): BotService {
     return undefined;
   }
 
-  /** Bot 实际用的角色与工作区：角色被删或工作区不可用（含自定义私有路径在磁盘不存在）时返回对应错误 */
-  async function targetOf(
-    bot: Bot
-  ): Promise<IpcResult<{ roleId: string; workspaceId: string; cwd: string }>> {
-    const role = await deps.roles.get(bot.roleId);
-    if (!role) return fail(translate('bots.roleMissing'));
+  /** Bot 实际用的工作区：工作区不可用（含自定义私有路径在磁盘不存在）时返回对应错误 */
+  async function targetOf(bot: Bot): Promise<IpcResult<{ workspaceId: string; cwd: string }>> {
     const workspace = bot.workspaceId ? deps.workspaces.get(bot.workspaceId) : undefined;
     if (!workspace) return fail(translate('bots.noWorkspace'));
     if (
@@ -422,12 +441,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
     ) {
       return fail(translate('bots.noWorkspace'));
     }
-    return { ok: true, roleId: role.id, workspaceId: workspace.id, cwd: workspace.repoPath };
+    return { ok: true, workspaceId: workspace.id, cwd: workspace.repoPath };
   }
 
   /** 为没有 workspaceId 的独立 Bot 懒创建私有工作区并写回 bots.json，避免旧数据报错 */
   async function ensureStandaloneWorkspace(bot: Bot): Promise<IpcResult<{ bot: Bot }>> {
-    if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
     if (!deps.workspaces.ensureForBot) return fail(translate('bots.noWorkspace'));
     let privateWorkspace: Workspace;
     try {
@@ -449,18 +467,18 @@ export function createBotService(deps: BotServiceDeps): BotService {
   }
 
   /**
-   * 角色、工作区与工作目录都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话。
+   * 工作区与工作目录都与当前一致的最近会话；chat 缺省时只找未归档的桌面会话。
    * 群会话只认带 group 档位的（早先没有护栏的群会话不再复用）
    */
   function latestSession(
     botId: string,
-    target: { roleId: string; workspaceId: string; cwd: string },
+    target: { workspaceId: string; cwd: string },
     chat?: BotChatRefInput
   ): string | undefined {
     const matches = deps.sessions().filter((session) => {
       const bot = session.bot;
       if (bot?.id !== botId) return false;
-      if (session.roleId !== target.roleId || session.workspaceId !== target.workspaceId) {
+      if (session.workspaceId !== target.workspaceId) {
         return false;
       }
       if (session.cwd !== undefined && !samePath(resolve(session.cwd), resolve(target.cwd))) {
@@ -475,29 +493,19 @@ export function createBotService(deps: BotServiceDeps): BotService {
 
   async function createSession(
     bot: Bot,
-    target: { roleId: string; workspaceId: string },
+    target: { workspaceId: string },
     chat?: BotChat,
     title?: string
   ): Promise<IpcResult<{ session: SessionSummary }>> {
     const ref: SessionBotRef = chat
       ? { id: bot.id, chat: { pluginId: chat.pluginId, chatId: chat.chatId } }
       : { id: bot.id };
-    // 按统一模型规则算好本次会话应使用的模型（群聊取 groupModel，桌面取 model）
-    const resolvedModel = await agentHost.botModelFor({
-      roleId: target.roleId,
-      ...(bot.model ? { model: bot.model } : {}),
-      group: Boolean(chat),
-    });
-    if (!resolvedModel.ok) return resolvedModel;
-    if (resolvedModel.warning) log(`Bot ${bot.id} 模型提示：${resolvedModel.warning}`);
-    const chosen = chat ? (resolvedModel.groupModel ?? resolvedModel.model) : resolvedModel.model;
     // cwd 是工作区主检出目录，不建 worktree；群会话标题固定为群名（去掉控制字符）；
-    // 带 chat 的会话由 agentHost.create 写入 group 档位
+    // 模型计算和护栏档位统一由 agentHost.create 负责，不在这里重复计算
     const resolvedTitle = chat ? cleanLabel(chat.title) || chat.chatId : title;
     return agentHost.create({
       workspaceId: target.workspaceId,
-      roleId: target.roleId,
-      model: toSessionModelRef(chosen),
+      roleId: bot.id,
       bot: ref,
       ...(resolvedTitle ? { title: resolvedTitle } : {}),
     });
@@ -551,8 +559,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     let targetInfo: IpcResult<BotModelInfo>;
     try {
       targetInfo = await agentHost.botModelFor({
-        roleId: bot.roleId,
-        ...(bot.model ? { model: bot.model } : {}),
+        botId: bot.id,
         group: true,
       });
     } catch (error) {
@@ -629,22 +636,14 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const ensured = await ensureStandaloneWorkspace(bot);
       if (!ensured.ok) {
         log(`Bot ${bot.id} 准备私有工作区失败：${ensured.error}`);
-        const reason =
-          ensured.error === translate('bots.roleMissing')
-            ? translate('bots.replyBotRoleMissing')
-            : translate('bots.replyBotNoWorkspace');
-        return withBotPrefix(replyPrefix, reason);
+        return withBotPrefix(replyPrefix, translate('bots.replyBotNoWorkspace'));
       }
       bot = ensured.bot;
     }
     const resolvedTarget = await targetOf(bot);
     if (!resolvedTarget.ok) {
-      log(`Bot ${bot.id} 缺少可用角色或工作区：${resolvedTarget.error}`);
-      const reason =
-        resolvedTarget.error === translate('bots.roleMissing')
-          ? translate('bots.replyBotRoleMissing')
-          : translate('bots.replyBotNoWorkspace');
-      return withBotPrefix(replyPrefix, reason);
+      log(`Bot ${bot.id} 缺少可用工作区：${resolvedTarget.error}`);
+      return withBotPrefix(replyPrefix, translate('bots.replyBotNoWorkspace'));
     }
     if (targetBot.explicit && !targetBot.text.trim() && items.length === 0) {
       return withBotPrefix(replyPrefix, translate('bots.replyNeedTask'));
@@ -652,7 +651,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
     const target = resolvedTarget;
     const bodyText = targetBot.text;
 
-    // 1. 找该（Bot，群）的会话，没有（或角色 / 工作区变了）就新建；
+    // 1. 找该（Bot，群）的会话，没有（或工作区变了）就新建；
     //    等到空闲后先同步群会话模型（再做预检，确保带本机 CLI 模型的旧会话能自动修好）
     let sessionId = latestSession(bot.id, target, chat);
     if (!sessionId) {
@@ -947,14 +946,17 @@ export function createBotService(deps: BotServiceDeps): BotService {
         ...(workDirs ? { workDirs } : {}),
       };
     },
+    async roleOf(id) {
+      await loadStore();
+      const bot = store.data().bots.find((item) => item.id === id);
+      return bot ? botAsRole(bot) : undefined;
+    },
     async modelInfo(id) {
       await loadStore();
       const bot = store.data().bots.find((item) => item.id === id);
       if (!bot) return fail(translate('bots.notFound'));
-      if (!(await deps.roles.get(bot.roleId))) return fail(translate('bots.roleMissing'));
       return agentHost.botModelFor({
-        roleId: bot.roleId,
-        ...(bot.model ? { model: bot.model } : {}),
+        botId: bot.id,
         group: bot.groups === true,
       });
     },
@@ -968,8 +970,16 @@ export function createBotService(deps: BotServiceDeps): BotService {
       if (conflict) {
         return fail(translate('bots.groupNameConflict', { name: conflict.name }));
       }
-      const error = await checkRefs(input.roleId, input.workspaceId);
-      if (error) return fail(error);
+      const workspaceError = await checkWorkspace(input.workspaceId);
+      if (workspaceError) return fail(workspaceError);
+      let config: BotConfig;
+      if (input.copyFromRoleId !== undefined) {
+        const template = await deps.roles.get(input.copyFromRoleId);
+        if (!template) return fail(translate('agent.roleNotFound', { id: input.copyFromRoleId }));
+        config = botConfigFromRole(template);
+      } else {
+        config = defaultBotConfig();
+      }
       let avatar: BotAvatar | undefined;
       if (input.avatar !== undefined) {
         const resolved = resolveAvatarInput(input.avatar);
@@ -989,7 +999,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
       const bot: Bot = {
         id,
         name: input.name,
-        roleId: input.roleId,
+        config,
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
         ...(groups ? { groups: true as const } : {}),
@@ -1023,13 +1033,13 @@ export function createBotService(deps: BotServiceDeps): BotService {
       if (conflict) {
         return fail(translate('bots.groupNameConflict', { name: conflict.name }));
       }
-      const error = await checkRefs(input.roleId, input.workspaceId);
-      if (error) return fail(error);
+      const workspaceError = await checkWorkspace(input.workspaceId);
+      if (workspaceError) return fail(workspaceError);
       const {
         workspaceId: _oldWorkspaceId,
         avatar: _oldAvatar,
         groups: _oldGroups,
-        model: _oldModel,
+        config: _oldConfig,
         ...rest
       } = current;
       let avatar = current.avatar;
@@ -1040,14 +1050,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
         if (!resolved) return fail(translate('bots.invalidAvatar'));
         avatar = resolved;
       }
-      let model = current.model;
-      if (input.model === null) {
-        model = undefined;
-      } else if (input.model !== undefined) {
-        const checked = await agentHost.checkModel(input.model);
-        if (!checked.ok) return checked;
-        model = checked.model;
-      }
+      const nextConfig = input.config !== undefined ? cloneBotConfig(input.config) : current.config;
+      const configChanged =
+        input.config !== undefined && !sameBotConfig(current.config, nextConfig);
       let workspaceId =
         input.workspaceId === undefined ? current.workspaceId : (input.workspaceId ?? undefined);
       if (input.workspaceId === null) {
@@ -1061,12 +1066,11 @@ export function createBotService(deps: BotServiceDeps): BotService {
       }
       const bot: Bot = {
         ...rest,
+        config: nextConfig,
         ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(avatar ? { avatar } : {}),
         ...(nextGroups ? { groups: true as const } : {}),
-        ...(model ? { model } : {}),
       };
       const saved = await save((data) => {
         const latestConflict = findGroupNameConflict(data, {
@@ -1084,6 +1088,9 @@ export function createBotService(deps: BotServiceDeps): BotService {
           bots: data.bots.map((item) => (item.id === bot.id ? bot : item)),
         };
       });
+      if (saved.ok && configChanged) {
+        await agentHost.refreshBot?.(bot.id);
+      }
       return saved.ok ? { ok: true, bot } : saved;
     },
     async remove(id) {

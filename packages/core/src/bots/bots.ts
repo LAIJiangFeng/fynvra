@@ -1,5 +1,5 @@
 import { isThinkingLevel } from '../guards';
-import { isValidRoleId } from '../roles/parseRole';
+import { isValidRoleId, parseRole } from '../roles/parseRole';
 import type {
   Bot,
   BotAvatar,
@@ -7,11 +7,12 @@ import type {
   BotCandidate,
   BotChat,
   BotChatType,
-  BotModel,
+  BotConfig,
   BotSchedule,
   BotScheduleDeliver,
   BotScheduleStatus,
   BotScheduleWhen,
+  Role,
 } from '../types';
 
 function asRecordOrNull(value: unknown): Record<string, unknown> | null {
@@ -273,45 +274,155 @@ function isBotModelRef(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_BOT_REF_CHARS;
 }
 
+const BOT_CONFIG_KEYS = [
+  'systemPrompt',
+  'model',
+  'skillIds',
+  'instructionFileId',
+  'mcpServerIds',
+  'pluginIds',
+  'tools',
+  'approvalMode',
+] as const satisfies readonly (keyof BotConfig)[];
+
+/** 空白 Bot 配置：与新建角色的默认能力一致。 */
+export function defaultBotConfig(): BotConfig {
+  return {
+    skillIds: [],
+    mcpServerIds: [],
+    pluginIds: [],
+    tools: 'all',
+    approvalMode: 'auto-edits',
+  };
+}
+
+/** 从角色或 BotConfig 复制一份独立配置（只挑 BotConfig 字段并深拷贝）。 */
+export function botConfigFromRole(role: BotConfig): BotConfig {
+  return {
+    ...(role.systemPrompt !== undefined ? { systemPrompt: role.systemPrompt } : {}),
+    ...(role.model !== undefined
+      ? {
+          model: {
+            providerId: role.model.providerId,
+            modelId: role.model.modelId,
+            ...(role.model.thinking !== undefined ? { thinking: role.model.thinking } : {}),
+          },
+        }
+      : {}),
+    skillIds: [...(role.skillIds ?? [])],
+    ...(role.instructionFileId !== undefined ? { instructionFileId: role.instructionFileId } : {}),
+    mcpServerIds: [...(role.mcpServerIds ?? [])],
+    pluginIds: [...(role.pluginIds ?? [])],
+    tools: role.tools,
+    approvalMode: role.approvalMode,
+  };
+}
+
+/** 把 Bot 转成临时 Role 结构供会话与运行环境读取。 */
+export function botAsRole(bot: Pick<Bot, 'id' | 'name' | 'config'>): Role {
+  return {
+    id: bot.id,
+    name: bot.name,
+    ...botConfigFromRole(bot.config),
+  };
+}
+
 /**
- * 解析 Bot 单独配置的模型；`strictKeys` 为 true 时拒绝多余键（IPC 入参用）。
- * `providerId` 与 `modelId` 须为非空字符串且有长度上限，`thinking` 用 {@link isThinkingLevel} 校验。
+ * 解析 Bot 独立配置，复用 {@link parseRole} 的全部字段校验。
+ * `strictKeys` 为 true 时拒绝多余键（用于 IPC 入参收窄）。
  */
-export function parseBotModel(raw: unknown, strictKeys = false): BotModel | null {
+export function parseBotConfig(
+  raw: unknown,
+  strictKeys = false
+): { ok: true; config: BotConfig } | { ok: false; error: string } {
   const record = asRecordOrNull(raw);
-  if (!record) return null;
-  if (strictKeys && !hasOnlyKeys(record, ['providerId', 'modelId', 'thinking', 'fastMode'])) {
-    return null;
+  if (!record) return { ok: false, error: 'Bot config must be an object' };
+  if (strictKeys && !hasOnlyKeys(record, BOT_CONFIG_KEYS)) {
+    return { ok: false, error: 'Bot config contains unknown keys' };
   }
-  if (!isBotModelRef(record.providerId) || !isBotModelRef(record.modelId)) return null;
-  if (record.thinking !== undefined && !isThinkingLevel(record.thinking)) return null;
-  if (record.fastMode !== undefined && typeof record.fastMode !== 'boolean') return null;
+  if (strictKeys && record.model !== undefined) {
+    const modelRecord = asRecordOrNull(record.model);
+    if (modelRecord && !hasOnlyKeys(modelRecord, ['providerId', 'modelId', 'thinking'])) {
+      return { ok: false, error: 'Bot config model contains unknown keys' };
+    }
+  }
+  const candidate: Record<string, unknown> = { id: 'bot', name: 'bot' };
+  for (const key of BOT_CONFIG_KEYS) {
+    if (Object.hasOwn(record, key)) candidate[key] = record[key];
+  }
+  const parsed = parseRole(candidate);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  return { ok: true, config: botConfigFromRole(parsed.role) };
+}
+
+/** 旧数据迁移时的 Bot 迁移信息（无 `config` 且带合法 `roleId` 的历史记录）。 */
+export interface LegacyBotMigration {
+  botId: string;
+  roleId: string;
+  model?: Role['model'];
+}
+
+/** 仅用于兼容旧格式 `bots.json` 的 Bot 模型字段解析，忽略已废弃的 `fastMode`。 */
+function parseLegacyBotModel(raw: unknown): Role['model'] | undefined {
+  const record = asRecordOrNull(raw);
+  if (!record) return undefined;
+  if (!isBotModelRef(record.providerId) || !isBotModelRef(record.modelId)) return undefined;
+  if (record.thinking !== undefined && !isThinkingLevel(record.thinking)) return undefined;
   return {
     providerId: record.providerId,
     modelId: record.modelId,
     ...(record.thinking !== undefined ? { thinking: record.thinking } : {}),
-    ...(record.fastMode !== undefined ? { fastMode: record.fastMode } : {}),
   };
 }
 
-function parseBot(raw: unknown): Bot | null {
+function parseBot(raw: unknown): {
+  bot: Bot;
+  raw: Record<string, unknown>;
+  log?: string;
+  legacy?: LegacyBotMigration;
+} | null {
   const record = asRecordOrNull(raw);
-  if (!record || !isValidBotId(record.id) || !isValidRoleId(record.roleId)) return null;
+  if (!record || !isValidBotId(record.id)) return null;
   const name = normalizeBotName(record.name);
   if (!name) return null;
   const { workspaceId } = record;
   if (workspaceId !== undefined && !isBotRef(workspaceId)) return null;
-  // avatar / model 格式不对时只丢掉对应字段，Bot 本身保留；旧文件里的 builtin 与 knowledgeDir 直接丢弃
+  // avatar 格式不对时只丢掉头像，Bot 本身保留
   const avatar = record.avatar !== undefined ? parseBotAvatar(record.avatar) : null;
-  const model = record.model !== undefined ? parseBotModel(record.model) : null;
-  return {
+  const baseBot = {
     id: record.id,
     name,
-    roleId: record.roleId,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(avatar ? { avatar } : {}),
     ...(record.groups === true ? { groups: true as const } : {}),
-    ...(model ? { model } : {}),
+  };
+
+  if (record.config !== undefined) {
+    const parsedConfig = parseBotConfig(record.config);
+    if (parsedConfig.ok) {
+      return {
+        bot: { ...baseBot, config: parsedConfig.config },
+        raw: record,
+      };
+    }
+    return {
+      bot: { ...baseBot, config: defaultBotConfig() },
+      raw: record,
+      log: `Bot「${name}」(${record.id}) 配置损坏，已回退为空白配置：${parsedConfig.error}`,
+    };
+  }
+
+  // 兼容旧数据：没有 config 但有合法 roleId 时先保留 Bot，交由 store 从角色表复制并写盘迁移
+  if (!isValidRoleId(record.roleId)) return null;
+  const legacyModel = record.model !== undefined ? parseLegacyBotModel(record.model) : undefined;
+  return {
+    bot: { ...baseBot, config: defaultBotConfig() },
+    raw: record,
+    legacy: {
+      botId: record.id,
+      roleId: record.roleId,
+      ...(legacyModel ? { model: legacyModel } : {}),
+    },
   };
 }
 
@@ -405,7 +516,10 @@ const chatKey = (item: { pluginId: string; chatId: string }) =>
  */
 export function parseBotsData(
   raw: unknown,
-  options?: { onLog?: (message: string) => void }
+  options?: {
+    onLog?: (message: string) => void;
+    onLegacyBot?: (entry: LegacyBotMigration) => void;
+  }
 ): BotsData | null {
   const record = asRecordOrNull(raw);
   if (
@@ -418,9 +532,11 @@ export function parseBotsData(
   }
   const rawBots: Array<{ bot: Bot; raw: Record<string, unknown> }> = [];
   for (const item of record.bots) {
-    const bot = parseBot(item);
-    if (!bot || rawBots.some((other) => other.bot.id === bot.id)) continue;
-    rawBots.push({ bot, raw: item as Record<string, unknown> });
+    const entry = parseBot(item);
+    if (!entry || rawBots.some((other) => other.bot.id === entry.bot.id)) continue;
+    if (entry.log) options?.onLog?.(entry.log);
+    if (entry.legacy) options?.onLegacyBot?.(entry.legacy);
+    rawBots.push({ bot: entry.bot, raw: entry.raw });
   }
   const bots = rawBots.map((entry) => entry.bot);
 

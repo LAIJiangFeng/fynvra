@@ -6,10 +6,12 @@ import {
   MessageSquarePlus,
   Pencil,
   Plus,
+  Settings,
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BulkRemoveDialog, SessionRow } from '@/components/chat/SessionList';
+import { useSettingsViewStore } from '@/components/settings/settingsViewStore';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,7 +24,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useT } from '@/i18n/I18nProvider';
 import { cn } from '@/lib/utils';
 import { confirmRemoveBot, startBotSession, useBotsStore } from '@/stores/bots';
-import { useRolesStore } from '@/stores/roles';
 import { useSessionsStore } from '@/stores/sessions';
 import { useWorkspacesStore } from '@/stores/workspaces';
 import { BotAvatar } from './BotAvatar';
@@ -144,10 +145,6 @@ function BotItem({
   const t = useT();
   const expanded = useBotsStore((state) => state.expanded[bot.id] === true);
   const toggle = useBotsStore((state) => state.toggle);
-  const roleName = useRolesStore(
-    (state) => state.roles.find((role) => role.id === bot.roleId)?.name
-  );
-  const rolesLoaded = useRolesStore((state) => state.loaded);
   const workspace = useWorkspacesStore((state) =>
     bot.workspaceId ? state.workspaces.find((item) => item.id === bot.workspaceId) : undefined
   );
@@ -176,11 +173,7 @@ function BotItem({
 
   const remove = () => confirmRemoveBot(bot);
 
-  const subtitle = [
-    roleName ?? (rolesLoaded ? t('bots.roleMissing') : bot.roleId),
-    workspaceLabel,
-    bot.groups ? t('bots.groupsMentionBadge') : undefined,
-  ]
+  const subtitle = [workspaceLabel, bot.groups ? t('bots.groupsMentionBadge') : undefined]
     .filter(Boolean)
     .join(' · ');
 
@@ -210,9 +203,11 @@ function BotItem({
           <BotAvatar bot={bot} className="size-8 rounded-lg" />
           <span className="min-w-0 flex-1 pr-6">
             <span className="block truncate font-medium">{bot.name}</span>
-            <span className="block truncate text-muted-foreground text-xs" title={subtitle}>
-              {subtitle}
-            </span>
+            {subtitle && (
+              <span className="block truncate text-muted-foreground text-xs" title={subtitle}>
+                {subtitle}
+              </span>
+            )}
           </span>
         </button>
         <DropdownMenu>
@@ -232,6 +227,10 @@ function BotItem({
             <DropdownMenuItem onClick={onEdit}>
               <Pencil />
               {t('bots.edit')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => useSettingsViewStore.getState().showBotConfig(bot.id)}>
+              <Settings />
+              {t('bots.configure')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onSchedules}>
               <Clock />

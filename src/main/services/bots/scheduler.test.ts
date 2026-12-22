@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Bot, BotChat, BotSchedule } from '@fynvra/core';
+import { type Bot, type BotChat, type BotSchedule, defaultBotConfig } from '@fynvra/core';
 import type { SessionSummary } from '@shared/types/chat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionObserver } from '../agentHost/agentHost';
@@ -191,7 +191,7 @@ function setupScheduler(
     await store.mutate(() => ({
       version: 1,
       bots: options.bots ?? [
-        { id: 'b1', name: '小助理', roleId: 'assistant', workspaceId: 'ws-1' },
+        { id: 'b1', name: '小助理', config: defaultBotConfig(), workspaceId: 'ws-1' },
       ],
       chats: options.chats ?? [],
       candidates: [],
@@ -362,7 +362,13 @@ describe('BotScheduler 执行、无人值守与推送', () => {
   it('推送只发给这个 Bot 仍在其中的群，其余跳过并记日志，先过出站过滤再加【Bot 名】前缀，不带 replyToMessageId', async () => {
     const t = setupScheduler({
       bots: [
-        { id: 'b1', name: '值班助手', roleId: 'assistant', workspaceId: 'ws-1', groups: true },
+        {
+          id: 'b1',
+          name: '值班助手',
+          config: defaultBotConfig(),
+          workspaceId: 'ws-1',
+          groups: true,
+        },
       ],
       chats: [
         {
@@ -486,7 +492,7 @@ describe('BotScheduler 执行、无人值守与推送', () => {
 
   it('未开启允许群聊时：只发桌面通知、不调用 bots.reply 且只记日志；保留已存群目标并在重新开启群聊后恢复推送', async () => {
     const t = setupScheduler({
-      bots: [{ id: 'b1', name: '小助理', roleId: 'assistant', workspaceId: 'ws-1' }],
+      bots: [{ id: 'b1', name: '小助理', config: defaultBotConfig(), workspaceId: 'ws-1' }],
       chats: [{ pluginId: 'feishu', chatId: 'c1', type: 'group', title: '研发群', botIds: ['b1'] }],
       schedules: [
         {
@@ -536,7 +542,7 @@ describe('BotScheduler 执行、无人值守与推送', () => {
 
   it('间隔为 1 分钟时按每分钟触发，上一轮未结束仍跳过重叠触发', async () => {
     const t = setupScheduler({
-      bots: [{ id: 'b1', name: '分钟助手', roleId: 'assistant', workspaceId: 'ws-1' }],
+      bots: [{ id: 'b1', name: '分钟助手', config: defaultBotConfig(), workspaceId: 'ws-1' }],
       schedules: [
         {
           id: 's-1m',

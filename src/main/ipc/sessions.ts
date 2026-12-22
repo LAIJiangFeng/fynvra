@@ -40,6 +40,7 @@ import { writeMagicContextConfig } from '../services/agentHost/magicContextHost'
 import { createRoleResourceResolver } from '../services/agentHost/roleResources';
 import { createShellPathResolver } from '../services/agentHost/shell';
 import { getAgyService } from '../services/agyProbe';
+import { getBotService } from '../services/bots/instance';
 import { savedNetworkProxy } from '../services/commandNetwork';
 import { createConfigHost } from '../services/configHost/configHost';
 import { getPiUltraService } from '../services/piUltraProbe';
@@ -165,6 +166,7 @@ function createAppAgentHost(): AgentHostService {
     attachments: getSessionAttachments(),
     workspaces: getWorkspaceService(),
     roles: getRoleStore(),
+    botRoles: { get: (botId) => getBotService()?.roleOf(botId) },
     models: createModelResolver({ agy: getAgyService(), piUltra: getPiUltraService() }),
     agy: getAgyService(),
     piUltra: getPiUltraService(),

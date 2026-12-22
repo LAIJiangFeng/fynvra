@@ -1,4 +1,4 @@
-import type { Bot } from '@fynvra/core';
+import { type Bot, defaultBotConfig } from '@fynvra/core';
 import type { SessionSummary } from '@shared/types/chat';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionsApi } from '../../lib/api/sessions';
@@ -7,8 +7,13 @@ import { findSession } from '../../stores/sessions/selectors';
 import { isGroupSession, knownBotIds, sessionsOfBot, workspaceSessions } from './botView';
 
 const WS = 'ws';
-const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'general' };
-const custom: Bot = { id: 'b1', name: 'Reviewer', roleId: 'reviewer', workspaceId: WS };
+const assistant: Bot = { id: 'assistant', name: '小助理', config: defaultBotConfig() };
+const custom: Bot = {
+  id: 'b1',
+  name: 'Reviewer',
+  config: defaultBotConfig(),
+  workspaceId: WS,
+};
 const bots = [assistant, custom];
 const botIds = knownBotIds(bots);
 

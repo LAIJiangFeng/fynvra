@@ -1,4 +1,4 @@
-import type { Bot, Role } from '@fynvra/core';
+import { type Bot, defaultBotConfig, type Role } from '@fynvra/core';
 import type { WorkspaceSummary } from '@shared/types/workspace';
 import { parseHTML } from 'linkedom';
 import { act, type ChangeEvent, type ReactElement, type ReactNode } from 'react';
@@ -21,17 +21,14 @@ const data = vi.hoisted(() => ({
   ] as RoleSummary[],
   onRoleChange: null as ((value: string | null) => void) | null,
   onNameChange: null as ((value: string) => void) | null,
-  onRoleCreated: null as ((role: Role) => void) | null,
+  showBotConfig: vi.fn(),
   nameValue: '',
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
 vi.mock('./BotAvatar', () => ({ BotAvatar: () => null }));
-vi.mock('./BotRoleDialog', () => ({
-  BotRoleDialog: ({ onCreated }: { onCreated: (role: Role) => void }) => {
-    data.onRoleCreated = onCreated;
-    return null;
-  },
+vi.mock('@/components/settings/settingsViewStore', () => ({
+  useSettingsViewStore: { getState: () => ({ showBotConfig: data.showBotConfig }) },
 }));
 vi.mock('./avatarImage', () => ({ readBotAvatarFile: vi.fn() }));
 vi.mock('@/stores/bots', () => ({
@@ -177,7 +174,7 @@ beforeEach(() => {
   ];
   data.onRoleChange = null;
   data.onNameChange = null;
-  data.onRoleCreated = null;
+  data.showBotConfig.mockClear();
   data.nameValue = '';
 });
 
@@ -191,7 +188,7 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
     expect(html).not.toContain('PrivateDir');
     expect(html).not.toContain('不选工作区');
 
-    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
+    const assistant: Bot = { id: 'assistant', name: '小助理', config: defaultBotConfig() };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
     expect(assistantHtml).toContain('Bot 专属文件夹');
     expect(assistantHtml).toContain('Repo A');
@@ -200,7 +197,12 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
   });
 
   it('所有 Bot 都显示「允许在群聊里使用」开关，不显示说明文字', () => {
-    const custom: Bot = { id: 'b1', name: 'Docs', roleId: 'worker', groups: true };
+    const custom: Bot = {
+      id: 'b1',
+      name: 'Docs',
+      config: defaultBotConfig(),
+      groups: true,
+    };
     const createHtml = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
     expect(createHtml).toContain('允许在群聊里使用');
     expect(createHtml).not.toContain('专用工作区');
@@ -209,7 +211,7 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
     expect(editHtml).toContain('允许在群聊里使用');
     expect(editHtml).toContain('aria-checked="true"');
 
-    const assistant: Bot = { id: 'assistant', name: '小助理', roleId: 'assistant' };
+    const assistant: Bot = { id: 'assistant', name: '小助理', config: defaultBotConfig() };
     const assistantHtml = renderToStaticMarkup(<BotDialog bot={assistant} onClose={() => {}} />);
     expect(assistantHtml).toContain('允许在群聊里使用');
   });
@@ -235,7 +237,7 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
     const relocatedBot: Bot = {
       id: 'b-reloc',
       name: 'RelocBot',
-      roleId: 'worker',
+      config: defaultBotConfig(),
       workspaceId: 'ws-hidden',
     };
     const onClose = vi.fn();
@@ -299,25 +301,35 @@ describe('BotDialog 工作文件夹选择器与群聊开关', () => {
   });
 });
 
-describe('BotDialog 名称跟随角色', () => {
-  it('新建时默认名称等于当前选中角色名，超过 40 字时截断', () => {
-    const html = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
-    expect(data.nameValue).toBe('Worker');
-    expect(html).toContain('value="Worker"');
+describe('BotDialog 从角色复制与新建行为', () => {
+  it('新建默认选中「空白（自己配置）」且默认名称为空，编辑时不显示「从角色复制」；不含「＋ 新建角色…」', () => {
+    const createHtml = renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
+    expect(data.nameValue).toBe('');
+    expect(createHtml).toContain('从角色复制');
+    expect(createHtml).toContain('空白（自己配置）');
+    expect(createHtml).toContain('只复制一次，之后改角色不影响这个 Bot');
+    expect(createHtml).not.toContain('＋ 新建角色…');
 
-    data.roles = [{ id: 'long', name: '角'.repeat(45) }];
-    renderToStaticMarkup(<BotDialog bot={null} onClose={() => {}} />);
-    expect(data.nameValue).toBe('角'.repeat(40));
+    const editBot: Bot = { id: 'b1', name: '现有Bot', config: defaultBotConfig() };
+    const editHtml = renderToStaticMarkup(<BotDialog bot={editBot} onClose={() => {}} />);
+    expect(editHtml).not.toContain('从角色复制');
+    expect(editHtml).not.toContain('空白（自己配置）');
   });
 
-  it('切换角色时名称跟着变（含新建角色自动选中与清空后恢复跟随）', () => {
+  it('新建切换复制来源角色时名称按规则跟随，手动改名后不覆盖，切回空白后保留名称', () => {
     data.roles = [
       { id: 'worker', name: 'Worker' },
       { id: 'reviewer', name: '代码审查员' },
       { id: 'long', name: '长'.repeat(45) },
-    ];
+    ] as Role[];
     const mounted = mountDialog(null);
     try {
+      expect(data.nameValue).toBe('');
+
+      // 选「worker」：名称为空时跟随角色名
+      act(() => {
+        data.onRoleChange?.('worker');
+      });
       expect(data.nameValue).toBe('Worker');
 
       // 切换到「代码审查员」，名称跟随变化
@@ -332,17 +344,6 @@ describe('BotDialog 名称跟随角色', () => {
       });
       expect(data.nameValue).toBe('长'.repeat(40));
 
-      // 通过「＋ 新建角色…」新建并自动选中角色，也按同一规则跟随
-      act(() => {
-        data.onRoleChange?.(':new');
-      });
-      const createdRole = { id: 'qa', name: '测试工程师' } as Role;
-      data.roles = [...data.roles, createdRole];
-      act(() => {
-        data.onRoleCreated?.(createdRole);
-      });
-      expect(data.nameValue).toBe('测试工程师');
-
       // 名称被清空（仅空白）后再切换角色，重新跟随新角色名
       act(() => {
         data.onNameChange?.('   ');
@@ -351,14 +352,8 @@ describe('BotDialog 名称跟随角色', () => {
         data.onRoleChange?.('worker');
       });
       expect(data.nameValue).toBe('Worker');
-    } finally {
-      mounted.unmount();
-    }
-  });
 
-  it('手动改过名称后再切换角色，名称不变（编辑已有 Bot 同理）', () => {
-    const mountedCreate = mountDialog(null);
-    try {
+      // 手动改过名称后再切换角色，名称不变
       act(() => {
         data.onNameChange?.('我的专属助手');
       });
@@ -366,32 +361,88 @@ describe('BotDialog 名称跟随角色', () => {
         data.onRoleChange?.('reviewer');
       });
       expect(data.nameValue).toBe('我的专属助手');
-    } finally {
-      mountedCreate.unmount();
-    }
 
-    // 编辑已有 Bot（自定义名称）切换角色不覆盖
-    const customBot: Bot = { id: 'b1', name: '自定义Bot', roleId: 'worker' };
-    const mountedEditCustom = mountDialog(customBot);
+      // 切回空白选项也不丢失已填名称
+      act(() => {
+        data.onRoleChange?.(':blank');
+      });
+      expect(data.nameValue).toBe('我的专属助手');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('选空白创建成功后跳转到「设置 → Bots → 配置」页签；从角色复制创建时不跳转', async () => {
+    const { callBots } = await import('@/stores/bots');
+    const createdBlank: Bot = { id: 'bot-blank', name: '空白Bot', config: defaultBotConfig() };
+    const createdCopy: Bot = { id: 'bot-copy', name: '复制Bot', config: defaultBotConfig() };
+    const createFn = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, bot: createdBlank })
+      .mockResolvedValueOnce({ ok: true, bot: createdCopy });
+    vi.mocked(callBots).mockImplementation(async (fn) =>
+      fn({ create: createFn, update: vi.fn() } as never)
+    );
+
+    const onClose = vi.fn();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    (globalThis as { window?: unknown }).window = window;
+    (globalThis as { document?: unknown }).document = window.document;
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('missing test root container');
+    const root = createRoot(container);
     try {
       act(() => {
-        data.onRoleChange?.('reviewer');
+        root.render(<BotDialog bot={null} onClose={onClose} />);
       });
-      expect(data.nameValue).toBe('自定义Bot');
-    } finally {
-      mountedEditCustom.unmount();
-    }
-
-    // 编辑已有 Bot（名称恰好等于原角色名）切换角色时跟随新角色名
-    const roleNamedBot: Bot = { id: 'b2', name: 'Worker', roleId: 'worker' };
-    const mountedEditSame = mountDialog(roleNamedBot);
-    try {
+      const form = container.querySelector('form');
       act(() => {
+        data.onNameChange?.('空白Bot');
+      });
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(createFn).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ name: '空白Bot', workspaceId: null })
+      );
+      expect(createFn.mock.calls[0]?.[0]).not.toHaveProperty('copyFromRoleId');
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(data.showBotConfig).toHaveBeenCalledWith('bot-blank');
+
+      // 选角色复制创建
+      data.showBotConfig.mockClear();
+      onClose.mockClear();
+      act(() => {
+        data.onNameChange?.('');
         data.onRoleChange?.('reviewer');
       });
-      expect(data.nameValue).toBe('代码审查员');
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(createFn).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          name: '代码审查员',
+          copyFromRoleId: 'reviewer',
+          workspaceId: null,
+        })
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(data.showBotConfig).not.toHaveBeenCalled();
     } finally {
-      mountedEditSame.unmount();
+      act(() => {
+        root.unmount();
+      });
+      (globalThis as { window?: unknown }).window = previousWindow;
+      (globalThis as { document?: unknown }).document = previousDocument;
     }
   });
 });

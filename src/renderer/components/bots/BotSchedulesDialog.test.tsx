@@ -1,4 +1,4 @@
-import type { Bot, BotChat, BotSchedule } from '@fynvra/core';
+import { type Bot, type BotChat, type BotSchedule, defaultBotConfig } from '@fynvra/core';
 import type { BotsView } from '@shared/types/bots';
 import { parseHTML } from 'linkedom';
 import type { ReactNode } from 'react';
@@ -62,7 +62,12 @@ vi.mock('@/components/ui/dialog', async () => {
   };
 });
 
-const bot: Bot = { id: 'b1', name: '早报 Bot', roleId: 'worker', workspaceId: 'ws-1' };
+const bot: Bot = {
+  id: 'b1',
+  name: '早报 Bot',
+  config: defaultBotConfig(),
+  workspaceId: 'ws-1',
+};
 
 beforeEach(() => {
   data.view = {
