@@ -5,7 +5,7 @@ import type {
   RoleMarketMcpPreview,
   RoleMarketRoleView,
 } from '@shared/types/roleMarket';
-import { BookOpen, Loader2, PackagePlus, RefreshCw, Store } from 'lucide-react';
+import { Loader2, PackagePlus, RefreshCw, Store, UserCog } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState } from 'react';
 import { Markdown } from '@/components/chat/Markdown';
 import { Badge } from '@/components/ui/badge';
@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { useLocale, useT } from '@/i18n/I18nProvider';
 import { useRolesStore } from '@/stores/roles';
 import { EmptyState, Field, InlineMessage, SectionHeader } from './common';
+import { PluginAuthor, PluginCard, PluginGrid } from './PluginCard';
 import {
   buildRoleInstallInput,
   defaultLocalRoleId,
@@ -118,7 +119,7 @@ export function RoleMarketTab() {
       ) : market.roles.length === 0 ? (
         <EmptyState icon={Store} title={t('settings.roles.market.empty')} />
       ) : (
-        <ul className="grid gap-3">
+        <PluginGrid>
           {market.roles.map((role) => (
             <MarketRoleItem
               key={role.id}
@@ -132,7 +133,7 @@ export function RoleMarketTab() {
               }}
             />
           ))}
-        </ul>
+        </PluginGrid>
       )}
 
       <RoleReadmeDialog target={readme} onClose={() => setReadme(null)} />
@@ -154,61 +155,66 @@ function MarketRoleItem({
   const action = roleMarketAction(role);
   const latest = role.latest;
   return (
-    <li className="rounded-lg border px-4 py-3">
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-medium text-sm">{role.name}</h3>
-            {role.installed && (
-              <Badge variant="outline">{t('settings.roles.market.installed')}</Badge>
-            )}
+    <PluginCard
+      icon={UserCog}
+      name={role.name}
+      badges={
+        (role.updateAvailable || role.revoked) && (
+          <>
             {role.updateAvailable && <Badge>{t('settings.roles.market.updateAvailable')}</Badge>}
             {role.revoked && (
               <Badge variant="destructive">{t('settings.roles.market.revokedBadge')}</Badge>
             )}
-          </div>
-          <p className="text-muted-foreground text-xs">
-            {t('settings.roles.market.by', { author: role.author })}
-            {latest && ` · ${t('settings.roles.market.latest', { version: latest.version })}`}
-            {role.installed &&
-              ` · ${t('settings.roles.market.installedAs', {
-                version: role.installed.version,
-                id: role.installed.roleId,
-              })}`}
-          </p>
-          {role.description && <p className="mt-1 text-sm">{role.description}</p>}
-          {role.revoked && (
-            <InlineMessage tone="error" className="mt-1 break-all">
-              {t('settings.roles.market.revoked', { reason: role.revoked.reason })}
-            </InlineMessage>
-          )}
-        </div>
-        <div className="flex shrink-0 gap-2">
-          {latest?.hasReadme && (
-            <Button size="sm" variant="ghost" onClick={() => onOpenReadme(latest.version)}>
-              <BookOpen />
-              {t('settings.roles.market.readme')}
-            </Button>
-          )}
-          {(action === 'install' || action === 'update') && latest ? (
-            <Button size="sm" onClick={() => onInstall(latest.version)}>
-              {action === 'install' ? <PackagePlus /> : <RefreshCw />}
-              {t(`settings.roles.market.${action}`)}
-            </Button>
-          ) : (
-            <Button size="sm" variant="outline" disabled>
-              {t(
-                action === 'unavailable'
-                  ? 'settings.roles.market.unavailable'
-                  : action === 'revoked'
-                    ? 'settings.roles.market.revokedBadge'
-                    : 'settings.roles.market.installed'
-              )}
-            </Button>
-          )}
-        </div>
-      </div>
-    </li>
+          </>
+        )
+      }
+      description={role.description}
+      extra={
+        (role.installed || role.revoked) && (
+          <>
+            {role.installed && (
+              <p className="truncate text-muted-foreground text-xs">
+                {t('settings.roles.market.installedAs', {
+                  version: role.installed.version,
+                  id: role.installed.roleId,
+                })}
+              </p>
+            )}
+            {role.revoked && (
+              <InlineMessage tone="error" className="mt-1 break-all">
+                {t('settings.roles.market.revoked', { reason: role.revoked.reason })}
+              </InlineMessage>
+            )}
+          </>
+        )
+      }
+      author={
+        <PluginAuthor
+          icon="person"
+          name={role.author}
+          note={latest && t('settings.roles.market.latest', { version: latest.version })}
+        />
+      }
+      actions={
+        (action === 'install' || action === 'update') && latest ? (
+          <Button size="sm" onClick={() => onInstall(latest.version)}>
+            {action === 'install' ? <PackagePlus /> : <RefreshCw />}
+            {t(`settings.roles.market.${action}`)}
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" disabled>
+            {t(
+              action === 'unavailable'
+                ? 'settings.roles.market.unavailable'
+                : action === 'revoked'
+                  ? 'settings.roles.market.revokedBadge'
+                  : 'settings.roles.market.installed'
+            )}
+          </Button>
+        )
+      }
+      onOpen={latest?.hasReadme ? () => onOpenReadme(latest.version) : undefined}
+    />
   );
 }
 

@@ -1336,7 +1336,6 @@ export const en: MessagesShape<typeof zhCN> = {
         revokedBadge: 'Revoked',
         revoked: 'The installed version was revoked: {reason}',
         updateAvailable: 'Update available',
-        readme: 'Readme',
         readmeLoading: 'Loading readme…',
         installTitle: 'Install "{name}" {version}',
         updateTitle: 'Update "{name}" {from} → {version}',
