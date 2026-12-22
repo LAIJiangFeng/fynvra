@@ -2,9 +2,10 @@ import { asRecord } from '../guards';
 import { AGY_HOST_MCP_BUDGET_BYTES, AGY_MCP_SERVER_NAME } from './constants';
 
 /**
- * Built-in coding and web tools that `agy` provides natively, so we never duplicate them on Host MCP.
+ * 非群会话中由 `agy` 原生提供、不在 Host MCP 重复暴露的内置读写/命令/网页工具。
+ * 群会话里禁用内置工具，因此这些工具也会通过 Host MCP 暴露并排在直挂列表最前面。
  */
-const NOT_EXPOSED = new Set([
+const NOT_EXPOSED_LIST = [
   'read',
   'write',
   'edit',
@@ -16,7 +17,14 @@ const NOT_EXPOSED = new Set([
   'ls',
   'git_readonly',
   'web_fetch',
-]);
+] as const;
+
+const NOT_EXPOSED = new Set<string>(NOT_EXPOSED_LIST);
+
+export interface AgyHostToolsOptions {
+  /** 是否为群会话：开启时把 Fynvra 的文件、命令与网页工具也暴露并置顶直挂，不被预算挤进懒加载 */
+  group?: boolean;
+}
 
 /**
  * Core Fynvra tools prioritized as eager declarations within AGY_HOST_MCP_BUDGET_BYTES.
@@ -73,8 +81,9 @@ export interface AgyHostToolSet {
   lazy: HostMcpToolEntry[];
 }
 
-export function isExposedToAgy(name: string): boolean {
-  return !NOT_EXPOSED.has(name) && !META_TOOLS.has(name);
+export function isExposedToAgy(name: string, options?: AgyHostToolsOptions): boolean {
+  if (META_TOOLS.has(name)) return false;
+  return options?.group === true || !NOT_EXPOSED.has(name);
 }
 
 const encoder = new TextEncoder();
@@ -123,12 +132,14 @@ function sanitizeSchema(parameters: unknown): Record<string, unknown> {
 
 export function agyHostTools(
   tools: readonly ExposableTool[],
-  budget = AGY_HOST_MCP_BUDGET_BYTES
+  budget = AGY_HOST_MCP_BUDGET_BYTES,
+  options?: AgyHostToolsOptions
 ): AgyHostToolSet {
+  const isGroup = options?.group === true;
   const seen = new Set<string>();
   const candidates: HostMcpToolEntry[] = [];
   for (const tool of tools) {
-    if (!tool?.name || !isExposedToAgy(tool.name) || seen.has(tool.name)) continue;
+    if (!tool?.name || !isExposedToAgy(tool.name, options) || seen.has(tool.name)) continue;
     seen.add(tool.name);
     candidates.push({
       name: tool.name,
@@ -137,7 +148,22 @@ export function agyHostTools(
     });
   }
 
+  // 群会话下把文件和命令工具置顶直挂，无论 30,000 B 预算是否紧张都不挤进懒加载。
+  const groupPinned = isGroup
+    ? candidates
+        .map((tool, index) => ({
+          tool,
+          index,
+          rank: (NOT_EXPOSED_LIST as readonly string[]).indexOf(tool.name),
+        }))
+        .filter((entry) => entry.rank >= 0)
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map((entry) => entry.tool)
+    : [];
+  const groupPinnedSet = new Set(groupPinned);
+
   const core = candidates
+    .filter((tool) => !groupPinnedSet.has(tool))
     .map((tool, index) => ({
       tool,
       index,
@@ -148,8 +174,8 @@ export function agyHostTools(
     .map((entry) => entry.tool);
 
   const metaBytes = META_ENTRIES.reduce((sum, entry) => sum + hostMcpToolBytes(entry), 0);
-  const eager: HostMcpToolEntry[] = [];
-  let used = metaBytes;
+  const eager: HostMcpToolEntry[] = [...groupPinned];
+  let used = metaBytes + groupPinned.reduce((sum, entry) => sum + hostMcpToolBytes(entry), 0);
   for (const tool of core) {
     const size = hostMcpToolBytes(tool);
     if (used + size > budget) continue;

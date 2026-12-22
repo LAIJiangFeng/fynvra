@@ -503,10 +503,11 @@ const HOME_SECRET_PATHS = [
   '.netrc',
   '.npmrc',
   '.pypirc',
-  // 其他编码助手的配置与凭据（auth.json 里有 API key 明文）
+  // 其他编码助手的配置与凭据（auth.json 里有 API key 明文）与本机 agy 对话/配置目录
   '.pi',
   '.codex',
   '.claude',
+  '.gemini',
 ];
 
 /**

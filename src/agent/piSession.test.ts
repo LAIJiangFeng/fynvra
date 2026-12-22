@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Message } from '@earendil-works/pi-ai';
+import { type Message, normalizeContext } from '@earendil-works/pi-ai';
 import {
   type AgentSession,
   SessionManager,
@@ -19,6 +19,9 @@ import { AGY_API_ID, AGY_RUNTIME_PROVIDER_ID } from '@shared/agy/constants';
 import { PI_ULTRA_API_ID, PI_ULTRA_RUNTIME_PROVIDER_ID } from '@shared/piUltra/constants';
 import type { SpawnSessionSpec } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closeHostMcp } from './agy/hostMcp';
+import { closeAllAgySessions } from './agy/registry';
+import { setAgyWorkerConfig } from './agy/workerConfig';
 import { completeText, createPiSessionFactory, toMcpServerConfig } from './piSession';
 
 const mocks = vi.hoisted(() => ({ createRoleSession: vi.fn() }));
@@ -1065,5 +1068,180 @@ describe('createPiSessionFactory agy-acp compaction guard', () => {
         new AbortController().signal
       )
     ).rejects.toThrow(/pi-ultra-rpc/);
+  });
+
+  it('profile: group 会同时挂载 agy 桥与 Pi Ultra 桥，向 agy 桥传递技能，且 API 模型自动压缩开关不变', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fynvra-pi-group-bridges-'));
+    dirs.push(dir);
+    const agentDir = join(dir, 'agent');
+    const skillDir = join(dir, 'skills', 'group-skill');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: group-skill\ndescription: Skill visible in group agy bridge\n---\nInstructions.',
+      'utf8'
+    );
+
+    const captureAppendPath = join(dir, 'captured-append.txt');
+    const fakeAgyScript = join(dir, 'fake-agy-group-skills.mjs');
+    writeFileSync(
+      fakeAgyScript,
+      `
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+createInterface({ input: process.stdin }).on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.27' }, agentCapabilities: { mcpCapabilities: { http: true } }, _meta: { antigravity: { systemPrompt: { append: true } } } } });
+  } else if (msg.method === 'session/new') {
+    writeFileSync(${JSON.stringify(captureAppendPath)}, msg.params._meta?.antigravity?.systemPrompt?.append || '', 'utf8');
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-grp-1', configOptions: [{ id: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }] } });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-grp-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } } });
+  } else if (typeof msg.method === 'string') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+});
+`,
+      'utf8'
+    );
+    const fakeBin =
+      process.platform === 'win32'
+        ? (() => {
+            const cmd = join(dir, 'fake-agy-group-skills.cmd');
+            writeFileSync(
+              cmd,
+              `@echo off\r\n"${process.execPath}" "${fakeAgyScript}" %*\r\n`,
+              'utf8'
+            );
+            return cmd;
+          })()
+        : (() => {
+            chmodSync(fakeAgyScript, 0o755);
+            return fakeAgyScript;
+          })();
+    setAgyWorkerConfig({
+      binaryPath: fakeBin,
+      models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', thinkingLevels: [] }],
+    });
+
+    const { streamAgy } = await import('./agy/provider');
+    const piSession = fakePiSession({
+      systemPrompt: 'sys',
+      isIdle: true,
+      isStreaming: false,
+      isCompacting: false,
+      model: { id: 'claude-opus-5-5', provider: 'fynvra-a', api: 'anthropic-messages' },
+      setModel: vi.fn(async (nextModel: { id: string; provider: string; api: string }) => {
+        piSession.model = nextModel;
+      }),
+      setThinkingLevel: vi.fn(),
+    });
+    (piSession.agent as { state?: unknown }).state = { tools: [], messages: [] };
+    (piSession.agent as { prompt?: () => Promise<unknown> }).prompt = async () =>
+      streamAgy(
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          api: AGY_API_ID,
+          provider: AGY_RUNTIME_PROVIDER_ID,
+          baseUrl: 'http://agy-cli.invalid',
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 1000,
+          maxTokens: 100,
+        },
+        normalizeContext({
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }],
+        })
+      ).result();
+    mocks.createRoleSession.mockResolvedValue({
+      session: piSession,
+      warnings: [],
+      dispose: vi.fn(),
+    });
+
+    const open = createPiSessionFactory({
+      agentDir,
+      resolveModel: async (modelSpec) =>
+        ({
+          model: {
+            id: modelSpec.modelId,
+            provider: modelSpec.providerId,
+            api: modelSpec.api,
+            contextWindow: 200_000,
+          },
+          windowSource: 'catalog',
+        }) as unknown as ResolvedModel,
+    });
+
+    const session = await open({
+      identity: { sessionId: 'group-bridges-1', generation: 1 },
+      spec: {
+        role: {
+          id: 'assistant',
+          name: 'Assistant',
+          skillIds: ['group-skill'],
+          mcpServerIds: [],
+          tools: 'all',
+          approvalMode: 'auto-edits',
+        },
+        cwd: dir,
+        sessionFile: join(agentDir, 'sessions', 'group-bridges-1.jsonl'),
+        model: { providerId: 'fynvra-a', api: 'anthropic-messages', modelId: 'claude-opus-5-5' },
+        skills: [skillDir],
+        mcpServers: [],
+        worker: false,
+        roles: [],
+        compactionStrategy: 'native',
+        profile: 'group',
+      },
+      host: null,
+      workerHost: null,
+    });
+
+    try {
+      // 1. 群会话使用普通 API 模型时，挂上两座桥后自动压缩仍保持 native 策略（true）
+      expect(piSession.settingsManager.getCompactionEnabled()).toBe(true);
+
+      // 2. 切到 Pi Ultra 触发 piUltraBridge.onModelChanged，关闭自动压缩
+      await session.setModel({
+        providerId: PI_ULTRA_RUNTIME_PROVIDER_ID,
+        api: PI_ULTRA_API_ID,
+        modelId: 'gemini-4-carbon',
+      });
+      expect(piSession.settingsManager.getCompactionEnabled()).toBe(false);
+
+      // 3. 切回普通 API 模型恢复 native 自动压缩
+      await session.setModel({
+        providerId: 'fynvra-a',
+        api: 'anthropic-messages',
+        modelId: 'claude-opus-5-5',
+      });
+      expect(piSession.settingsManager.getCompactionEnabled()).toBe(true);
+
+      // 4. 切到 agy-acp 触发 agyBridge.onModelChanged，关闭自动压缩并执行一轮验证技能列表已送入 agy 桥
+      await session.setModel({
+        providerId: AGY_RUNTIME_PROVIDER_ID,
+        api: AGY_API_ID,
+        modelId: 'gemini-4-neon',
+      });
+      expect(piSession.settingsManager.getCompactionEnabled()).toBe(false);
+
+      await (piSession.agent as unknown as { prompt: () => Promise<unknown> }).prompt();
+      const capturedAppend = readFileSync(captureAppendPath, 'utf8');
+      expect(capturedAppend).toContain('group-skill');
+      expect(capturedAppend).toContain('mcp_fynvra_read');
+    } finally {
+      setAgyWorkerConfig({ models: [] });
+      await session.dispose();
+      await closeAllAgySessions();
+      await closeHostMcp();
+    }
   });
 });

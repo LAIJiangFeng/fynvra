@@ -4498,6 +4498,7 @@ describe('createAgentHost profile sessions', () => {
         join(homedir(), '.pi'),
         join(homedir(), '.codex'),
         join(homedir(), '.claude'),
+        join(homedir(), '.gemini'),
         join(homedir(), '.codex', 'auth.json'),
         join(homedir(), '.cc-switch', 'cc-switch.db'),
       ])
