@@ -4,6 +4,7 @@ import type { PiUltraStatusView } from '@shared/piUltra/types';
 import type { BotModelInfo, BotsView } from '@shared/types/bots';
 import type { ModelProviderOption } from '@shared/types/chat';
 import type { IpcResult } from '@shared/types/ipc';
+import type { ModelProviderView } from '@shared/types/llm';
 import { parseHTML } from 'linkedom';
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -28,7 +29,11 @@ const data = vi.hoisted(() => ({
       approvalMode: 'auto-edits',
     },
   ] as Role[],
-  modelOptions: null as { options: ModelProviderOption[]; providers: [] } | null,
+  modelOptions: null as {
+    options: ModelProviderOption[];
+    providers: ModelProviderView[];
+  } | null,
+  providers: [] as ModelProviderView[],
   agy: null as AgyStatusView | null,
   piUltra: null as PiUltraStatusView | null,
   memoryScopeIds: [] as Array<string | undefined>,
@@ -48,7 +53,15 @@ const data = vi.hoisted(() => ({
   modelInfoByBot: new Map<string, IpcResult<BotModelInfo>>(),
   buttonClicks: new Map<string, (() => void) | undefined>(),
   buttons: [] as Array<{ label: string; onClick?: () => void }>,
-  menuItems: [] as Array<{ label: string; disabled?: boolean; onClick?: () => void }>,
+  menuItems: [] as Array<{
+    label: string;
+    variant?: string;
+    disabled?: boolean;
+    onClick?: () => void;
+  }>,
+  dialogCalls: [] as Array<{ bot: Bot | null }>,
+  removeCalls: [] as Array<Pick<Bot, 'id' | 'name' | 'workspaceId'>>,
+  removeResult: true,
   refresh: vi.fn(async () => {}),
   confirmResult: true,
   confirmCalls: [] as unknown[],
@@ -207,16 +220,24 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
       createElement('ul', null, children),
     DropdownMenuItem: ({
       children,
+      variant = 'default',
       disabled,
       onClick,
     }: {
       children?: ReactNode;
+      variant?: 'default' | 'destructive';
       disabled?: boolean;
       onClick?: () => void;
     }) => {
-      data.menuItems.push({ label: extractText(children), disabled, onClick });
-      return createElement('li', { role: 'menuitem', 'aria-disabled': disabled }, children);
+      const label = extractText(children);
+      data.menuItems.push({ label, variant, disabled, onClick });
+      return createElement(
+        'li',
+        { role: 'menuitem', 'data-variant': variant ?? 'default', 'aria-disabled': disabled },
+        createElement('button', { type: 'button', disabled, onClick }, children)
+      );
     },
+    DropdownMenuSeparator: () => createElement('li', { role: 'separator' }),
   };
 });
 vi.mock('@/components/ui/popover', async () => {
@@ -401,14 +422,17 @@ vi.mock('@/stores/bots', () => {
   return {
     useBotsStore,
     callBots: vi.fn(async (fn: (api: typeof mockApi) => Promise<unknown>) => fn(mockApi)),
-    confirmRemoveBot: vi.fn(async () => true),
+    confirmRemoveBot: vi.fn(async (bot: Pick<Bot, 'id' | 'name' | 'workspaceId'>) => {
+      data.removeCalls.push(bot);
+      return data.removeResult;
+    }),
   };
 });
 vi.mock('@/stores/providers', () => {
   const loadModelOptions = vi.fn(async () => {});
   const state = () => ({
     modelOptions: data.modelOptions,
-    providers: data.modelOptions?.providers ?? [],
+    providers: data.providers,
     agy: data.agy,
     piUltra: data.piUltra,
     modelOptionsError: null,
@@ -464,7 +488,18 @@ vi.mock('@/components/bots/BotAvatar', () => ({
     <span data-bot-avatar={bot?.id ?? ''} className={className} />
   ),
 }));
-vi.mock('@/components/bots/BotDialog', () => ({ BotDialog: () => null }));
+vi.mock('@/components/bots/BotDialog', () => ({
+  BotDialog: ({ bot, onClose }: { bot: Bot | null; onClose: () => void }) => {
+    data.dialogCalls.push({ bot });
+    return (
+      <div data-bot-dialog={bot?.id ?? 'new'}>
+        <button type="button" onClick={onClose}>
+          close-bot-dialog
+        </button>
+      </div>
+    );
+  },
+}));
 vi.mock('@/components/bots/BotSchedulesPanel', () => ({
   BotSchedulesPanel: ({ bot, embedded }: { bot: Bot; embedded?: boolean }) => {
     data.scheduleBotIds.push(bot.id);
@@ -561,6 +596,28 @@ beforeEach(() => {
       approvalMode: 'supervised',
     },
   ];
+  data.providers = [
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      api: 'anthropic-messages',
+      baseUrl: 'https://api.anthropic.com',
+      hasApiKey: true,
+      apiKeyMask: 'sk-***',
+      enabled: true,
+      models: [{ id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' }],
+    },
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      api: 'openai-completions',
+      baseUrl: 'https://api.openai.com',
+      hasApiKey: true,
+      apiKeyMask: 'sk-***',
+      enabled: true,
+      models: [{ id: 'gpt-5.5', name: 'GPT-5.5' }],
+    },
+  ];
   data.modelOptions = {
     options: [
       {
@@ -631,6 +688,9 @@ beforeEach(() => {
   data.buttonClicks.clear();
   data.buttons = [];
   data.menuItems = [];
+  data.dialogCalls = [];
+  data.removeCalls = [];
+  data.removeResult = true;
   data.refresh.mockClear();
   data.confirmResult = true;
   data.confirmCalls = [];
@@ -644,7 +704,7 @@ beforeEach(() => {
 });
 
 describe('BotsSettings 设置页', () => {
-  it('头部展示头像/名称/默认标记与编辑删除按钮（不显示角色名），渲染「基本/配置/群聊/定时任务/记忆」五个页签；基本页签不含角色行与「Bot 专属文件夹」', async () => {
+  it('右侧不渲染头部卡片、基本页签无模型行，左侧「…」菜单依次为编辑/设为默认/分隔线/删除并支持编辑与删除', async () => {
     data.view = {
       bots: [custom, assistant],
       defaultBotId: 'b1',
@@ -669,30 +729,38 @@ describe('BotsSettings 设置页', () => {
     expect(html).toContain('>定时任务<');
     expect(html).toContain('>记忆<');
 
-    // 头部有 48px 头像、默认标记、编辑/删除按钮
-    expect(html).toContain('size-12 rounded-xl');
+    // 右侧不再渲染顶部大头像头部卡片，也不在「基本」页签查询 modelInfo 或渲染模型行
+    expect(html).not.toContain('size-12 rounded-xl');
     expect(html).toContain('>默认<');
-    expect(html).toContain('>编辑<');
-    expect(html).toContain('>删除<');
+    expect(data.modelInfoCalls).toEqual([]);
 
-    // 头部和左侧列表不再显示角色名；不出现「Bot 专属文件夹」
+    // 左侧菜单顺序：编辑 → 取消默认/设为默认 → 分隔线 → 删除（destructive）
+    expect(data.menuItems.slice(0, 3)).toMatchObject([
+      { label: '编辑', variant: 'default' },
+      { label: '取消默认', variant: 'default', disabled: false },
+      { label: '删除', variant: 'destructive' },
+    ]);
+    expect(html).toContain('role="separator"');
+
+    // 左侧列表不再显示角色名；不出现「Bot 专属文件夹」
     expect(html).not.toContain('Bot 专属文件夹');
     expect(html).not.toContain('专属文件夹');
     expect(html).not.toContain('通用');
     expect(html).toContain('>Fynvra<');
 
-    // 去掉了长段说明文字（最多放进 title 悬停提示）
+    // 去掉了长段说明文字
     expect(html).not.toContain('Bot 在桌面对话里自己记下的偏好和约定');
 
-    // 基本页签：工作文件夹直接显示路径，无「恢复默认」（因为 custom: false），基本卡片只含工作文件夹这一条目录行
+    // 基本页签：只剩工作文件夹和群聊开关，无模型行
     expect(html).toContain('工作文件夹');
     expect(html).toContain('title="/userData/bots/b1"');
     expect(html).toContain('允许在群聊里使用');
     expect(html).toContain('role="switch"');
 
-    // 验证「允许在群聊里使用」开关与工作文件夹按钮回调
+    // 验证「允许在群聊里使用」开关、工作文件夹按钮以及「…」菜单的编辑/删除
     const mounted = mountSettings();
     try {
+      expect(data.modelInfoCalls).toEqual([]);
       const switchBtn = mounted.container.querySelector<HTMLButtonElement>('button[role="switch"]');
       expect(switchBtn?.getAttribute('aria-checked')).toBe('true');
       await act(async () => {
@@ -721,6 +789,28 @@ describe('BotsSettings 设置页', () => {
       });
       expect(data.openInCalls).toEqual([{ workspaceId: 'ws-priv', appId: 'explorer' }]);
       expect(data.chooseWorkDirCalls).toEqual(['b1']);
+
+      // 点击「…」里的「编辑」打开 BotDialog
+      const editBtn = [...mounted.container.querySelectorAll('li[role="menuitem"] button')].find(
+        (btn) => btn.textContent === '编辑'
+      );
+      expect(editBtn).toBeDefined();
+      act(() => {
+        editBtn?.click();
+      });
+      expect(data.dialogCalls.at(-1)?.bot?.id).toBe('b1');
+      expect(mounted.container.querySelector('[data-bot-dialog="b1"]')).not.toBeNull();
+
+      // 点击第二个 Bot「…」里的「删除」走 confirmRemoveBot
+      const removeBtns = [
+        ...mounted.container.querySelectorAll('li[role="menuitem"] button'),
+      ].filter((btn) => btn.textContent === '删除');
+      expect(removeBtns).toHaveLength(2);
+      await act(async () => {
+        removeBtns[1]?.click();
+        await Promise.resolve();
+      });
+      expect(data.removeCalls).toEqual([assistant]);
     } finally {
       mounted.unmount();
     }
@@ -931,11 +1021,12 @@ describe('BotsSettings 设置页', () => {
     expect(data.buttons.filter((item) => item.label === '打开')).toHaveLength(0);
     expect(data.buttons.filter((item) => item.label === '更改…')).toHaveLength(1);
 
-    // 设为默认菜单调用
+    // 设为默认菜单调用（第 0 项为「编辑」，第 1 项为「设为默认」）
+    data.menuItems = [];
     data.view = { bots: [custom], chats: [], candidates: [], connectors: [] };
     renderToStaticMarkup(<BotsSettings />);
-    expect(data.menuItems[0]).toMatchObject({ label: '设为默认', disabled: false });
-    data.menuItems[0]?.onClick?.();
+    expect(data.menuItems[1]).toMatchObject({ label: '设为默认', disabled: false });
+    data.menuItems[1]?.onClick?.();
     await Promise.resolve();
     expect(data.setDefaultCalls).toEqual(['b1']);
 
@@ -947,7 +1038,7 @@ describe('BotsSettings 设置页', () => {
     expect(emptyHtml).toContain('新建 Bot');
   });
 
-  it('「基本」页签模型一行为只读（展示模型名、思考档位、默认标记、警告与群回退提示），不渲染模型下拉', async () => {
+  it('modelInfo 只在「配置」页签查询并用于显示「默认（X）」，「基本」页签不查询且不渲染模型行', async () => {
     data.view = {
       bots: [custom, assistant],
       chats: [],
@@ -957,19 +1048,11 @@ describe('BotsSettings 设置页', () => {
     data.modelInfoByBot.set('b1', {
       ok: true,
       model: {
-        providerId: 'agy-cli',
-        modelId: 'gemini-4-neon',
-        modelName: 'Gemini 4 Neon',
-        thinking: 'high',
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
       },
       source: 'default',
-      warning: 'Bot 选择的模型（old/deleted）不可用，已改用 Gemini 4 Neon',
-      groupModel: {
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet-5-5',
-        modelName: 'Claude Sonnet 5.5',
-      },
-      groupFallback: true,
     });
     data.modelInfoByBot.set('assistant', {
       ok: true,
@@ -987,17 +1070,21 @@ describe('BotsSettings 设置页', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(data.modelInfoCalls).toEqual(['b1']);
+      // 「基本」页签不查询 modelInfo，也不渲染模型选择器或只读模型行
+      expect(data.modelInfoCalls).toEqual([]);
       const basicHtml = mounted.container.innerHTML;
-      expect(basicHtml).toContain('模型');
-      expect(basicHtml).toContain('Gemini 4 Neon');
-      expect(basicHtml).toContain('>默认<');
-      expect(basicHtml).toContain('Bot 选择的模型（old/deleted）不可用');
-      expect(basicHtml).toContain('群聊不能用本机 CLI 模型，群里会改用 Claude Sonnet 5.5');
       expect(basicHtml).not.toContain('data-select-trigger');
-      expect(basicHtml).not.toContain('role="option"');
+      expect(basicHtml).not.toContain('GPT-5.5');
 
-      // 切换 Bot 展示单独配置的模型，且无群聊回退和错误提示
+      // 切到「配置」页签才查询 modelInfo，来源为 default 时显示「默认（GPT-5.5）」
+      await act(async () => {
+        mounted.clickTab('config');
+        await Promise.resolve();
+      });
+      expect(data.modelInfoCalls).toEqual(['b1']);
+      expect(mounted.container.innerHTML).toContain('默认（GPT-5.5）');
+
+      // 切到「小助理」（source: 'bot'）时显示「默认」
       const assistantBtn = [...mounted.container.querySelectorAll('button')].find((btn) =>
         btn.textContent?.includes('小助理')
       );
@@ -1005,19 +1092,88 @@ describe('BotsSettings 设置页', () => {
         assistantBtn?.click();
         await Promise.resolve();
       });
-      expect(mounted.container.innerHTML).toContain('GPT-5.5');
+      expect(data.modelInfoCalls).toEqual(['b1', 'assistant']);
+      expect(mounted.container.innerHTML).not.toContain('默认（GPT-5.5）');
+    } finally {
+      mounted.unmount();
+    }
+  });
 
-      // 切回「基本」页签重新查询：modelInfo 出错时显示错误文字
-      mounted.clickTab('schedules');
-      data.modelInfoByBot.set('assistant', {
-        ok: false,
-        error: '模型服务「OpenAI」已停用',
-      });
+  it('「配置」有未保存改动时删除另一个 Bot 不影响当前编辑与切换确认；删除当前选中的 Bot 时才清掉脏状态', async () => {
+    data.view = {
+      bots: [custom, assistant],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const mounted = mountSettings();
+    try {
+      mounted.clickTab('config');
       await act(async () => {
-        mounted.clickTab('basic');
         await Promise.resolve();
       });
-      expect(mounted.container.innerHTML).toContain('模型服务「OpenAI」已停用');
+      act(() => {
+        data.onPromptChange?.('未保存的新提示词');
+      });
+
+      // 删除未选中的第二个 Bot（assistant）：不清空选中与 configDirty，切换页签仍提示放弃
+      const removeBtns = () =>
+        [...mounted.container.querySelectorAll('li[role="menuitem"] button')].filter(
+          (btn) => btn.textContent === '删除'
+        );
+      await act(async () => {
+        removeBtns()[1]?.click();
+        await Promise.resolve();
+      });
+      expect(data.removeCalls).toEqual([assistant]);
+
+      data.view = {
+        bots: [custom],
+        chats: [],
+        candidates: [],
+        connectors: [],
+      };
+      mounted.rerender();
+
+      data.confirmResult = false;
+      await act(async () => {
+        mounted.container.querySelector<HTMLButtonElement>('button[data-tab="basic"]')?.click();
+        await Promise.resolve();
+      });
+      expect(data.confirmCalls).toHaveLength(1);
+      expect(
+        mounted.container.querySelector('button[data-tab="config"]')?.getAttribute('aria-selected')
+      ).toBe('true');
+
+      // 删除当前选中的 Bot（custom）：清掉选中状态与 configDirty
+      data.view = {
+        bots: [custom, assistant],
+        chats: [],
+        candidates: [],
+        connectors: [],
+      };
+      mounted.rerender();
+      await act(async () => {
+        removeBtns()[0]?.click();
+        await Promise.resolve();
+      });
+      data.view = {
+        bots: [assistant],
+        chats: [],
+        candidates: [],
+        connectors: [],
+      };
+      mounted.rerender();
+
+      await act(async () => {
+        mounted.container.querySelector<HTMLButtonElement>('button[data-tab="basic"]')?.click();
+        await Promise.resolve();
+      });
+      // 没有再弹出放弃确认框，直接切到 basic
+      expect(data.confirmCalls).toHaveLength(1);
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
     } finally {
       mounted.unmount();
     }
