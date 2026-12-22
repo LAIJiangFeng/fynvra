@@ -313,6 +313,24 @@ describe('bots IPC', () => {
       deliver: { desktop: true, chats: [{ pluginId: 'p', chatId: 'g' }] },
       enabled: true,
     });
+    for (const minutes of [1, 1441]) {
+      await invoke(IPC_CHANNELS.BOTS_SCHEDULE_SAVE, {
+        botId: 'bot-1',
+        name: '间隔',
+        prompt: 'ping',
+        when: { kind: 'interval', minutes },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      });
+      expect(scheduler.save).toHaveBeenLastCalledWith({
+        botId: 'bot-1',
+        name: '间隔',
+        prompt: 'ping',
+        when: { kind: 'interval', minutes },
+        deliver: { desktop: true, chats: [] },
+        enabled: true,
+      });
+    }
     await invoke(IPC_CHANNELS.BOTS_SCHEDULE_REMOVE, { id: 'sched-1' });
     expect(scheduler.remove).toHaveBeenCalledWith('sched-1');
     await invoke(IPC_CHANNELS.BOTS_SCHEDULE_RUN_NOW, { id: 'sched-1' });
@@ -477,7 +495,7 @@ describe('bots IPC', () => {
           botId: 'bot-1',
           name: '晨报',
           prompt: 'hi',
-          when: { kind: 'interval', minutes: 14 },
+          when: { kind: 'interval', minutes: 0 },
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },
@@ -488,7 +506,29 @@ describe('bots IPC', () => {
           botId: 'bot-1',
           name: '晨报',
           prompt: 'hi',
-          when: { kind: 'interval', minutes: 1441 },
+          when: { kind: 'interval', minutes: -5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 1.5 },
+          deliver: { desktop: true, chats: [] },
+          enabled: true,
+        },
+      ],
+      [
+        IPC_CHANNELS.BOTS_SCHEDULE_SAVE,
+        {
+          botId: 'bot-1',
+          name: '晨报',
+          prompt: 'hi',
+          when: { kind: 'interval', minutes: 525_601 },
           deliver: { desktop: true, chats: [] },
           enabled: true,
         },

@@ -2261,7 +2261,6 @@ export const en: MessagesShape<typeof zhCN> = {
         modeInterval: 'Every N minutes',
         time: 'Time',
         minutes: 'Interval (minutes)',
-        minutesHint: '15-1440 minutes',
         deliver: 'Deliver to',
         deliverDesktop: 'Desktop notification',
         deliverChats: 'Groups & direct chats',

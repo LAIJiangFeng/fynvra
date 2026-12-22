@@ -32,9 +32,9 @@ export const MAX_BOT_REF_CHARS = 200;
 export const MAX_BOT_CANDIDATES = 200;
 /** 定时任务提示词长度上限。 */
 export const MAX_BOT_SCHEDULE_PROMPT_CHARS = 8_000;
-/** 定时任务间隔模式分钟数下限与上限。 */
-export const MIN_BOT_SCHEDULE_INTERVAL_MINUTES = 15;
-export const MAX_BOT_SCHEDULE_INTERVAL_MINUTES = 1_440;
+/** 定时任务间隔模式分钟数下限（1 分钟）与防异常上限（525 600 分钟，即一年）。 */
+export const MIN_BOT_SCHEDULE_INTERVAL_MINUTES = 1;
+export const MAX_BOT_SCHEDULE_INTERVAL_MINUTES = 525_600;
 /** 定时任务推送的群 / 私聊上限。 */
 export const MAX_BOT_SCHEDULE_CHATS = 20;
 

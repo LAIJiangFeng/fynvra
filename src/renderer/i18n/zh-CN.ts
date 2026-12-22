@@ -2178,7 +2178,6 @@ export const zhCN = {
         modeInterval: '每隔 N 分钟',
         time: '时间',
         minutes: '间隔（分钟）',
-        minutesHint: '15–1440 分钟',
         deliver: '推送到',
         deliverDesktop: '桌面通知',
         deliverChats: '群 / 私聊',
