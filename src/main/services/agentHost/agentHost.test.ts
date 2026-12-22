@@ -11,6 +11,8 @@ import {
   type ThinkingLevel,
   type Workflow,
 } from '@fynvra/core';
+import type { AgyModelEntry } from '@shared/agy/types';
+import type { PiUltraModelEntry } from '@shared/piUltra/types';
 import {
   type AgentApprovalRequest,
   type AgentCommand,
@@ -3340,14 +3342,22 @@ describe('createAgentHost model choice', () => {
     const env = modelEnv();
 
     // 1. 角色配了模型（architect: anthropic/claude-haiku-5-5, thinking: off）→ source 为 'role'
-    const roleModel = await env.host.botModelFor('architect');
+    const roleModel = await env.host.botModelFor({ roleId: 'architect' });
     expect(roleModel).toEqual({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-haiku-5-5',
-      modelName: 'Claude Haiku 5.5',
-      thinking: 'off',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-haiku-5-5',
+        modelName: 'Claude Haiku 5.5',
+        thinking: 'off',
+      },
       source: 'role',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-haiku-5-5',
+        modelName: 'Claude Haiku 5.5',
+        thinking: 'off',
+      },
     });
     const botFromRole = await env.host.create({
       workspaceId: 'ws-1',
@@ -3364,13 +3374,20 @@ describe('createAgentHost model choice', () => {
     expect(env.remembered).toEqual([]);
 
     // 2. 角色没配模型（worker）→ 回落到第一个可用服务模型，source 为 'default'
-    const defaultModel = await env.host.botModelFor('worker');
+    const defaultModel = await env.host.botModelFor({ roleId: 'worker' });
     expect(defaultModel).toEqual({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
       source: 'default',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
     });
     const botFromDefault = await env.host.create({
       workspaceId: 'ws-1',
@@ -3428,9 +3445,142 @@ describe('createAgentHost model choice', () => {
         list: async () => [...BUILTIN_ROLES, brokenRole],
       },
     });
-    expect(await brokenEnv.host.botModelFor('broken-role')).toEqual({
+    expect(await brokenEnv.host.botModelFor({ roleId: 'broken-role' })).toEqual({
       ok: false,
       error: expect.stringContaining('Old'),
+    });
+  });
+
+  it('角色配本机 CLI（agy / Pi Ultra）时：groupModel 改用首个可用 API 模型且带 groupFallback，带 bot.chat 的 create 绝不建出 CLI 群会话', async () => {
+    const agyModels: AgyModelEntry[] = [
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        thinkingLevels: ['low', 'high'],
+        defaultThinking: 'low',
+      },
+    ];
+    const piUltraModels: PiUltraModelEntry[] = [
+      {
+        id: 'gemini-4-carbon',
+        name: 'Gemini 4 Carbon',
+        thinkingLevels: ['low', 'medium', 'high'],
+        defaultThinking: 'medium',
+      },
+    ];
+    const agyRole: Role = {
+      ...tester,
+      id: 'agy-role',
+      model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
+    };
+    const piRole: Role = {
+      ...tester,
+      id: 'pi-role',
+      model: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon', thinking: 'medium' },
+    };
+    let providers: StoredProvider[] = [disabled, anthropic, openai];
+    const agySource = { enabled: () => true, offeredModels: () => agyModels };
+    const piSource = { enabled: () => true, offeredModels: () => piUltraModels };
+
+    const cliEnv = modelEnv({
+      models: createModelResolver({
+        providers: { list: async () => structuredClone(providers) },
+        agy: agySource,
+        piUltra: piSource,
+      }),
+      providers: { list: async () => providers.map(toProviderView) },
+      agy: { ...agySource, binaryPath: () => 'agy' },
+      piUltra: { ...piSource, binaryPath: () => 'pi' },
+      roles: {
+        get: async (id) => [agyRole, piRole].find((role) => role.id === id) ?? getBuiltinRole(id),
+        list: async () => [...BUILTIN_ROLES, agyRole, piRole],
+      },
+    });
+
+    // 1. agy 角色：桌面 model 仍为 agy-cli，groupModel 回退到第一个可用 API 模型（anthropic）
+    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: true })).toEqual({
+      ok: true,
+      model: {
+        providerId: 'agy-cli',
+        modelId: 'gemini-4-neon',
+        modelName: 'Gemini 4 Neon',
+        thinking: 'high',
+      },
+      source: 'role',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
+    });
+
+    // 2. Pi Ultra 角色同样回退到 API 模型
+    expect(await cliEnv.host.botModelFor({ roleId: 'pi-role', group: true })).toEqual({
+      ok: true,
+      model: {
+        providerId: 'pi-google-ai-ultra',
+        modelId: 'gemini-4-carbon',
+        modelName: 'Gemini 4 Carbon',
+        thinking: 'medium',
+      },
+      source: 'role',
+      groupModel: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+      },
+      groupFallback: true,
+    });
+
+    // 3. 桌面 Bot 会话照常使用 agy；带 bot.chat 的群会话必须使用 API 模型，绝不会建出 CLI 会话
+    const desk = await cliEnv.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'agy-role',
+      bot: { id: 'b-desk' },
+    });
+    expect(desk.ok && desk.session.model).toEqual({
+      providerId: 'agy-cli',
+      modelId: 'gemini-4-neon',
+      thinking: 'high',
+    });
+
+    const grpFromAgy = await cliEnv.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'agy-role',
+      bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g1' } },
+    });
+    expect(grpFromAgy.ok && grpFromAgy.session.model).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+    });
+
+    const grpFromExplicitPi = await cliEnv.host.create({
+      workspaceId: 'ws-1',
+      roleId: 'worker',
+      model: { providerId: 'pi-google-ai-ultra', modelId: 'gemini-4-carbon', thinking: 'low' },
+      bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g2' } },
+    });
+    expect(grpFromExplicitPi.ok && grpFromExplicitPi.session.model).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-5-5',
+    });
+
+    // 4. 一个 API 模型都没有时：group: true 与带 bot.chat 的 create 返回错误，非群聊桌面仍可用
+    providers = [disabled, keyless];
+    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: true })).toMatchObject({
+      ok: false,
+    });
+    expect(
+      await cliEnv.host.create({
+        workspaceId: 'ws-1',
+        roleId: 'agy-role',
+        bot: { id: 'b-grp', chat: { pluginId: 'p', chatId: 'g3' } },
+      })
+    ).toMatchObject({ ok: false });
+    expect(await cliEnv.host.botModelFor({ roleId: 'agy-role', group: false })).toMatchObject({
+      ok: true,
+      model: { providerId: 'agy-cli', modelId: 'gemini-4-neon' },
     });
   });
 });

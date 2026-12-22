@@ -56,7 +56,7 @@ import {
   type SpawnMemorySpec,
   type TextCompletedResult,
 } from '@shared/types/agent';
-import type { BotModelInfo, BotModelSource } from '@shared/types/bots';
+import type { BotModelInfo, BotModelSource, BotResolvedModel } from '@shared/types/bots';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -361,8 +361,8 @@ export interface AgentHostService extends AgentHost {
     sessionId: string;
     roundId: number;
   }): Promise<IpcResult<{ suggestion: ReplySuggestion | null }>>;
-  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源（role / default） */
-  botModelFor(roleId: string): Promise<IpcResult<BotModelInfo>>;
+  /** 计算指定角色作为 Bot 运行时应使用的桌面模型、群模型与来源；群聊禁用本机 CLI 时自动改用可用 API 模型 */
+  botModelFor(input: { roleId: string; group?: boolean }): Promise<IpcResult<BotModelInfo>>;
   /**
    * 换会话的模型 / 思考档位：解析成功后更新记录（落 sessions.json），会话在 worker 里时发 set-model，
    * 下一次 prompt 起生效。运行中拒绝；解析失败返回可读错误，记录不变。
@@ -1089,15 +1089,18 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   /** 先校验再落盘。只有显式选档且能力未缓存时，才需向 worker 查询。 */
   async function resolveChoice(
     requested?: SessionModelRef,
-    thinking = requested?.thinking
+    thinking = requested?.thinking,
+    options?: { apiOnly?: boolean }
   ): ReturnType<ModelResolver['resolve']> {
     const choice = requested && { ...requested, thinking };
-    const resolved = await deps.models.resolve(choice);
+    const resolved = options
+      ? await deps.models.resolve(choice, options)
+      : await deps.models.resolve(choice);
     if (!resolved.ok || thinking === undefined) return resolved;
     const { model, ref } = resolved;
     // CLI 档位由解析器按本机授权目录校验。派发只给档位时，先选定默认模型再校验。
     if (model.api === AGY_API_ID || model.api === PI_ULTRA_API_ID) {
-      return choice ? resolved : resolveChoice(ref, thinking);
+      return choice ? resolved : resolveChoice(ref, thinking, options);
     }
     const checked = await checkQuery(ref, queryOf(model), thinking);
     return checked.ok ? resolved : checked;
@@ -1121,6 +1124,25 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
     }
   }
 
+  /** 判断解析出的模型协议是否属于禁止用于群会话的本机 CLI */
+  function isLocalCliApi(api: ResolvedModelSpec['api']): boolean {
+    return api === AGY_API_ID || api === PI_ULTRA_API_ID;
+  }
+
+  /** 把模型引用与显示名拼成供 Bot 界面展示和同步使用的描述 */
+  async function toBotResolvedModel(
+    ref: ModelRef,
+    thinking?: ThinkingLevel,
+    fastMode?: boolean
+  ): Promise<BotResolvedModel> {
+    const base = sessionModelOf(ref, thinking, fastMode);
+    const modelName = await findModelDisplayName(base);
+    return {
+      ...base,
+      ...(modelName ? { modelName } : {}),
+    };
+  }
+
   /**
    * 按角色（或显式传入模型）算出该用的模型与来源：
    * 规则与会话创建一致：`explicit ?? modelRefOf(role)` → `resolveChoice` → `sessionModelOf`。
@@ -1128,7 +1150,13 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
   async function resolveRoleModel(
     role: Role,
     explicit?: SessionModelRef
-  ): Promise<Result<{ model: SessionModelRef; source: BotModelSource }>> {
+  ): Promise<
+    Result<{
+      model: SessionModelRef;
+      source: BotModelSource;
+      resolved: Extract<Awaited<ReturnType<ModelResolver['resolve']>>, { ok: true }>;
+    }>
+  > {
     const requested = explicit ?? modelRefOf(role);
     const source: BotModelSource = requested ? 'role' : 'default';
     const resolved = await resolveChoice(requested);
@@ -1137,30 +1165,67 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
       ok: true,
       model: sessionModelOf(resolved.ref, requested?.thinking, resolved.model.fastMode),
       source,
+      resolved,
     };
   }
 
-  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源（role / default） */
-  async function botModelFor(roleId: string): Promise<IpcResult<BotModelInfo>> {
+  /**
+   * 计算 Bot 应使用的桌面模型与群模型（规则唯一入口）：
+   * 桌面模型若为本机 CLI（agy / pi-ultra），群模型改为首个可用 API 模型并标记 groupFallback；
+   * group 为 true 且没有任何可用 API 模型时返回错误。
+   */
+  async function resolveBotModel(options: {
+    role: Role;
+    explicit?: SessionModelRef;
+    group?: boolean;
+  }): Promise<IpcResult<BotModelInfo>> {
+    const base = await resolveRoleModel(options.role, options.explicit);
+    if (!base.ok) return base;
+    const model = await toBotResolvedModel(base.model, base.model.thinking, base.model.fastMode);
+    if (!isLocalCliApi(base.resolved.model.api)) {
+      return {
+        ok: true,
+        model,
+        source: base.source,
+        groupModel: model,
+      };
+    }
+    const apiAttempt = await resolveChoice(undefined, undefined, { apiOnly: true });
+    if (!apiAttempt.ok) {
+      if (options.group) return apiAttempt;
+      return {
+        ok: true,
+        model,
+        source: base.source,
+      };
+    }
+    const groupModel = await toBotResolvedModel(
+      apiAttempt.ref,
+      undefined,
+      apiAttempt.model.fastMode
+    );
+    return {
+      ok: true,
+      model,
+      source: base.source,
+      groupModel,
+      groupFallback: true,
+    };
+  }
+
+  /** 计算指定角色作为 Bot 运行时应使用的模型、显示名与来源 */
+  async function botModelFor(input: {
+    roleId: string;
+    group?: boolean;
+  }): Promise<IpcResult<BotModelInfo>> {
     let role: Role | undefined;
     try {
-      role = await deps.roles.get(roleId);
+      role = await deps.roles.get(input.roleId);
     } catch (error) {
       return fail(errorMessage(error));
     }
-    if (!role) return fail(translate('agent.roleNotFound', { id: roleId }));
-    const resolved = await resolveRoleModel(role);
-    if (!resolved.ok) return resolved;
-    const modelName = await findModelDisplayName(resolved.model);
-    return {
-      ok: true,
-      providerId: resolved.model.providerId,
-      modelId: resolved.model.modelId,
-      ...(modelName ? { modelName } : {}),
-      ...(resolved.model.thinking ? { thinking: resolved.model.thinking } : {}),
-      ...(resolved.model.fastMode ? { fastMode: true } : {}),
-      source: resolved.source,
-    };
+    if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
+    return resolveBotModel({ role, group: input.group });
   }
 
   async function checkQuery(
@@ -2593,10 +2658,23 @@ export function createAgentHost(deps: AgentHostDeps): AgentHostService {
         return fail(errorMessage(error));
       }
       if (!role) return fail(translate('agent.roleNotFound', { id: input.roleId }));
-      // 没选模型时走和 botModelFor 相同的角色模型解析规则（角色配的模型 → 服务默认模型）
-      const resolved = await resolveRoleModel(role, input.model);
-      if (!resolved.ok) return resolved;
-      const { model } = resolved;
+      // Bot 会话走与 botModelFor 相同的规则；带 bot.chat 的群会话固定用 groupModel，禁止建出本机 CLI 模型会话
+      let model: SessionModelRef;
+      if (input.bot) {
+        const resolved = await resolveBotModel({
+          role,
+          explicit: input.model,
+          group: input.bot.chat !== undefined,
+        });
+        if (!resolved.ok) return resolved;
+        const chosen = input.bot.chat ? resolved.groupModel : resolved.model;
+        if (!chosen) return fail(translate('providers.noProviders'));
+        model = sessionModelOf(chosen, chosen.thinking, chosen.fastMode);
+      } else {
+        const resolved = await resolveRoleModel(role, input.model);
+        if (!resolved.ok) return resolved;
+        model = resolved.model;
+      }
       const time = now();
       const stored: StoredSession = {
         id: newId(),

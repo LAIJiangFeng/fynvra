@@ -6,8 +6,10 @@ describe('bots 领域的 preload API', () => {
   it('modelInfo 映射到 bots:model-info 并只传 id', async () => {
     const invoke = vi.fn(async (..._args: unknown[]) => ({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+      },
       source: 'default',
     }));
     const subscribe = vi.fn(() => () => undefined);

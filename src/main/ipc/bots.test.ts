@@ -33,9 +33,11 @@ function fakeService() {
     modelInfo: vi.fn(
       async (): Promise<IpcResult<BotModelInfo>> => ({
         ok: true,
-        providerId: 'openai',
-        modelId: 'gpt-5.5',
-        modelName: 'GPT-5.5',
+        model: {
+          providerId: 'openai',
+          modelId: 'gpt-5.5',
+          modelName: 'GPT-5.5',
+        },
         source: 'default',
       })
     ),
@@ -165,32 +167,40 @@ describe('bots IPC', () => {
 
     service.modelInfo.mockResolvedValueOnce({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+        thinking: 'medium',
+      },
       source: 'role',
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'assistant' })).toEqual({
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+        thinking: 'medium',
+      },
       source: 'role',
     });
     expect(service.modelInfo).toHaveBeenLastCalledWith('assistant');
 
     service.modelInfo.mockResolvedValueOnce({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+      },
       source: 'default',
     });
     expect(await invoke(IPC_CHANNELS.BOTS_MODEL_INFO, { id: 'bot-1' })).toEqual({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+      },
       source: 'default',
     });
 

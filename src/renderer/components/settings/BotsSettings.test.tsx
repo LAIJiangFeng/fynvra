@@ -212,9 +212,11 @@ vi.mock('@/stores/bots', () => {
       return (
         data.modelInfoByBot.get(id) ?? {
           ok: true,
-          providerId: 'openai',
-          modelId: 'gpt-5.5',
-          modelName: 'GPT-5.5',
+          model: {
+            providerId: 'openai',
+            modelId: 'gpt-5.5',
+            modelName: 'GPT-5.5',
+          },
           source: 'default',
         }
       );
@@ -648,17 +650,21 @@ describe('BotsSettings 设置页', () => {
     };
     data.modelInfoByBot.set('b1', {
       ok: true,
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-5-5',
-      modelName: 'Claude Sonnet 5.5',
-      thinking: 'medium',
+      model: {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-5-5',
+        modelName: 'Claude Sonnet 5.5',
+        thinking: 'medium',
+      },
       source: 'role',
     });
     data.modelInfoByBot.set('assistant', {
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      modelName: 'GPT-5.5',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+      },
       source: 'default',
     });
 

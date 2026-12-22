@@ -407,15 +407,18 @@ function BotModelRow({
     );
   } else {
     const { info } = current;
-    const displayName = info.modelName?.trim() || info.modelId;
+    const displayName = info.model.modelName?.trim() || info.model.modelId;
     valueNode = (
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="max-w-xs truncate text-sm" title={`${info.providerId}/${info.modelId}`}>
+        <span
+          className="max-w-xs truncate text-sm"
+          title={`${info.model.providerId}/${info.model.modelId}`}
+        >
           {displayName}
         </span>
-        {info.thinking && (
+        {info.model.thinking && (
           <span className="shrink-0 text-muted-foreground text-xs">
-            {thinkingLevelName(info.thinking)}
+            {thinkingLevelName(info.model.thinking)}
           </span>
         )}
         <Badge

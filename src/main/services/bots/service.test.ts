@@ -6,6 +6,7 @@ import { getBuiltinRole, MAX_BOT_CANDIDATES, type Role, type SessionBotRef } fro
 import type { ChatFileExtractors } from '@shared/chatFileText';
 import { COMPLETE_TEXT_PROMPT_MAX } from '@shared/types/agent';
 import type { BotInboundMessage } from '@shared/types/appPluginApi';
+import type { BotModelInfo } from '@shared/types/bots';
 import {
   MAX_CHAT_FILES_TOTAL_CHARS,
   type SessionModelRef,
@@ -98,6 +99,7 @@ function setup(
       async (input: {
         workspaceId: string;
         roleId: string;
+        model?: SessionModelRef;
         bot?: SessionBotRef;
         title?: string;
       }) => {
@@ -114,7 +116,9 @@ function setup(
           createdAt: nextId,
           updatedAt: nextId,
           approvalMode: 'full' as const,
-          model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' } as SessionModelRef,
+          model:
+            input.model ??
+            ({ providerId: 'anthropic', modelId: 'claude-sonnet-5-5' } as SessionModelRef),
           ...(input.bot ? { bot: input.bot } : {}),
           // 同真实 agentHost.create：带 chat 的是群会话
           ...(input.bot?.chat ? { profile: 'group' as const } : {}),
@@ -124,26 +128,27 @@ function setup(
       }
     ),
     botModelFor: vi.fn(
-      async (_roleId: string) =>
+      async (_input: { roleId: string; group?: boolean }) =>
         ({
           ok: true,
-          providerId: 'anthropic',
-          modelId: 'claude-sonnet-5-5',
-          modelName: 'Claude Sonnet 5.5',
+          model: {
+            providerId: 'anthropic',
+            modelId: 'claude-sonnet-5-5',
+            modelName: 'Claude Sonnet 5.5',
+          },
           source: 'default',
+          groupModel: {
+            providerId: 'anthropic',
+            modelId: 'claude-sonnet-5-5',
+            modelName: 'Claude Sonnet 5.5',
+          },
         }) as
           | {
               ok: true;
-              providerId: string;
-              modelId: string;
-              modelName?: string;
-              thinking?: Role['model'] extends infer M
-                ? M extends { thinking?: infer T }
-                  ? T
-                  : never
-                : never;
-              fastMode?: boolean;
-              source: 'role' | 'default';
+              model: BotModelInfo['model'];
+              source: BotModelInfo['source'];
+              groupModel?: BotModelInfo['groupModel'];
+              groupFallback?: boolean;
             }
           | { ok: false; error: string }
     ),
@@ -1667,6 +1672,13 @@ describe('独立 Bot（私有工作区）', () => {
         return { ok: true as const, session };
       }),
       get: vi.fn((id: string) => sessions.find((item) => item.id === id)),
+      botModelFor: vi.fn(async () => ({
+        ok: true as const,
+        model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+        source: 'default' as const,
+        groupModel: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      })),
+      setModel: vi.fn(),
       prompt: vi.fn(),
       observe: vi.fn(() => () => {}),
       completeText: vi.fn(),
@@ -2459,6 +2471,13 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
         observers.add(observer);
         return () => observers.delete(observer);
       }),
+      botModelFor: vi.fn(async () => ({
+        ok: true as const,
+        model: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+        source: 'default' as const,
+        groupModel: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+      })),
+      setModel: vi.fn(),
       completeText: vi.fn(async () => ({ ok: true as const, text: '{"verdict":"ok","reply":""}' })),
     };
 
@@ -2620,7 +2639,7 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     settings.flush();
   });
 
-  it('群会话投递前跟随 Bot 模型：不同时先切模型，相同时不切，算模型失败时记日志并继续投递', async () => {
+  it('群会话预检前同步 Bot 模型：不同时先切模型再预检，相同时不切，算模型失败时记日志并继续投递', async () => {
     const t = setup({ autoReply: () => 'ok' });
     const botId = await ready(t);
 
@@ -2629,40 +2648,41 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
     await vi.waitFor(() => expect(replies(t)).toHaveLength(1));
     expect(t.agentHost.setModel).not.toHaveBeenCalled();
 
-    // 2. 角色模型变化（providerId / modelId / thinking / fastMode 任一不同）：投递前先调 setModel
+    // 2. 群会话现有模型是 agy-cli 时：下一条消息在 completeText 之前先调 setModel 切到 API groupModel
+    const groupSession = t.sessions[0];
+    if (!groupSession) throw new Error('missing session');
+    groupSession.model = { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' };
     t.agentHost.botModelFor.mockResolvedValueOnce({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      thinking: 'high',
-      fastMode: true,
+      model: { providerId: 'agy-cli', modelId: 'gemini-4-neon', thinking: 'high' },
       source: 'role',
+      groupModel: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
+      groupFallback: true,
     });
     await t.service.inbound(PLUGIN, message({ messageId: 'm-diff' }), '/data');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(2));
     expect(t.agentHost.setModel).toHaveBeenCalledTimes(1);
     expect(t.agentHost.setModel).toHaveBeenCalledWith({
-      sessionId: t.sessions[0]?.id,
-      model: { providerId: 'openai', modelId: 'gpt-5.5', thinking: 'high', fastMode: true },
+      sessionId: groupSession.id,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
     });
     const setOrder = t.agentHost.setModel.mock.invocationCallOrder[0] ?? 0;
+    const precheckOrder = t.agentHost.completeText.mock.invocationCallOrder[1] ?? 0;
     const promptOrder = t.agentHost.prompt.mock.invocationCallOrder[1] ?? 0;
-    expect(setOrder).toBeLessThan(promptOrder);
-    expect(t.sessions[0]?.model).toEqual({
+    expect(setOrder).toBeLessThan(precheckOrder);
+    expect(precheckOrder).toBeLessThan(promptOrder);
+    expect(groupSession.model).toEqual({
       providerId: 'openai',
       modelId: 'gpt-5.5',
-      thinking: 'high',
       fastMode: true,
     });
 
     // 3. 再次收到消息且与当前会话模型一致：不再切模型
     t.agentHost.botModelFor.mockResolvedValueOnce({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      thinking: 'high',
-      fastMode: true,
+      model: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
       source: 'role',
+      groupModel: { providerId: 'openai', modelId: 'gpt-5.5', fastMode: true },
     });
     await t.service.inbound(PLUGIN, message({ messageId: 'm-same-2' }), '/data');
     await vi.waitFor(() => expect(replies(t)).toHaveLength(3));
@@ -2690,21 +2710,37 @@ describe('Bot 工作文件夹（chooseWorkDir / resetWorkDir / 缺失不自动�
 
     t.agentHost.botModelFor.mockResolvedValueOnce({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      modelName: 'GPT-5.5',
-      thinking: 'high',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'high',
+      },
       source: 'role',
+      groupModel: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'high',
+      },
     });
     expect(await t.service.modelInfo(created.bot.id)).toEqual({
       ok: true,
-      providerId: 'openai',
-      modelId: 'gpt-5.5',
-      modelName: 'GPT-5.5',
-      thinking: 'high',
+      model: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'high',
+      },
       source: 'role',
+      groupModel: {
+        providerId: 'openai',
+        modelId: 'gpt-5.5',
+        modelName: 'GPT-5.5',
+        thinking: 'high',
+      },
     });
-    expect(t.agentHost.botModelFor).toHaveBeenCalledWith('tester');
+    expect(t.agentHost.botModelFor).toHaveBeenCalledWith({ roleId: 'tester', group: false });
 
     expect(await t.service.modelInfo('missing-bot')).toEqual({
       ok: false,

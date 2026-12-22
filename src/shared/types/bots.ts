@@ -19,18 +19,30 @@ import {
 import { asRecord } from '../guards';
 import { parseWorkspaceId } from './workspace';
 
-/** Bot 解析到的模型来源：role 为角色配置，default 为模型服务里排第一的可用模型 */
-export type BotModelSource = 'role' | 'default';
+/** Bot 解析到的模型来源：bot 为 Bot 单独配置，role 为角色配置，default 为模型服务里排第一的可用模型 */
+export type BotModelSource = 'bot' | 'role' | 'default';
 
-/** `bots:model-info` 返回的模型信息（不含密钥） */
-export interface BotModelInfo {
+/** Bot 解析到的单个模型描述（不含密钥） */
+export interface BotResolvedModel {
   providerId: string;
   modelId: string;
   /** 设置里配置的模型显示名（有的话带上） */
   modelName?: string;
   thinking?: ThinkingLevel;
   fastMode?: boolean;
+}
+
+/** `bots:model-info` 返回的模型信息（不含密钥） */
+export interface BotModelInfo {
+  /** 桌面会话使用的模型 */
+  model: BotResolvedModel;
   source: BotModelSource;
+  /** Bot 单独选的模型不可用、已退回角色或默认模型时的提示 */
+  warning?: string;
+  /** 群会话使用的模型（普通 API 模型时与 model 相同；本机 CLI 时回退到第一个可用 API 模型） */
+  groupModel?: BotResolvedModel;
+  /** 群会话因禁用本机 CLI 而改用 API 模型时为 true */
+  groupFallback?: boolean;
 }
 
 /** 连接器经 bots.status 上报的错误文本上限 */
