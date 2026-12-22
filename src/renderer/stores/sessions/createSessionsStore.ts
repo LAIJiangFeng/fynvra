@@ -35,6 +35,7 @@ import {
   dequeueApproval,
   emptyProjection,
   enqueueApproval,
+  formatGroupMessagesInProjection,
   isContextMetadata,
   type PendingApproval,
   reduceSessionEvent,
@@ -491,6 +492,9 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
   /** 正在撤回已交出消息的会话：期间不再交出 */
   const takingBack = new Set<string>();
 
+  const isGroupChat = (state: SessionsState, sessionId: string): boolean =>
+    findSession(state, sessionId)?.bot?.chat !== undefined;
+
   return create<SessionsState>()((set, get) => {
     /** 推进这个会话的建议代数，并作废所有在途回包 */
     function bumpSuggestionVersion(sessionId: string): number {
@@ -609,7 +613,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
         function flushStreams() {
           for (const [sessionId, { event, lastSeq, startedAt }] of streams) {
             const envelope = { sessionId, event };
-            next = reduceSessionEvent(next, envelope, startedAt, stops.has(sessionId), lastSeq);
+            next = reduceSessionEvent(
+              next,
+              envelope,
+              startedAt,
+              stops.has(sessionId),
+              lastSeq,
+              isGroupChat(next, sessionId)
+            );
             batch.push(envelope);
           }
           streams.clear();
@@ -630,7 +641,14 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
             continue;
           }
           if (streams.size) flushStreams();
-          const reduced = reduceSessionEvent(next, envelope, now(), stops.has(sessionId));
+          const reduced = reduceSessionEvent(
+            next,
+            envelope,
+            now(),
+            stops.has(sessionId),
+            envelope.event.seq,
+            isGroupChat(next, sessionId)
+          );
           // Stale events must not run side effects either (drain/suggestions).
           if (reduced !== next) {
             batch.push(envelope);
@@ -1322,6 +1340,9 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           }
           let next = state;
           for (const session of sessions) {
+            if (session.bot?.chat !== undefined && !isGroupChat(state, session.id)) {
+              next = formatGroupMessagesInProjection(next, session.id);
+            }
             if (skip.has(session.id)) continue;
             const hydrated = applyContextRuntime(
               next,
@@ -1442,7 +1463,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
                 : {}),
             };
           }
-          let next = applyHistory(state, sessionId, result.messages);
+          let next = applyHistory(state, sessionId, result.messages, isGroupChat(state, sessionId));
           if (
             (state.runtimeBySession[sessionId]?.lastSeq ?? 0) === (snapshotRuntime?.lastSeq ?? 0) &&
             state.runtimeBySession[sessionId]?.contextSeq === snapshotRuntime?.contextSeq
@@ -1976,7 +1997,7 @@ export function createSessionsStore(api: SessionsApi, options: SessionsStoreOpti
           const updated = result.session;
           set((state) => ({
             ...mapLists(state, sessionId, () => updated),
-            ...(updated.model && updated.dispatchId === undefined
+            ...(updated.model && updated.dispatchId === undefined && updated.bot === undefined
               ? {
                   lastModelByWorkspace: {
                     ...state.lastModelByWorkspace,

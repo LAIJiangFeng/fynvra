@@ -4,6 +4,7 @@ import type {
   FynvraSessionEvent,
   RetryState,
 } from '@fynvra/core';
+import { formatGroupChatDisplay } from '@shared/botChatMessage';
 import { asRecord } from '@shared/guards';
 import {
   type ApprovalKind,
@@ -152,7 +153,8 @@ export function reduceSessionEvent<S extends ChatProjection>(
   now: number = Date.now(),
   stopping = false,
   // 同批连续增量沿用首包的消息 id，只把运行态水位推进到末包。
-  lastSeq = envelope.event.seq
+  lastSeq = envelope.event.seq,
+  groupChat = false
 ): S {
   const { sessionId, event } = envelope;
   const before = sliceOf(state, sessionId);
@@ -183,7 +185,7 @@ export function reduceSessionEvent<S extends ChatProjection>(
     state,
     sessionId,
     before,
-    freeze ? current : applyEvent(current, sessionId, event, now)
+    freeze ? current : applyEvent(current, sessionId, event, now, groupChat)
   );
 }
 
@@ -361,7 +363,8 @@ function applyEvent(
   slice: Slice,
   sessionId: string,
   event: FynvraSessionEvent,
-  now: number
+  now: number,
+  groupChat: boolean
 ): Slice {
   const fresh = { id: `live-${event.seq}`, sessionId, createdAt: now };
   switch (event.type) {
@@ -409,7 +412,8 @@ function applyEvent(
         }))
       );
     case 'message_end': {
-      if (event.role === 'user') return startTurn(confirmUser(slice, fresh, event.text));
+      if (event.role === 'user')
+        return startTurn(confirmUser(slice, fresh, event.text, false, groupChat));
       const next = active(finishAssistant(slice, fresh, event.text));
       return {
         ...next,
@@ -695,25 +699,33 @@ function finishAssistant(slice: Slice, fresh: Fresh, text: string): Slice {
  * user 的 message_end：只确认正文匹配的乐观回显，避免旧 pending 输入确认新投递。
  * 带图片的回显，正文取去掉 pi 提示行后的文本（事件里不带图片）。
  */
-function confirmUser(slice: Slice, fresh: Fresh, text: string, command = false): Slice {
+function confirmUser(
+  slice: Slice,
+  fresh: Fresh,
+  text: string,
+  command = false,
+  groupChat = false
+): Slice {
   const mark = command ? { command: true as const } : {};
   const index = slice.messages.findIndex(
     (message) => message.optimistic && deliveredAs(message, { text })
   );
   if (index < 0) {
+    const displayed = groupChat && !command ? formatGroupChatDisplay(text) : text;
     return {
       ...slice,
       messages: insertAt(slice.messages, authoritativeLength(slice.messages), {
-        ...newMessage(fresh, 'user', text, false),
+        ...newMessage(fresh, 'user', displayed, false),
         ...mark,
       }),
     };
   }
   const { optimistic: _optimistic, failed: _failed, ...confirmed } = slice.messages[index];
   const delivered = confirmed.images && !command ? stripImageHints(text) : text;
+  const displayed = groupChat && !command ? formatGroupChatDisplay(delivered) : delivered;
   return {
     ...slice,
-    messages: replaceAt(slice.messages, index, { ...confirmed, text: delivered, ...mark }),
+    messages: replaceAt(slice.messages, index, { ...confirmed, text: displayed, ...mark }),
   };
 }
 
@@ -878,6 +890,31 @@ export function withdrawOptimisticMessage<S extends ChatProjection>(
   });
 }
 
+function projectGroupHistoryMessage(message: ChatMessage): ChatMessage {
+  if (message.role !== 'user') return message;
+  const text = formatGroupChatDisplay(message.text);
+  return text === message.text ? message : { ...message, text };
+}
+
+/**
+ * 若会话列表比事件 / history 晚到，补齐该群会话已有投影中未去包装的用户消息。
+ */
+export function formatGroupMessagesInProjection<S extends ChatProjection>(
+  state: S,
+  sessionId: string
+): S {
+  const before = sliceOf(state, sessionId);
+  let changed = false;
+  const messages = before.messages.map((message) => {
+    if (message.role !== 'user' || message.command) return message;
+    const text = formatGroupChatDisplay(message.text);
+    if (text === message.text) return message;
+    changed = true;
+    return { ...message, text };
+  });
+  return changed ? commit(state, sessionId, before, { ...before, messages }) : state;
+}
+
 /**
  * history 回放：用权威投影整体替换。还没落盘的内容（权威区末尾的流式消息、未确认的乐观回显）
  * 留在尾部；history 里出现了本地还没见过的同文 user 消息时，对应的回显视为已送达（见 deliveredAs）。
@@ -885,8 +922,10 @@ export function withdrawOptimisticMessage<S extends ChatProjection>(
 export function applyHistory<S extends ChatProjection>(
   state: S,
   sessionId: string,
-  history: readonly ChatMessage[]
+  history: readonly ChatMessage[],
+  groupChat = false
 ): S {
+  const projectedHistory = groupChat ? history.map(projectGroupHistoryMessage) : history;
   const before = sliceOf(state, sessionId);
   const end = authoritativeLength(before.messages);
   const last = before.messages[end - 1];
@@ -896,7 +935,9 @@ export function applyHistory<S extends ChatProjection>(
   const seenUsers = before.messages
     .slice(0, end)
     .filter((message) => message.role === 'user' && !message.command);
-  const unseen = history.filter((message) => message.role === 'user').slice(seenUsers.length);
+  const unseen = projectedHistory
+    .filter((message) => message.role === 'user')
+    .slice(seenUsers.length);
   const echoes = before.messages.slice(end).filter((echo) => {
     const delivered = unseen.findIndex((message) => deliveredAs(echo, message));
     if (delivered < 0) return true;
@@ -906,10 +947,10 @@ export function applyHistory<S extends ChatProjection>(
 
   return commit(state, sessionId, before, {
     ...before,
-    messages: [...history, ...streaming, ...echoes],
+    messages: [...projectedHistory, ...streaming, ...echoes],
     runtime: {
       ...before.runtime,
-      usage: history.reduce((total, message) => addUsage(total, message.usage), NO_USAGE),
+      usage: projectedHistory.reduce((total, message) => addUsage(total, message.usage), NO_USAGE),
     },
   });
 }
