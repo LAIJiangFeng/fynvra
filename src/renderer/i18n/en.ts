@@ -1719,14 +1719,11 @@ export const en: MessagesShape<typeof zhCN> = {
       badgeTooOld: 'Too old',
       badgeNotInstalled: 'Not installed',
       badgeUnknown: 'Not checked',
-      versionOnly: 'pi {version}',
       tooOldHint: 'pi CLI {min} or newer is required for google-ai-ultra and RPC host bridging',
       loginHint:
         'Not signed in to Google AI Ultra yet; click Refresh status or turn on the switch to open Google sign-in in your default system browser',
       notInstalledHint:
         'Official pi CLI ({min}+) was not found locally; install it globally or choose its binary manually',
-      quotaNotice:
-        'Requires Google AI Ultra pilot eligibility; OAuth auth and third-party quota are handled solely by your local official pi CLI process',
       moreActions: 'More actions',
       toggleDetails: 'Toggle details',
     },

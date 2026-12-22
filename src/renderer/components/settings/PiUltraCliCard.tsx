@@ -274,22 +274,24 @@ export function PiUltraCliCard() {
 
       {expanded && (
         <div className="space-y-2.5 border-t bg-muted/20 px-4 py-3 text-xs">
-          {view && (
-            <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-              {view.version && (
-                <span className="min-w-0 truncate font-mono">
-                  {t('settings.piUltra.versionOnly', { version: view.version })}
-                </span>
-              )}
-              {view.resolvedBinaryPath && (
-                <span className="min-w-0 truncate text-[11px]" title={view.resolvedBinaryPath}>
-                  {view.resolvedBinaryPath}
-                </span>
-              )}
+          <div className="flex items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+              {displayModels.map((model) => (
+                <Badge
+                  key={model.id}
+                  variant="outline"
+                  className="max-w-full"
+                  title={`${model.name} · ${model.id} (${model.thinkingLevels.join(' / ')})`}
+                >
+                  <span className="truncate">{model.name}</span>
+                </Badge>
+              ))}
+            </div>
+            {view && (
               <Button
                 size="sm"
                 variant="ghost"
-                className="ml-auto h-6 shrink-0 px-2 text-xs"
+                className="h-6 shrink-0 px-2 text-muted-foreground text-xs"
                 disabled={detecting || picking || loggingIn}
                 onClick={() =>
                   void loadStatus({ refresh: true, clearError: true, autoLogin: true })
@@ -298,8 +300,8 @@ export function PiUltraCliCard() {
                 <RefreshCw className={detecting ? 'animate-spin' : undefined} />
                 {detecting ? t('settings.piUltra.detecting') : t('settings.piUltra.detect')}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
 
           {loginInProgress ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background/60 px-2.5 py-2">
@@ -342,23 +344,6 @@ export function PiUltraCliCard() {
               {view.error}
             </InlineMessage>
           )}
-
-          <div className="flex flex-wrap gap-1.5">
-            {displayModels.map((model) => (
-              <Badge
-                key={model.id}
-                variant="outline"
-                className="max-w-full"
-                title={`${model.name} · ${model.id} (${model.thinkingLevels.join(' / ')})`}
-              >
-                <span className="truncate">{model.name}</span>
-              </Badge>
-            ))}
-          </div>
-
-          <p className="text-muted-foreground leading-relaxed">
-            {t('settings.piUltra.quotaNotice')}
-          </p>
         </div>
       )}
 
