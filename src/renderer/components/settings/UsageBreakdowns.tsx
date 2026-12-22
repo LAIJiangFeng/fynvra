@@ -48,7 +48,7 @@ function roleColor(roleId: string | null) {
 
 export function UsageRoles({ roles }: { roles: UsageRole[] }) {
   const t = useT();
-  const bots = useBotsStore((state) => state.view?.bots ?? []);
+  const bots = useBotsStore((state) => state.view?.bots);
   const total = roles.reduce((sum, role) => sum + role.totalTokens, 0);
   const name = (id: string | null) =>
     id === null
@@ -57,7 +57,7 @@ export function UsageRoles({ roles }: { roles: UsageRole[] }) {
         ? 'Orchestrator'
         : id === 'worker'
           ? 'Worker'
-          : (bots.find((bot) => bot.id === id)?.name ?? id);
+          : (bots?.find((bot) => bot.id === id)?.name ?? id);
   return (
     <Card title={t('settings.usage.byRole')}>
       {roles.length === 0 ? (

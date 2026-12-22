@@ -340,7 +340,7 @@ export function createBotService(deps: BotServiceDeps): BotService {
   function sameBotConfig(a: BotConfig, b: BotConfig): boolean {
     return (
       (a.systemPrompt ?? undefined) === (b.systemPrompt ?? undefined) &&
-      (a.instructionFileId ?? undefined) === (b.instructionFileId ?? undefined) &&
+      a.instructionFileId === b.instructionFileId &&
       a.tools === b.tools &&
       a.approvalMode === b.approvalMode &&
       a.model?.providerId === b.model?.providerId &&

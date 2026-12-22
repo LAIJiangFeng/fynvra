@@ -80,7 +80,7 @@ export function BotConfigEditor({
     withAgyModelOptions(modelOptions?.options ?? null, agy),
     piUltra
   );
-  const dirty = JSON.stringify(draft) !== initialJson;
+  const dirty = JSON.stringify(cleanConfig(draft)) !== initialJson;
 
   useEffect(() => {
     void loadModelOptions();
@@ -88,7 +88,7 @@ export function BotConfigEditor({
 
   useEffect(() => {
     if (prevInitialJson.current === initialJson) return;
-    const wasClean = JSON.stringify(draft) === prevInitialJson.current;
+    const wasClean = JSON.stringify(cleanConfig(draft)) === prevInitialJson.current;
     prevInitialJson.current = initialJson;
     if (wasClean) {
       setDraft(initial);
@@ -99,7 +99,7 @@ export function BotConfigEditor({
   const updateDraft = (next: BotConfig) => {
     setDraft(next);
     setError(null);
-    onDirtyChange?.(JSON.stringify(next) !== initialJson);
+    onDirtyChange?.(JSON.stringify(cleanConfig(next)) !== initialJson);
   };
 
   const submit = async () => {

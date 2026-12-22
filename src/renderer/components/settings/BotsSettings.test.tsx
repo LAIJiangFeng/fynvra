@@ -52,6 +52,7 @@ const data = vi.hoisted(() => ({
   refresh: vi.fn(async () => {}),
   confirmResult: true,
   confirmCalls: [] as unknown[],
+  onPromptChange: null as ((value: string) => void) | null,
 }));
 
 vi.mock('@/i18n/I18nProvider', () => ({ useT: () => translatorOf('zh-CN') }));
@@ -176,7 +177,10 @@ vi.mock('@/components/ui/textarea', async () => {
       value?: string;
       disabled?: boolean;
       onChange?: (event: { target: { value: string } }) => void;
-    }) => createElement('textarea', { id, value, disabled, onChange }),
+    }) => {
+      data.onPromptChange = onChange ? (next) => onChange({ target: { value: next } }) : null;
+      return createElement('textarea', { id, value, disabled, onChange });
+    },
   };
 });
 vi.mock('@/components/chat/ModelPicker', () => ({
@@ -630,6 +634,7 @@ beforeEach(() => {
   data.refresh.mockClear();
   data.confirmResult = true;
   data.confirmCalls = [];
+  data.onPromptChange = null;
   useSettingsViewStore.setState({
     open: true,
     section: 'bots',
@@ -1110,23 +1115,91 @@ describe('BotsSettings 设置页', () => {
     }
   });
 
-  it('通过 pendingBotTarget 打开设置时自动选中对应 Bot 并定位到「配置」页签', async () => {
+  it('通过 pendingBotTarget 打开设置时自动选中对应 Bot 并定位到「配置」页签；列表稍后才含该 Bot 时等待出现后再定位', async () => {
     data.view = {
-      bots: [custom, assistant],
+      bots: [custom],
       chats: [],
       candidates: [],
       connectors: [],
     };
-    useSettingsViewStore.getState().showBotConfig('assistant');
+    useSettingsViewStore.getState().showBotConfig('bot-delayed');
     const mounted = mountSettings();
     try {
       await act(async () => {
         await Promise.resolve();
       });
+      // 列表里还没有 bot-delayed 时不提前清空目标
+      expect(useSettingsViewStore.getState().pendingBotTarget).toEqual({
+        botId: 'bot-delayed',
+        tab: 'config',
+      });
+      expect(
+        mounted.container.querySelector('button[data-tab="config"]')?.getAttribute('aria-selected')
+      ).toBe('false');
+
+      // 列表刷新后出现 bot-delayed：立即定位过去并消费完目标
+      const delayedBot: Bot = {
+        id: 'bot-delayed',
+        name: '新建空白Bot',
+        config: defaultBotConfig(),
+      };
+      data.view = {
+        bots: [custom, delayedBot],
+        chats: [],
+        candidates: [],
+        connectors: [],
+      };
+      mounted.rerender();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mounted.container.textContent).toContain('新建空白Bot');
       expect(
         mounted.container.querySelector('button[data-tab="config"]')?.getAttribute('aria-selected')
       ).toBe('true');
       expect(useSettingsViewStore.getState().pendingBotTarget).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('「配置」页签改动系统提示词又改回原值（字段顺序变化）时不误报未保存，切换页签不弹确认', async () => {
+    const promptBot: Bot = {
+      ...custom,
+      config: { ...defaultBotConfig(), systemPrompt: 'V1' },
+    };
+    data.view = {
+      bots: [promptBot],
+      chats: [],
+      candidates: [],
+      connectors: [],
+    };
+    const mounted = mountSettings();
+    try {
+      mounted.clickTab('config');
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const submitBtn = () =>
+        mounted.container.querySelector<HTMLButtonElement>('button[type="submit"]');
+      expect(submitBtn()?.disabled).toBe(true);
+
+      act(() => {
+        data.onPromptChange?.('V2');
+      });
+      expect(submitBtn()?.disabled).toBe(false);
+
+      act(() => {
+        data.onPromptChange?.('V1');
+      });
+      expect(submitBtn()?.disabled).toBe(true);
+
+      mounted.clickTab('basic');
+      expect(data.confirmCalls).toHaveLength(0);
+      expect(
+        mounted.container.querySelector('button[data-tab="basic"]')?.getAttribute('aria-selected')
+      ).toBe('true');
     } finally {
       mounted.unmount();
     }

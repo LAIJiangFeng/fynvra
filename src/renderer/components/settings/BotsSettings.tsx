@@ -93,11 +93,10 @@ export function BotsSettings() {
   // 消费「新建空白 Bot 后」或「侧栏配置…」传入的定位目标
   useEffect(() => {
     if (!pendingBotTarget || !view) return;
-    if (view.bots.some((bot) => bot.id === pendingBotTarget.botId)) {
-      setSelectedId(pendingBotTarget.botId);
-      setTab(pendingBotTarget.tab);
-      setConfigDirty(false);
-    }
+    if (!view.bots.some((bot) => bot.id === pendingBotTarget.botId)) return;
+    setSelectedId(pendingBotTarget.botId);
+    setTab(pendingBotTarget.tab);
+    setConfigDirty(false);
     clearPendingBotTarget();
   }, [pendingBotTarget, view, clearPendingBotTarget]);
 

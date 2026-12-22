@@ -373,6 +373,14 @@ describe('Bot 管理与插件', () => {
     expect(await t.service.update({ id, config: nextConfig })).toMatchObject({ ok: true });
     expect(t.agentHost.refreshBot).not.toHaveBeenCalled();
 
+    // 仅将 instructionFileId 从缺省(undefined)改成不使用(null)时，也视为配置变更并触发 refreshBot
+    const noInstructionConfig = { ...nextConfig, instructionFileId: null };
+    expect(await t.service.update({ id, config: noInstructionConfig })).toMatchObject({ ok: true });
+    expect(t.agentHost.refreshBot).toHaveBeenCalledWith(id);
+    t.agentHost.refreshBot.mockClear();
+    expect(await t.service.update({ id, config: noInstructionConfig })).toMatchObject({ ok: true });
+    expect(t.agentHost.refreshBot).not.toHaveBeenCalled();
+
     // 重新开启群聊开关并设为默认，然后删除：defaultBotId 一并清除
     expect(await t.service.update({ id, groups: true })).toMatchObject({
       ok: true,

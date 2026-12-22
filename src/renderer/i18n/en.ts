@@ -1292,7 +1292,7 @@ export const en: MessagesShape<typeof zhCN> = {
       descriptionPlaceholder: 'What this role does, in one line',
       systemPrompt: 'System prompt',
       systemPromptHint:
-        'Edit or clear this role prompt freely; it is appended after the base system prompt',
+        'Edit or clear this prompt freely; it is appended after the base system prompt',
       model: 'Model',
       followSession: 'Follow session model',
       unavailableModel: '{model} (unavailable)',

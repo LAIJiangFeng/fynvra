@@ -1243,7 +1243,7 @@ export const zhCN = {
       description: '描述',
       descriptionPlaceholder: '一句话说明这个角色做什么',
       systemPrompt: '系统提示词',
-      systemPromptHint: '角色提示词可自由修改或清空，追加在基础系统提示词之后',
+      systemPromptHint: '可自由修改或清空，追加在基础系统提示词之后',
       model: '模型',
       followSession: '跟随会话模型',
       unavailableModel: '{model}（不可用）',
