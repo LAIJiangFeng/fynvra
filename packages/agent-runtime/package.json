@@ -17,6 +17,7 @@
     "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
     "@fynvra/core": "workspace:*",
     "@mozilla/readability": "0.6.0",
     "linkedom": "0.18.15",
