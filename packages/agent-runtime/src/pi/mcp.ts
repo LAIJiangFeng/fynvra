@@ -6,6 +6,7 @@ import {
   type McpServerEntry,
   type McpServerConfig as PiMcpServerConfig,
 } from '@earendil-works/pi-coding-agent';
+import { installStdioIdleStop } from './mcpIdle';
 
 /**
  * 角色挂载的一个 MCP 服务器：pi 的服务器配置加上名字。
@@ -31,9 +32,11 @@ const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
  * - 显式用到 `codemode` / `deferred` 时加载 codemode / tool_search 扩展。
  *
  * 升级复检点：依赖 pi 1.4.0 的 `createMcpExtension({ loadConfig, updateConfig })` 与 `LoadedMcpConfig` 结构，
- * 以及 MCP 在 session_start 连接、session_shutdown 关闭的生命周期。
+ * 以及 MCP 在 session_start 连接、session_shutdown 关闭的生命周期；
+ * 空闲自动停止（`./mcpIdle`）还依赖 `@earendil-works/pi-mcp` `StdioTransport` 的 `start` / `send` / `close` / `emitClose`。
  */
 export function createRoleMcpExtensions(servers: readonly McpServerConfig[]): RoleMcpPlan {
+  installStdioIdleStop();
   const warnings: string[] = [];
   const entries: McpServerEntry[] = [];
   const seen = new Set<string>();
