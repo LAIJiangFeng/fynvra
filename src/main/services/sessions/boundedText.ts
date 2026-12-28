@@ -27,7 +27,8 @@ export async function readBoundedText(
       !info.isFile() ||
       info.nlink !== 1n ||
       info.ino !== stat.ino ||
-      info.dev !== stat.dev ||
+      // Windows 上按路径 lstat 得到的 dev 为 0，而文件句柄 stat 返回卷号。
+      (stat.dev !== 0n && info.dev !== stat.dev) ||
       info.size !== stat.size ||
       (await realpath(path)) !== path
     )
