@@ -13,7 +13,9 @@ import type { Role } from '@fynvra/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { subscribeNormalized } from '../events/normalize';
 import { createRoleSession, type RoleSession } from '../session/createRoleSession';
-import { attachStdioIdleStop, installStdioIdleStop } from './mcpIdle';
+import { mcpIdleLimits } from './mcpIdle';
+
+const DEFAULT_LIMITS = { ...mcpIdleLimits };
 
 const FAKE_MCP_SERVER_SOURCE = `
 import { appendFileSync } from 'node:fs';
@@ -196,6 +198,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
+  Object.assign(mcpIdleLimits, DEFAULT_LIMITS);
   faux.setResponses([]);
   vi.restoreAllMocks();
 });
@@ -250,8 +253,8 @@ async function openSessionWithStdioMcp(pidLogPath: string, holdExitMs = 0): Prom
 
 describe('mcpIdle', () => {
   it('stops an unused stdio MCP server via pi createMcpExtension while keeping tool names/order and reconnecting on next call', async () => {
-    const restore = installStdioIdleStop({ unusedMs: 300, usedMs: 2_000 });
-    cleanups.push(restore);
+    mcpIdleLimits.unusedMs = 300;
+    mcpIdleLimits.usedMs = 2_000;
 
     const pidLogPath = path.join(tempDir, 'pids-e2e.log');
     const created = await openSessionWithStdioMcp(pidLogPath);
@@ -304,12 +307,14 @@ describe('mcpIdle', () => {
   }, 15_000);
 
   it('does not interrupt an in-flight call longer than both timeouts, and handles stringified response ids', async () => {
+    mcpIdleLimits.unusedMs = 80;
+    mcpIdleLimits.usedMs = 140;
+
     const pidLogPath = path.join(tempDir, 'pids-inflight.log');
     const transport = new StdioTransport({
       command: process.execPath,
       args: [serverScriptPath, pidLogPath],
     });
-    attachStdioIdleStop(transport, { unusedMs: 80, usedMs: 140 });
     const client = new McpClient({ name: 'test', version: '1.0.0' });
     cleanups.push(() => client.close().catch(() => {}));
 
@@ -329,12 +334,14 @@ describe('mcpIdle', () => {
   }, 15_000);
 
   it('keeps a used server alive past unusedMs and stops it after usedMs', async () => {
+    mcpIdleLimits.unusedMs = 80;
+    mcpIdleLimits.usedMs = 420;
+
     const pidLogPath = path.join(tempDir, 'pids-used.log');
     const transport = new StdioTransport({
       command: process.execPath,
       args: [serverScriptPath, pidLogPath],
     });
-    attachStdioIdleStop(transport, { unusedMs: 80, usedMs: 420 });
     const client = new McpClient({ name: 'test', version: '1.0.0' });
     cleanups.push(() => client.close().catch(() => {}));
 
@@ -357,12 +364,14 @@ describe('mcpIdle', () => {
   }, 15_000);
 
   it('stops a server after a cancelled call without hanging on the missing response', async () => {
+    mcpIdleLimits.unusedMs = 80;
+    mcpIdleLimits.usedMs = 180;
+
     const pidLogPath = path.join(tempDir, 'pids-cancelled.log');
     const transport = new StdioTransport({
       command: process.execPath,
       args: [serverScriptPath, pidLogPath],
     });
-    attachStdioIdleStop(transport, { unusedMs: 80, usedMs: 180 });
     const client = new McpClient({ name: 'test', version: '1.0.0' });
     cleanups.push(() => client.close().catch(() => {}));
 
@@ -382,15 +391,19 @@ describe('mcpIdle', () => {
   }, 15_000);
 
   it('ignores long-lived subscriptions/listen requests when checking unused idle timeout', async () => {
+    mcpIdleLimits.unusedMs = 180;
+    mcpIdleLimits.usedMs = 1_000;
+
     const pidLogPath = path.join(tempDir, 'pids-subscription.log');
     const transport = new StdioTransport({
       command: process.execPath,
       args: [serverScriptPath, pidLogPath],
     });
-    attachStdioIdleStop(transport, { unusedMs: 120, usedMs: 1_000 });
-    cleanups.push(() => transport.close().catch(() => {}));
+    const client = new McpClient({ name: 'test', version: '1.0.0' });
+    cleanups.push(() => client.close().catch(() => {}));
 
-    await transport.start();
+    await client.connect(transport);
+    await client.listTools();
     await transport.send({
       jsonrpc: '2.0',
       id: 99,
@@ -404,8 +417,8 @@ describe('mcpIdle', () => {
   }, 15_000);
 
   it('reconnects cleanly when a call arrives immediately after idle stop while the old process is still exiting', async () => {
-    const restore = installStdioIdleStop({ unusedMs: 150, usedMs: 1_000 });
-    cleanups.push(restore);
+    mcpIdleLimits.unusedMs = 150;
+    mcpIdleLimits.usedMs = 1_000;
 
     let notifyClosing: (() => void) | undefined;
     const closingStarted = new Promise<void>((resolve) => {
